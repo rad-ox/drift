@@ -47,31 +47,19 @@ fn qualify_peer_03(s string) string {
 fn desugar_03_rel(raw map[string]json2.Any) map[string]json2.Any {
 	mut out := map[string]json2.Any{}
 	for k, v in raw {
-		if k == 'tol' {
+		if k in ['tol', 'len', 'keys'] {
 			if m := j_map(v) {
-				if a := m['abs'] {
-					out['abs_tol'] = a
+				ps := if k == 'tol' {
+					[['abs', 'abs_tol']!, ['rel', 'rel_tol']!]!
+				} else if k == 'len' {
+					[['min', 'min_len']!, ['max', 'max_len']!]!
+				} else {
+					[['allow', 'allowed_keys']!, ['forbid', 'forbid_keys']!]!
 				}
-				if r := m['rel'] {
-					out['rel_tol'] = r
-				}
-			}
-		} else if k == 'len' {
-			if m := j_map(v) {
-				if l := m['min'] {
-					out['min_len'] = l
-				}
-				if u := m['max'] {
-					out['max_len'] = u
-				}
-			}
-		} else if k == 'keys' {
-			if m := j_map(v) {
-				if al := m['allow'] {
-					out['allowed_keys'] = al
-				}
-				if fb := m['forbid'] {
-					out['forbid_keys'] = fb
+				for p in ps {
+					if val := m[p[0]] {
+						out[p[1]] = val
+					}
 				}
 			}
 		} else if k == 'peer' {
@@ -108,18 +96,15 @@ fn desugar_03_rel(raw map[string]json2.Any) map[string]json2.Any {
 			out[k] = v
 		}
 	}
-	if 'eq' in out && ('abs_tol' in out || 'rel_tol' in out) && 'balance_fields' !in out
-		&& 'sum_fields' !in out {
+	if 'eq' in out && ('abs_tol' in out || 'rel_tol' in out) {
 		if eq_v := out['eq'] {
-			out['approx'] = eq_v
+			if _ := as_finite_f64(eq_v) {
+				out['approx'] = eq_v
+				out.delete('eq')
+			}
 		}
-		out.delete('eq')
 	}
 	return out
-}
-
-fn scale_num_any(v json2.Any, ratio f64) json2.Any {
-	return if n := as_finite_f64(v) { json2.Any(n * ratio) } else { v }
 }
 
 fn normalize_constraint_03(raw map[string]json2.Any, contract map[string]json2.Any, pred string) !map[string]json2.Any {
@@ -164,32 +149,54 @@ fn normalize_constraint_03(raw map[string]json2.Any, contract map[string]json2.A
 	return apply_conv_scale(mut out, ratio)
 }
 
+fn scale_num_03(v json2.Any, r f64) json2.Any {
+	return if n := as_finite_f64(v) { json2.Any(n * r) } else { v }
+}
+
 fn apply_conv_scale(mut out map[string]json2.Any, ratio f64) map[string]json2.Any {
 	if ratio == 1.0 {
 		return out
 	}
 	for k in ['eq', 'approx', 'min', 'max', 'abs_tol', 'step_max_delta'] {
 		if v := out[k] {
-			out[k] = scale_num_any(v, ratio)
+			out[k] = scale_num_03(v, ratio)
 		}
 	}
 	for k in ['in', 'not_in'] {
 		if arr := j_arr(out[k] or { json2.Null{} }) {
-			out[k] = json2.Any(arr.map(scale_num_any(it, ratio)))
+			out[k] = json2.Any(arr.map(scale_num_03(it, ratio)))
 		}
 	}
 	if st := out['sum_total'] {
 		if stm := j_map(st) {
 			mut sc := map[string]json2.Any{}
 			for k, v in stm {
-				sc[k] = scale_num_any(v, ratio)
+				sc[k] = scale_num_03(v, ratio)
 			}
 			out['sum_total'] = json2.Any(sc)
 		} else {
-			out['sum_total'] = scale_num_any(st, ratio)
+			out['sum_total'] = scale_num_03(st, ratio)
 		}
 	}
 	return out
+}
+
+fn plan_side_pointers(plan map[string]json2.Any, view map[string]json2.Any, case_id string, side string) map[string]string {
+	if plan.len > 0 {
+		pc := map_field(map_field(plan, 'cases'), case_id)
+		if pm := j_map(pc['${side}_pointers'] or { json2.Null{} }) {
+			if pm.len > 0 {
+				mut out := map[string]string{}
+				for k, v in pm {
+					if v is string {
+						out[k] = v
+					}
+				}
+				return out
+			}
+		}
+	}
+	return extract_side_projections(view, side)
 }
 
 fn extract_side_projections(view map[string]json2.Any, side string) map[string]string {
@@ -232,9 +239,7 @@ pub fn resolve_pointer(root json2.Any, ptr string) ?json2.Any {
 	if norm == '' {
 		return root
 	}
-	if !norm.starts_with('/') {
-		return none
-	}
+	// normalize_pointer always returns an empty string or an absolute pointer.
 	mut cur := root
 	for raw_seg in norm[1..].split('/') {
 		seg := unescape_pointer(raw_seg)
@@ -253,61 +258,21 @@ pub fn resolve_pointer(root json2.Any, ptr string) ?json2.Any {
 	return cur
 }
 
-pub fn write_pointer(mut root map[string]json2.Any, ptr string, val json2.Any) {
-	norm := normalize_pointer(ptr)
-	if norm.starts_with('/') && norm != '/' {
-		write_pointer_segs(mut root, norm[1..].split('/').map(unescape_pointer(it)), val)
-	}
-}
-
-fn write_pointer_segs(mut cur map[string]json2.Any, segs []string, val json2.Any) {
-	if segs.len == 0 {
-		return
-	}
-	if segs.len == 1 {
-		cur[segs[0]] = val
-		return
-	}
-	mut child := (j_map(cur[segs[0]] or { json2.Null{} }) or {
-		map[string]json2.Any{}
-	}).clone()
-	write_pointer_segs(mut child, segs[1..], val)
-	cur[segs[0]] = json2.Any(child)
-}
-
 pub fn is_finite_num(v json2.Any) bool {
 	return as_finite_f64(v) != none
 }
 
 pub fn as_finite_f64(v json2.Any) ?f64 {
-	return match v {
-		i64 {
-			f64(v)
-		}
-		int {
-			f64(v)
-		}
-		u64 {
-			f64(v)
-		}
-		f64 {
-			if !math.is_nan(v) && !math.is_inf(v, 0) {
-				v
-			} else {
-				none
-			}
-		}
-		f32 {
-			if !math.is_nan(f64(v)) && !math.is_inf(f64(v), 0) {
-				f64(v)
-			} else {
-				none
-			}
-		}
-		else {
-			none
-		}
+	n := match v {
+		i64 { f64(v) }
+		int { f64(v) }
+		u64 { f64(v) }
+		f64 { v }
+		f32 { f64(v) }
+		else { return none }
 	}
+
+	return if math.is_finite(n) { n } else { none }
 }
 
 pub fn values_equal(a json2.Any, b json2.Any) bool {
@@ -327,7 +292,15 @@ pub fn values_equal(a json2.Any, b json2.Any) bool {
 	}
 	if aa := j_arr(a) {
 		ba := j_arr(b) or { return false }
-		return aa.len == ba.len && json_arrays_eq(aa, ba)
+		if aa.len != ba.len {
+			return false
+		}
+		for i, item in aa {
+			if !values_equal(item, ba[i]) {
+				return false
+			}
+		}
+		return true
 	}
 	if am := j_map(a) {
 		bm := j_map(b) or { return false }
@@ -342,15 +315,6 @@ pub fn values_equal(a json2.Any, b json2.Any) bool {
 		return true
 	}
 	return false
-}
-
-fn json_arrays_eq(aa []json2.Any, ba []json2.Any) bool {
-	for i in 0 .. aa.len {
-		if !values_equal(aa[i], ba[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 pub fn is_relational_table(v json2.Any) bool {
@@ -399,9 +363,13 @@ pub fn check_relational_leaf(doc json2.Any, actual json2.Any, raw_rel map[string
 	check_desugared_rel(doc, actual, rel, proj_then, pred)!
 }
 
-// eval_compiled_plan_case evaluates a precompiled drift.bridge-plan/1 case in memory
+// eval_compiled_plan_case evaluates a precompiled drift.bridge-plan/2 case in memory
 // with zero unit-table or dialect desugaring overhead.
 pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map[string]json2.Any, doc json2.Any) !(bool, []string) {
+	return eval_compiled_plan_case_mut(contract_id, case_id, plan_case, doc, map[string]json2.Any{})
+}
+
+fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map[string]json2.Any, doc json2.Any, mut_rel map[string]json2.Any) !(bool, []string) {
 	clauses := j_arr(plan_case['clauses'] or { return false, []string{} }) or {
 		return false, []string{}
 	}
@@ -409,11 +377,18 @@ pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map
 	for c_any in clauses {
 		cm := j_map(c_any) or { continue }
 		pred := (cm['pred'] or { json2.Any('') }).str()
+		cl_name := (cm['clause'] or { json2.Any('') }).str()
 		ptr := (cm['pointer'] or { json2.Any('/' + escape_pointer(pred)) }).str()
-		conv := as_finite_f64(cm['conv'] or { json2.Any(1.0) }) or { 1.0 }
-		raw_c := j_map(cm['constraint'] or { continue }) or { continue }
-		mut rel := desugar_03_rel(raw_c)
-		rel = apply_conv_scale(mut rel, conv)
+		raw_rel := if cl_name in mut_rel {
+			mut_rel[cl_name] or { json2.Null{} }
+		} else {
+			cm['rel'] or {
+				return error('${contract_id}.${case_id}: missing precompiled rel in drift.bridge-plan/2 clause "${pred}"')
+			}
+		}
+		rel := j_map(raw_rel) or {
+			return error('${contract_id}.${case_id}: invalid precompiled rel in drift.bridge-plan/2 clause "${pred}"')
+		}
 		mut peer_ptrs := map[string]string{}
 		if pp := j_map(cm['peer_pointers'] or { json2.Null{} }) {
 			for k, v in pp {
@@ -442,11 +417,7 @@ pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map
 		mut actual := json2.Any(json2.Null{})
 		if ('allowed_keys' in rel || 'forbid_keys' in rel) && ptr == '/' + escape_pointer(pred) {
 			if dm := j_map(eval_doc) {
-				actual = if sub := j_map(dm[pred] or { json2.Null{} }) {
-					json2.Any(sub)
-				} else {
-					eval_doc
-				}
+				actual = dm[pred] or { eval_doc }
 			} else {
 				actual = eval_doc
 			}
@@ -493,13 +464,13 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			if fk_arr := j_arr(fk_v) {
 				for item in fk_arr {
 					if s := j_str(item) {
-						if has_key_recursive(actual, s, is_root_t) {
+						if scan_key(actual, s, is_root_t, 0)! {
 							return error('${pred}: forbidden key "${s}" present on ${pred}')
 						}
 					}
 				}
 			} else if fk_s := j_str(fk_v) {
-				if !has_key_recursive(actual, fk_s, is_root_t) {
+				if !scan_key(actual, fk_s, is_root_t, 0)! {
 					return error('${pred}: drop-forbid-key mutant on forbid_keys killed')
 				}
 			} else {
@@ -572,27 +543,40 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			return error('${pred}: ${af} outside approx ${apf}')
 		}
 	}
-	if bf_v := rel['balance_fields'] {
-		bm := j_map(bf_v) or { return error('${pred}: invalid balance_fields') }
-		af := as_finite_f64(actual) or {
-			return error('${pred}: non-numeric balance_fields target')
-		}
+	for op in ['balance_fields', 'sum_fields'] {
+		op_v := rel[op] or { continue }
+		af := as_finite_f64(actual) or { return error('${pred}: non-numeric ${op} target') }
 		mut total := 0.0
-		for sgn_idx, side in ['add', 'sub'] {
+		mut mag := 0.0
+		adds := if op == 'sum_fields' { j_arr(op_v) or {
+				return error('${pred}: invalid sum_fields')} } else { arr_field(j_map(op_v) or {
+				return error('${pred}: invalid balance_fields')}, 'add') }
+		subs := if op == 'sum_fields' { []json2.Any{} } else { arr_field(j_map(op_v) or {
+				map[string]json2.Any{}}, 'sub') }
+		for sgn_idx, items in [adds, subs] {
 			sgn := if sgn_idx == 0 { 1.0 } else { -1.0 }
-			for item in arr_field(bm, side) {
+			for item in items {
 				if s := j_str(item) {
 					peer := resolve_peer_target(doc, proj_then, s) or {
-						return error('${pred}: missing balance_fields operand "${s}"')
+						return error('${pred}: missing ${op} "${s}"')
 					}
-					total += sgn * (as_finite_f64(peer) or {
-						return error('${pred}: non-numeric balance_fields operand "${s}"')
-					})
+					pf := as_finite_f64(peer) or {
+						return error('${pred}: non-numeric ${op} "${s}"')
+					}
+					total += sgn * pf
+					mag += math.abs(pf)
 				}
 			}
 		}
-		if math.abs(af - total) > tol {
-			return error('${pred}: ${af} != balance_fields ${total}')
+		ptol := if 'abs_tol' in rel || 'rel_tol' in rel {
+			(as_finite_f64(rel['abs_tol'] or { json2.Any(0.0) }) or { 0.0 }) + (as_finite_f64(rel['rel_tol'] or {
+				json2.Any(0.0)
+			}) or { 0.0 }) * mag
+		} else {
+			1e-9
+		}
+		if math.abs(af - total) > ptol {
+			return error('${pred}: ${af} != ${op} ${total}')
 		}
 	}
 	if ml_v := rel['min_len'] {
@@ -669,23 +653,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			}
 		}
 	}
-	if sum_arr := j_arr(rel['sum_fields'] or { json2.Null{} }) {
-		af := as_finite_f64(actual) or { return error('${pred}: non-numeric sum_fields target') }
-		mut total := 0.0
-		for item in sum_arr {
-			if s := j_str(item) {
-				peer := resolve_peer_target(doc, proj_then, s) or {
-					return error('${pred}: missing sum_fields "${s}"')
-				}
-				total += as_finite_f64(peer) or {
-					return error('${pred}: non-numeric sum_fields "${s}"')
-				}
-			}
-		}
-		if math.abs(af - total) > 1e-9 {
-			return error('${pred}: ${af} != sum_fields ${total}')
-		}
-	}
+
 	if is_seq_tuning {
 		if arr := j_arr(actual) {
 			if min_v := rel['min'] {
@@ -791,37 +759,19 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	}
 }
 
-pub fn round_decimal_witness(v f64) f64 {
-	return math.round(v * 1e12) / 1e12
-}
-
 fn allowed_write_sets_of(view map[string]json2.Any, case_id string) (map[string]bool, map[string]bool, bool) {
-	mut scope_writes := []string{}
-	if sc := j_map(view['scope'] or { json2.Null{} }) {
-		for it in arr_field(sc, 'writes') {
-			if s := j_str(it) {
-				scope_writes << s
-			}
-		}
-	}
-	mut has_cw := false
-	mut raw_allowed := scope_writes.clone()
-	if cm := j_map((j_map(view['cases'] or { json2.Null{} }) or {
-		map[string]json2.Any{}
-	})[case_id] or { json2.Null{} })
-	{
-		if cw := j_arr(cm['writes'] or { json2.Null{} }) {
-			has_cw = true
-			raw_allowed = cw.filter(it is string).map(it.str())
-		}
-	}
+	cm := map_field(map_field(view, 'cases'), case_id)
+	cw := j_arr(cm['writes'] or { json2.Null{} })
+	raw_allowed := cw or { arr_field(map_field(view, 'scope'), 'writes') }
 	mut allowed := map[string]bool{}
 	mut bases := map[string]bool{}
 	for item in raw_allowed {
-		allowed[item] = true
-		bases[item.all_before('#')] = true
+		if s := j_str(item) {
+			allowed[s] = true
+			bases[s.all_before('#')] = true
+		}
 	}
-	return allowed, bases, has_cw
+	return allowed, bases, cw != none
 }
 
 fn is_write_resource_allowed(res string, allowed map[string]bool, bases map[string]bool) bool {
@@ -835,12 +785,10 @@ fn forbidden_writes_of(view map[string]json2.Any, case_id string) []string {
 		return []string{}
 	}
 	mut out := []string{}
-	if sc := j_map(view['scope'] or { json2.Null{} }) {
-		for it in arr_field(sc, 'writes') {
-			if s := j_str(it) {
-				if !is_write_resource_allowed(s, allowed, bases) {
-					out << s
-				}
+	for it in arr_field(map_field(view, 'scope'), 'writes') {
+		if s := j_str(it) {
+			if !is_write_resource_allowed(s, allowed, bases) {
+				out << s
 			}
 		}
 	}
@@ -849,10 +797,11 @@ fn forbidden_writes_of(view map[string]json2.Any, case_id string) []string {
 
 fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient bool) ! {
 	write_lbl := if is_ambient {
-		'undeclared write on perimeter resource "${res}"'
+		'undeclared write on perimeter resource'
 	} else {
-		'frame violation on resource "${res}"'
+		'frame violation on resource'
 	}
+	write_msg := '${pfx}: ${write_lbl} "${res}": expected 0 writes, observed '
 	snap_lbl := if is_ambient {
 		'undeclared state mutation on perimeter resource "${res}"'
 	} else {
@@ -861,7 +810,7 @@ fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient boo
 	if n := as_finite_f64(obs) {
 		if n >= 0 && n == math.trunc(n) {
 			if n > 0 {
-				return error('${pfx}: ${write_lbl}: expected 0 writes, observed ${n}')
+				return error(write_msg + n.str())
 			}
 			return
 		}
@@ -870,21 +819,20 @@ fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient boo
 		mut checked := false
 		for wk in ['writes', 'operations', 'events'] {
 			if wv := m[wk] {
-				if wn := as_finite_f64(wv) {
-					if wn < 0 || wn != math.trunc(wn) {
-						return error('${pfx}: invalid frame ${wk} for "${res}"')
-					}
-					checked = true
-					if wn > 0 {
-						return error('${pfx}: ${write_lbl}: expected 0 writes, observed ${wn}')
-					}
+				wn := if n := as_finite_f64(wv) {
+					n
 				} else if arr := j_arr(wv) {
-					checked = true
-					if arr.len > 0 {
-						return error('${pfx}: ${write_lbl}: expected 0 writes, observed ${arr.len}')
-					}
+					f64(arr.len)
 				} else {
+					-1.0
+				}
+				if wn < 0 || wn != math.trunc(wn) {
 					return error('${pfx}: invalid frame ${wk} for "${res}"')
+				}
+				checked = true
+				if wn > 0 {
+					count := if wv is []json2.Any { wv.len.str() } else { wn.str() }
+					return error(write_msg + count)
 				}
 			}
 		}
@@ -901,50 +849,4 @@ fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient boo
 		}
 	}
 	return error('${pfx}: frame observation for "${res}" must supply writes/operations/events or before/after snapshots')
-}
-
-pub fn synthesize_leaf_witness(expected json2.Any, built map[string]json2.Any, proj_then map[string]string) json2.Any {
-	if !is_relational_table(expected) {
-		return expected
-	}
-	rel := desugar_03_rel(expected.as_map())
-	if in_arr := j_arr(rel['in'] or { json2.Null{} }) {
-		if in_arr.len > 0 {
-			return in_arr[0]
-		}
-	}
-	if sum_arr := j_arr(rel['sum_fields'] or { json2.Null{} }) {
-		mut total := 0.0
-		doc := json2.Any(built)
-		for item in sum_arr {
-			if s := j_str(item) {
-				if peer := resolve_peer_target(doc, proj_then, s) {
-					total += as_finite_f64(peer) or { 0.0 }
-				}
-			}
-		}
-		r := round_decimal_witness(total)
-		return if math.floor(r) == r && math.abs(r) <= 9007199254740991.0 {
-			json2.Any(i64(r))
-		} else {
-			json2.Any(r)
-		}
-	}
-	for k in ['eq', 'approx', 'min', 'max'] {
-		if v := rel[k] {
-			return v
-		}
-	}
-	if pf := j_str(rel['prefix'] or { json2.Null{} }) {
-		return json2.Any(pf + (j_str(rel['suffix'] or { json2.Null{} }) or { '' }))
-	}
-	if ct := j_arr(rel['contains'] or { json2.Null{} }) {
-		return json2.Any(ct)
-	}
-	if ne := j_bool(rel['non_empty'] or { json2.Null{} }) {
-		if ne {
-			return json2.Any('x')
-		}
-	}
-	return json2.Any(0)
 }

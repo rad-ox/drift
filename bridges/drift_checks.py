@@ -65,15 +65,15 @@ def run_simple_checks(contract_id: str, case_id: str, then_table: Mapping[str, A
         seen.add(k)
 
 
-def build_projected_input(view: Mapping[str, Any], when_table: Mapping[str, Any], base: Mapping[str, Any] | None = None) -> Any:
-    when_proj = extract_projection_map(view, 'when')
+def build_projected_input(view: Mapping[str, Any], when_table: Mapping[str, Any], base: Mapping[str, Any] | None = None, case_id: str | None = None) -> Any:
+    pc = ((get_bridge_plan(view) or {}).get('cases') or {}).get(case_id) if case_id else None
+    wp = pc.get('when_pointers') if isinstance(pc, Mapping) and isinstance(pc.get('when_pointers'), Mapping) else None
+    when_proj, bare = (wp, True) if wp is not None else (extract_projection_map(view, 'when'), False)
     out = clone_json(base if isinstance(base, Mapping) else {})
     for k, raw_v in when_table.items():
         v = _uis.unwrap_03_eq(raw_v)
-        if k in when_proj:
-            out = write_pointer(out, when_proj[k], v)
-        elif isinstance(out, dict):
-            out[k] = clone_json(v)
+        if k in when_proj: out = write_pointer(out, when_proj[k], v, bare)
+        elif isinstance(out, dict): out[k] = clone_json(v)
     return out
 
 
@@ -151,27 +151,23 @@ attach_bridge_plan_file = _uic.attach_bridge_plan_file
 
 
 def values_mismatch_exact(a: Any, b: Any) -> bool:
-    if isinstance(a, bool) or isinstance(b, bool): return type(a) is not type(b) or a != b
-    if isinstance(a, (int, float)) or isinstance(b, (int, float)):
-        if not (is_finite_num(a) and is_finite_num(b)): return True
-        if isinstance(a, int) and isinstance(b, int): return a != b
-        if isinstance(a, int): return not b.is_integer() or int(b) != a
-        if isinstance(b, int): return not a.is_integer() or int(a) != b
-        return a != b
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) != len(b) or any(values_mismatch_exact(x, y) for x, y in zip(a, b))
-    if isinstance(a, Mapping) and isinstance(b, Mapping): return len(a) != len(b) or any(k not in b or values_mismatch_exact(v, b[k]) for k, v in a.items())
-    return a != b
+    return values_mismatch(a, b, exact=True)
 
 
-def eval_compiled_plan_case(contract_id: str, case_id: str, plan_case: Mapping[str, Any], payload: Any, seen: set[str] | None = None, proj: Mapping[str, str] | None = None) -> bool:
-    return _uic.eval_plan_case_impl(contract_id, case_id, plan_case, payload, seen, escape_pointer, read_pointer, check_relational_leaf, proj)
+def eval_compiled_plan_case(contract_id: str, case_id: str, plan_case: Mapping[str, Any], payload: Any, seen: set[str] | None = None, proj: Mapping[str, str] | None = None, when_obs: Mapping[str, Any] | None = None, mut_rel: Mapping[str, Any] | None = None, skip_preds: set[str] | None = None) -> bool:
+    return _uic.eval_plan_case_impl(contract_id, case_id, plan_case, payload, seen, escape_pointer, read_pointer, check_relational_leaf, proj, when_obs, mut_rel, skip_preds)
 
 
-def check_relational_leaf(contract_id: str, case_id: str, key: str, raw_exp: Any, act: Any, payload: Any, proj: Mapping[str, str], mutation_override: Mapping[str, Any] | None, when_env: Mapping[str, Any] | None = None, contract: Mapping[str, Any] | None = None) -> bool:
+def check_relational_leaf(contract_id: str, case_id: str, key: str, raw_exp: Any, act: Any, payload: Any, proj: Mapping[str, str], mutation_override: Mapping[str, Any] | None, when_env: Mapping[str, Any] | None = None, contract: Mapping[str, Any] | None = None, plan_conv: float | None = None, pre_desugared: bool = False) -> bool:
     if not isinstance(raw_exp, Mapping) or not raw_exp or not all(rk in REL_KEYS for rk in raw_exp):
         return False
-    context = contract if contract is not None else (payload if isinstance(payload, Mapping) else {})
-    exp = desugar_03_rel(raw_exp, context.get('units', {}), context.get('schema', {}).get('then', {}).get(key, {}).get('unit'))
+    if pre_desugared:
+        exp = raw_exp
+    elif plan_conv is not None:
+        exp = desugar_03_rel(raw_exp, None, None, plan_conv)
+    else:
+        context = contract if contract is not None else (payload if isinstance(payload, Mapping) else {})
+        exp = desugar_03_rel(raw_exp, context.get('units', {}), context.get('schema', {}).get('then', {}).get(key, {}).get('unit'))
     pfx = f'{contract_id}.{case_id}'
     if 'eq' in exp:
         mm = values_mismatch if ('abs_tol' in exp or 'rel_tol' in exp) else values_mismatch_exact
@@ -181,7 +177,8 @@ def check_relational_leaf(contract_id: str, case_id: str, key: str, raw_exp: Any
             return True
     is_num = is_finite_num
     act_len = len(act) if isinstance(act, (str, list, tuple, Mapping)) else -1
-    peer_of = lambda ref: _uis.resolve_peer_value(ref, payload, proj, when_env, read_pointer)
+    rd_peer = (lambda t, p: read_pointer(t, p, True)) if (pre_desugared or plan_conv is not None) else read_pointer
+    peer_of = lambda ref: _uis.resolve_peer_value(ref, payload, proj, when_env, rd_peer)
 
     is_seq_tuning = 'monotonic' in exp or 'step_max_delta' in exp or 'sum_total' in exp
     if not is_seq_tuning:
@@ -221,7 +218,7 @@ def check_relational_leaf(contract_id: str, case_id: str, key: str, raw_exp: Any
         if not isinstance(act, Mapping) or not isinstance(exp['allowed_keys'], (list, tuple)):
             raise AssertionError(f'{pfx}: expected mapping and allowed_keys list for then.{key}')
         for k in act:
-            if act is payload and k == '_frame' and isinstance(act[k], Mapping):
+            if act is payload and k == '_frame' and _sec.is_frame_metadata_envelope(act[k]):
                 continue
             if k not in exp['allowed_keys']:
                 raise AssertionError(f'{pfx}: unexpected key "{k}" on then.{key}')
@@ -234,17 +231,7 @@ def check_relational_leaf(contract_id: str, case_id: str, key: str, raw_exp: Any
                     raise AssertionError(f'{pfx}: forbidden key "{fk}" present on then.{key}')
         elif not _sec.has_key_recursive(act, str(exp['forbid_keys']), act is payload):
             raise AssertionError(f'{pfx}: drop-forbid-key mutant killed on then.{key}.forbid_keys')
-    if 'sum_fields' in exp:
-        if not isinstance(exp['sum_fields'], (list, tuple)) or len(exp['sum_fields']) < 2:
-            raise AssertionError(f'{pfx}: invalid sum_fields on then.{key}')
-        total = 0.0
-        for ref in exp['sum_fields']:
-            found, pv = peer_of(ref)
-            if not found or not is_num(pv):
-                raise AssertionError(f'{pfx}: missing numeric peer "{ref}" for then.{key}.sum_fields')
-            total += float(pv)
-        if not is_num(act) or not is_num(total) or abs(float(act) - total) > 1e-9:
-            raise AssertionError(f'{pfx}: exp then.{key} == sum({exp["sum_fields"]!r}) ({total}), got {act!r}')
+
     if 'contains' in exp:
         reqs = exp['contains'] if isinstance(exp['contains'], (list, tuple)) else [exp['contains']]
         ok = all(isinstance(req, str) and req in act for req in reqs) if isinstance(act, str) else isinstance(act, (list, tuple)) and all(any(not values_mismatch(x, req) for x in act) for req in reqs)
@@ -267,21 +254,22 @@ def check_projected_leaf(contract_id: str, case_id: str, key: str, exp: Any, pay
         if isinstance(ev, dict) and isinstance(ev.get('unverifiable_checks'), int):
             ev['unverifiable_checks'] += 1
             if isinstance(ev.get('unverifiable_reasons'), list): ev['unverifiable_reasons'].append(f'unverifiable_then:{key}')
-    if key in proj:
-        ptr = proj[key]
+    ptr = proj.get(key)
+    is_kg = isinstance(exp, Mapping) and (isinstance(exp.get('allowed_keys'), (list, tuple)) or 'forbid_keys' in exp or isinstance(exp.get('keys'), Mapping))
+    if ptr is not None:
         found, act = read_pointer(t_pay, ptr)
         if not found and t_pay is not payload: found, act = read_pointer(payload, ptr)
         if not found: bump(); raise AssertionError(f'{pfx}: missing projected path "{ptr}" for then.{key}')
-        if is_ui and exp is not None and (act is None or (act == '' and isinstance(exp, str) and exp != '')): bump(); raise AssertionError(f'{pfx}: unverifiable then.{key}: unmeasured value at "{ptr}"')
-        if check_relational_leaf(contract_id, case_id, key, exp, act, payload, proj, mutation_override, when_env, contract): return
-        if values_mismatch(act, exp): raise AssertionError(f'{pfx}: exp then.{key}={exp!r}{f" at \"{ptr}\"" if with_at else ""}, got {act!r}')
-        return
-    if isinstance(t_pay, Mapping) and key in t_pay:
-        if is_ui and exp is not None and t_pay[key] is None: bump(); raise AssertionError(f'{pfx}: unverifiable then.{key}: unmeasured value')
-        if check_relational_leaf(contract_id, case_id, key, exp, t_pay[key], payload, proj, mutation_override, when_env, contract): return
-        if values_mismatch(t_pay[key], exp): raise AssertionError(f'{pfx}: exp then.{key}={exp!r}, got {t_pay[key]!r}')
-        return
-    bump(); raise AssertionError(f'{pfx}: {miss_msg} then.{key}')
+    elif is_kg:
+        act = payload[key] if isinstance(payload, Mapping) and key in payload else payload
+    elif isinstance(t_pay, Mapping) and key in t_pay:
+        act = t_pay[key]
+    else:
+        bump(); raise AssertionError(f'{pfx}: {miss_msg} then.{key}')
+    if is_ui and exp is not None and (act is None or (ptr is not None and act == '' and isinstance(exp, str) and exp != '')):
+        bump(); raise AssertionError(f'{pfx}: unverifiable then.{key}: unmeasured value{f" at \"{ptr}\"" if ptr is not None else ""}')
+    if check_relational_leaf(contract_id, case_id, key, exp, act, payload, proj, mutation_override, when_env, contract): return
+    if values_mismatch(act, exp): raise AssertionError(f'{pfx}: exp then.{key}={exp!r}{f" at \"{ptr}\"" if ptr is not None and with_at else ""}, got {act!r}')
 
 
 def _unobserved_controls(controls: Any, then_table: Mapping[str, Any], proj: Mapping[str, str] | None) -> list[str]:
@@ -394,18 +382,32 @@ def check_view_table(contract_id: str, case_id: str, then_table: Mapping[str, An
         view['unobservedControls'] = _unobserved_controls(v.get('controls'), then_table, proj)
 
 
+def _merge_plan_stub(base: Mapping[str, Any] | None, stub: Any, pc: Mapping[str, Any]) -> Any:
+    if not base: return clone_json(stub)
+    if any(isinstance(cl, Mapping) and cl.get('when_peers') for cl in (pc.get('clauses') or ())): return None
+    ptrs = list(dict.fromkeys((pc.get('then_pointers') or {}).values())) if isinstance(pc.get('then_pointers'), Mapping) else []
+    if not ptrs: return None
+    out = clone_json(base)
+    for p in sorted(ptrs, key=len):
+        ok, out = _up.apply_bare_witness_at_ptr(out, stub, p)
+        if not ok: return None
+    return out
+
+
 def build_projected_output(view: Mapping[str, Any], case_id: str, base: Mapping[str, Any] | None = None, then_map: Mapping[str, Any] | None = None) -> Any:
     pc = ((get_bridge_plan(view) or {}).get('cases') or {}).get(case_id)
     rt = ((view.get('cases') or {}).get(case_id) or {}).get('then')
-    if isinstance(pc, Mapping) and 'stub_output' in pc and not base and (then_map is None or then_map == rt or then_map == _ce.converted_table(view, 'then', rt or {})):
-        return clone_json(pc['stub_output'])
+    if isinstance(pc, Mapping) and 'stub_output' in pc and (then_map is None or then_map == rt or then_map == _ce.converted_table(view, 'then', rt or {})):
+        m = _merge_plan_stub(base, pc['stub_output'], pc)
+        if m is not None: return m
     return _up.synthesize_view_output(view, case_id, base, then_map, extract_projection_map, write_pointer, clone_json, REL_KEYS)
 
 
 def build_projected_variants(view: Mapping[str, Any], case_id: str, base: Mapping[str, Any] | None = None) -> list[Any]:
     pc = ((get_bridge_plan(view) or {}).get('cases') or {}).get(case_id)
-    if isinstance(pc, Mapping) and isinstance(pc.get('stub_variants'), list) and pc['stub_variants'] and not base:
-        return [clone_json(x) for x in pc['stub_variants']]
+    if isinstance(pc, Mapping) and isinstance(pc.get('stub_variants'), list) and pc['stub_variants']:
+        ms = [_merge_plan_stub(base, x, pc) for x in pc['stub_variants']]
+        if all(x is not None for x in ms): return ms
     return _up.synthesize_view_variants(view, case_id, base, extract_projection_map, write_pointer, clone_json, REL_KEYS)
 
 
@@ -424,11 +426,22 @@ def clear_upstream_cache() -> None:
 
 def run_projection_checks(ctx: Any, case_id: str, payload: Any, checks: Mapping[str, Callable[[Any], Any]] | None = None, when_obs: Mapping[str, Any] | None = None) -> None:
     ctx._require_tagged(case_id)
-    has_cb = isinstance(checks, Mapping) and any(k not in ('frame', 'strictFrame') and callable(v) for k, v in checks.items())
+    mut = getattr(ctx, 'mutation_override', None)
+    cm = mut if isinstance(mut, Mapping) and mut.get('case') == case_id else None
     is_ui = isinstance(payload, Mapping) and (payload.get('schema') == 'drift.ui-observation/1' or isinstance(payload.get('evidence'), Mapping))
-    pc = ((get_bridge_plan(ctx.view) or {}).get('cases') or {}).get(case_id) if getattr(ctx, 'mutation_override', None) is None and not has_cb and when_obs is None and not is_ui else None
-    if isinstance(pc, Mapping) and eval_compiled_plan_case(ctx.contract_id, case_id, pc, payload, ctx.reads[case_id], ctx._proj_map('then')):
-        _sec.verify_projection_frame(ctx, case_id, payload, checks, values_mismatch)
-        return
+    can_plan = not is_ui and (cm is None or (not cm.get('is_when') and isinstance(cm.get('rel'), Mapping) and bool(cm['rel'])))
+    pc = ((get_bridge_plan(ctx.view) or {}).get('cases') or {}).get(case_id) if can_plan else None
+    cb_preds = {str(k) for k, v in (checks or {}).items() if k not in ('frame', 'strictFrame') and callable(v)}
+    if isinstance(pc, Mapping):
+        if cm is not None: ctx._then_hit = ctx._mut_hit = True
+        if eval_compiled_plan_case(ctx.contract_id, case_id, pc, payload, ctx.reads[case_id], ctx._proj_map('then'), when_obs, cm.get('rel') if cm is not None else None, cb_preds):
+            if cb_preds and isinstance(checks, Mapping):
+                tt = ctx._then_table(case_id)
+                for k in cb_preds:
+                    if k in tt:
+                        invoke_verified_callback(checks[k], ctx.contract_id, case_id, k, _ce.unwrap_03_eq(tt[k]), payload)
+                        ctx.reads[case_id].add(k)
+            _sec.verify_projection_frame(ctx, case_id, payload, checks, values_mismatch)
+            return
     _sec.run_projection_checks(ctx, case_id, payload, checks, invoke_verified_callback, check_projected_leaf, read_pointer, when_obs)
 

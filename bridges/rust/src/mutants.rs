@@ -161,7 +161,7 @@ fn read_manifest_doc(mut_file: &str) -> Result<(String, JsonValue), TestError> {
     Ok((id, doc))
 }
 
-pub(crate) fn find_single_mutant_in_manifest(contract_id: &str, mid_target: &str) -> Result<Option<(String, String, JsonValue)>, TestError> {
+pub(crate) fn find_single_mutant_in_manifest(contract_id: &str, mid_target: &str) -> Result<Option<(String, String, JsonValue, Option<BTreeMap<String, JsonValue>>)>, TestError> {
     let mut_file = env_trim("DRIFT_MUTANTS");
     if mut_file.is_empty() { return Ok(None); }
     let (_, doc) = read_manifest_doc(&mut_file)?;
@@ -171,7 +171,8 @@ pub(crate) fn find_single_mutant_in_manifest(contract_id: &str, mid_target: &str
         for mm in cm.get("mutants").and_then(JsonValue::as_array).into_iter().flatten().filter_map(JsonValue::as_object) {
             if mm.get("id").and_then(JsonValue::as_str) == Some(mid_target) {
                 let s = |k| mm.get(k).and_then(JsonValue::as_str).unwrap_or_default().to_string();
-                return Ok(Some((s("case"), s("path"), mm.get("after").cloned().unwrap_or(JsonValue::Null))));
+                let r = mm.get("rel").and_then(JsonValue::as_object).filter(|m| !m.is_empty()).cloned();
+                return Ok(Some((s("case"), s("path"), mm.get("after").cloned().unwrap_or(JsonValue::Null), r)));
             }
         }
     }
@@ -259,6 +260,9 @@ where
                 _ => {
                     let mutated_view = apply_mutant_to_view(base_view, mcase, mpath, mafter)?;
                     let mut mut_ctx = DriftContext::new(opts, canon_test.into(), mutated_view, true);
+                    if !mpath.starts_with(&format!("/cases/{}/when/", escape_pointer(mcase))) {
+                        mut_ctx.mutant_rel = mm.get("rel").and_then(JsonValue::as_object).filter(|m| !m.is_empty()).cloned().map(|r| (mcase.to_string(), r));
+                    }
                     match execute_callback_with_fixture(&mut mut_ctx, setup, cb) {
                         Ok(()) => false,
                         Err(TestError::Assertion(_)) => true,

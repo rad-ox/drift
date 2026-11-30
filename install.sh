@@ -335,12 +335,22 @@ if [ ! -x "$here/bin/drift" ] && [ -f "$here/VERSION" ]; then
 	if [ -f "$here/release/RELEASE_SIGNERS" ] && grep -qE '^[^#[:space:]]+[[:space:]]+ssh-' "$here/release/RELEASE_SIGNERS"; then
 		curl -fsSL "$base_u/SHA256SUMS.sig" -o "$tmp_d/SHA256SUMS.sig" || { rm -rf "$tmp_d"; die "Missing OpenSSH signature SHA256SUMS.sig for pinned release signer." "Firma OpenSSH SHA256SUMS.sig mancante per il firmatario configurato."; }
 		ssh-keygen -Y verify -f "$here/release/RELEASE_SIGNERS" -I release@rad-ox.github.io -n drift-release -s "$tmp_d/SHA256SUMS.sig" < "$tmp_d/SHA256SUMS" >/dev/null 2>&1 || { rm -rf "$tmp_d"; die "OpenSSH signature verification failed for SHA256SUMS." "Verifica della firma OpenSSH di SHA256SUMS fallita."; }
+	elif [ "${DRIFT_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]; then
+		rm -rf "$tmp_d"
+		die "Missing pinned OpenSSH signer trust root ($here/release/RELEASE_SIGNERS). Refusing unverified download (set DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 to bypass)." "Ancora OpenSSH mancante ($here/release/RELEASE_SIGNERS). Download non verificato rifiutato (imposta DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 per forzare)."
+	else
+		note "WARNING: bypassing OpenSSH signature verification (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1)." "ATTENZIONE: verifica firma OpenSSH disabilitata (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1)."
 	fi
 	if [ -f "$here/release/tuf/root.json" ] && [ -f "$here/release/tuf_verify.py" ] && grep -qE '"version"[[:space:]]*:[[:space:]]*[1-9]' "$here/release/tuf/root.json"; then
 		for tuf_f in tuf-root.json tuf-timestamp.json tuf-snapshot.json tuf-targets.json; do
 			curl -fsSL "$base_u/$tuf_f" -o "$tmp_d/$tuf_f" || { rm -rf "$tmp_d"; die "Missing TUF metadata $tuf_f." "Metadato TUF $tuf_f mancante."; }
 		done
 		python3 "$here/release/tuf_verify.py" verify --root "$here/release/tuf/root.json" --meta-dir "$tmp_d" --target "${pkg_n}.tar.gz" --file "$tmp_d/${pkg_n}.tar.gz" >/dev/null || { rm -rf "$tmp_d"; die "TUF release verification failed." "Verifica TUF della release fallita."; }
+	elif [ "${DRIFT_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]; then
+		rm -rf "$tmp_d"
+		die "Missing TUF trust root or verifier ($here/release/tuf/root.json, release/tuf_verify.py). Refusing unverified download (set DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 to bypass)." "Ancora o verificatore TUF mancante ($here/release/tuf/root.json, release/tuf_verify.py). Download non verificato rifiutato (imposta DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 per forzare)."
+	else
+		note "WARNING: bypassing TUF release verification (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1)." "ATTENZIONE: verifica TUF disabilitata (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1)."
 	fi
 	(cd "$tmp_d" && grep "  ${pkg_n}\.tar\.gz$" SHA256SUMS > SHA256SUMS.one && (sha256sum --quiet -c SHA256SUMS.one 2>/dev/null || shasum -a 256 --status -c SHA256SUMS.one)) || { rm -rf "$tmp_d"; die "Downloaded archive failed SHA256SUMS verification." "Verifica SHA256SUMS dell'archivio scaricato fallita."; }
 	tar -xzf "$tmp_d/${pkg_n}.tar.gz" -C "$here" --strip-components=1 "${pkg_n}/bin" "${pkg_n}/maven" 2>/dev/null || tar -xzf "$tmp_d/${pkg_n}.tar.gz" -C "$here" --strip-components=1 "${pkg_n}/bin"
@@ -361,16 +371,46 @@ Linux:x86_64 | Linux:amd64 | Darwin:arm64 | Darwin:aarch64 | Darwin:x86_64) ;;
 		"Questo pacchetto è per Linux x86-64 o macOS (arm64/x86-64), non $os $arch. Per compilare dai sorgenti vedi INSTALL.it.md."
 	;;
 esac
-if [ -f "$here/SHA256SUMS" ] && [ -d "$here/skill" ]; then
+verify_package() (
+	cd "$here" || exit 1
+	[ -f SHA256SUMS ] && [ -d example ] && [ -f release-component.sh ] || exit 1
+	# Require rows both for core files and for every file under the payload
+	# directories, including optional components when shipped.
+	payloads=$(
+		printf '%s\n' bin/drift VERSION install.sh release-component.sh
+		for f in INSTALL.md INSTALL.it.md LICENSE SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md SUPPORT.md configure-pi.py; do
+			[ ! -f "$f" ] || printf '%s\n' "$f"
+		done
+		for d in bin bridges example hooks map-ui maven release schemas skill ui verifier; do
+			[ ! -d "$d" ] || find "$d" ! -type d || exit 1
+		done
+	) || exit 1
+	printf '%s\n' "$payloads" | LC_ALL=C awk '
+		FILENAME != "-" {
+			hash = substr($0, 1, 64)
+			mode = substr($0, 65, 2)
+			path = substr($0, 67)
+			if (length(hash) != 64 || hash !~ /^[0-9a-fA-F]+$/ || (mode != "  " && mode != " *") ||
+			    path !~ /^[A-Za-z0-9_.+@-]+(\/[A-Za-z0-9_.+@-]+)*$/ ||
+			    path ~ /(^|\/)\.\.?($|\/)/ || path == "SHA256SUMS" || seen[path]++) exit 1
+			next
+		}
+		!($0 in seen) { exit 1 }
+	' SHA256SUMS - || exit 1
 	if command -v sha256sum >/dev/null 2>&1; then
-		(cd "$here" && sha256sum --quiet -c SHA256SUMS) ||
-			die "Package integrity check failed (SHA256SUMS); re-extract or download the archive again." \
-				"Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
+		sha256sum --quiet -c SHA256SUMS
 	elif command -v shasum >/dev/null 2>&1; then
-		(cd "$here" && shasum -a 256 --status -c SHA256SUMS) ||
-			die "Package integrity check failed (SHA256SUMS); re-extract or download the archive again." \
-				"Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
+		shasum -a 256 --status -c SHA256SUMS
+	else
+		printf '%s\n' "$(t 'No SHA-256 tool found (sha256sum or shasum).' 'Nessuno strumento SHA-256 trovato (sha256sum o shasum).')" >&2
+		exit 1
 	fi
+)
+# The public-clone bootstrap verifies the archive before caching bin/maven;
+# it does not extract an inner manifest into the clone.
+if [ -e "$here/SHA256SUMS" ] || [ -L "$here/SHA256SUMS" ]; then
+	verify_package || die "Package integrity check failed (SHA256SUMS); re-extract or download the archive again." \
+		"Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
 fi
 
 if [ -z "$maven_repo" ]; then
@@ -560,6 +600,9 @@ if [ -d "$here/ui" ]; then
 	remove "$data/ui" /ui
 	run mkdir -p "$data/ui"
 	run cp "$here/ui/drift-ask-ui" "$here/ui/drift_ui_deck.py" "$here/ui/drift_ui_deck.html" "$here/ui/drift-ask-ui.ps1" "$here/ui/drift-ask-ui.cmd" "$here/ui/DriftUiWin.cs" "$here/ui/app.manifest" "$data/ui/"
+	if [ -f "$here/map-ui/drift_map_ui.py" ]; then
+		run cp "$here/map-ui/drift_map_ui.py" "$data/ui/_drift_ui_common.py"
+	fi
 	run chmod 0755 "$data/ui/drift-ask-ui" "$data/ui/drift_ui_deck.py"
 fi
 if [ -d "$here/map-ui" ]; then

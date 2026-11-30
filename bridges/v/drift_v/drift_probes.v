@@ -52,19 +52,53 @@ pub fn default_state_events_dir(sd string) string {
 	return if os.is_dir(d) { d } else { os.join_path(sd, '.drift-work', 'events') }
 }
 
+fn is_frame_metadata_envelope(val json2.Any) bool {
+	frame := j_map(val) or { return false }
+	for _, entry in frame {
+		if _ := is_non_neg_json_int(entry) {
+			continue
+		}
+		fields := j_map(entry) or { return false }
+		for k, _ in fields {
+			if k != 'writes' && k != 'operations' && k != 'events' && k != 'before' && k != 'after'
+				&& k != 'observed' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 pub fn has_key_recursive(val json2.Any, fk string, is_root bool) bool {
+	return scan_key(val, fk, is_root, 0) or { true }
+}
+
+fn scan_key(val json2.Any, fk string, is_root bool, depth int) !bool {
+	if depth > 64 {
+		return error('observation.incomplete: max_depth_exceeded (> 64)')
+	}
 	if arr := j_arr(val) {
-		return arr.any(has_key_recursive(it, fk, false))
+		for item in arr {
+			if scan_key(item, fk, false, depth + 1)! {
+				return true
+			}
+		}
+		return false
 	}
 	m := j_map(val) or { return false }
+	for k in ['_truncated', '__truncated__'] {
+		if j_bool(m[k] or { continue }) or { false } {
+			return error('observation.incomplete: truncated_capture')
+		}
+	}
 	if fk in m {
 		return true
 	}
 	for k, v in m {
-		if is_root && k in ['_frame', '_when_env'] && fk != k && v is map[string]json2.Any {
+		if is_root && k == '_frame' && is_frame_metadata_envelope(v) {
 			continue
 		}
-		if has_key_recursive(v, fk, false) {
+		if scan_key(v, fk, false, depth + 1)! {
 			return true
 		}
 	}
@@ -100,7 +134,8 @@ fn parse_probe_map(mut ctx DriftContext, case_id string, obs_json string, unobs_
 }
 
 pub fn (mut ctx DriftContext) check_idempotency(case_id string, obs_json string) !bool {
-	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'idempotency.unobserved', 'unobserved')!
+	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'idempotency.unobserved',
+		'unobserved')!
 	if skipped {
 		return false
 	}
@@ -152,7 +187,8 @@ pub fn (mut ctx DriftContext) check_idempotency(case_id string, obs_json string)
 }
 
 pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) !bool {
-	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'seam.unobserved', 'unobserved')!
+	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'seam.unobserved',
+		'unobserved')!
 	if skipped {
 		return false
 	}
@@ -184,7 +220,9 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 		}
 	}
 	if has_t {
-		lw := is_non_neg_json_int(m['lateWrites'] or { json2.Any(0) }) or { -1 }
+		lw := is_non_neg_json_int(m['lateWrites'] or { m['late_writes'] or { json2.Null{} } }) or {
+			-1
+		}
 		if lw < 0 {
 			return ctx.unverified_or_error(case_id, strict, 'seam.unobserved', 'unobserved')
 		}
@@ -193,7 +231,9 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 		}
 	}
 	if has_q {
-		mq := is_non_neg_json_int(m['maxQueries'] or { m['max_queries'] or { json2.Null{} } }) or { -1 }
+		mq := is_non_neg_json_int(m['maxQueries'] or { m['max_queries'] or { json2.Null{} } }) or {
+			-1
+		}
 		q := is_non_neg_json_int(m['queries'] or { json2.Null{} }) or { -1 }
 		if q < 0 || mq < 0 {
 			return ctx.unverified_or_error(case_id, strict, 'queries.unobserved', 'unobserved')
@@ -206,7 +246,8 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 }
 
 pub fn (mut ctx DriftContext) check_rollback(case_id string, obs_json string) !bool {
-	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'rollback.unobserved', 'unobserved')!
+	m, strict, skipped := parse_probe_map(mut ctx, case_id, obs_json, 'rollback.unobserved',
+		'unobserved')!
 	if skipped {
 		return false
 	}
@@ -269,4 +310,51 @@ pub fn (mut ctx DriftContext) check_log_sink(case_id string, obs_json string) !b
 		}
 	}
 	return true
+}
+
+fn set_nested_mutant_map(cur map[string]json2.Any, segs []string, after json2.Any) map[string]json2.Any {
+	mut m := cur.clone()
+	if segs.len == 1 {
+		m[segs[0]] = after
+		return m
+	}
+	if sub := j_map(m[segs[0]] or { json2.Null{} }) {
+		m[segs[0]] = json2.Any(set_nested_mutant_map(sub, segs[1..], after))
+	}
+	return m
+}
+
+fn apply_mutant_to_view(base_view map[string]json2.Any, cid string, path string, after json2.Any) map[string]json2.Any {
+	cloned_any := json2.decode[json2.Any](json2.Any(base_view).json_str()) or { return base_view }
+	mut cloned := (j_map(cloned_any) or { return base_view }).clone()
+	side := if path.starts_with('/cases/${escape_pointer(cid)}/when/') { 'when' } else { 'then' }
+	prefix := '/cases/${escape_pointer(cid)}/${side}/'
+	if !path.starts_with(prefix) {
+		return cloned
+	}
+	segs := path[prefix.len..].split('/').map(unescape_pointer(it))
+	if segs.len == 0 || segs[0] == '' {
+		return cloned
+	}
+	mut cases_map := (cloned['cases'] or { return cloned }).as_map()
+	mut case_obj := (cases_map[cid] or { return cloned }).as_map()
+	mut side_map := (case_obj[side] or { return cloned }).as_map()
+	if segs.len == 2 {
+		k0, k1 := segs[0], segs[1]
+		if am := j_map(after) {
+			if k0 in side_map && k1 in side_map && k0 in am && k1 in am {
+				side_map[k0] = am[k0] or { json2.Null{} }
+				side_map[k1] = am[k1] or { json2.Null{} }
+				case_obj[side] = json2.Any(side_map)
+				cases_map[cid] = json2.Any(case_obj)
+				cloned['cases'] = json2.Any(cases_map)
+				return cloned
+			}
+		}
+	}
+	side_map = set_nested_mutant_map(side_map, segs, after)
+	case_obj[side] = json2.Any(side_map)
+	cases_map[cid] = json2.Any(case_obj)
+	cloned['cases'] = json2.Any(cases_map)
+	return cloned
 }

@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import tempfile
-import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,7 +21,6 @@ from drift_verify_base import (
 )
 from drift_verify_parity import (
     evaluate_contract_parity_impl,
-    extract_contract_cutover,
     load_parity_receipts_impl,
 )
 from drift_verify_subject import parse_subject_manifest_core
@@ -35,117 +33,35 @@ ATTEST_EVIDENCE_REQ = frozenset(("event_shards", "snapshots", "snapshots_complet
 ATTEST_EVIDENCE_OPT = frozenset(("incomplete_shards", "mutations_manifest", "performance_environments", "performance_manifest", "performance_run_id", "performance_subject", "subject_ref", "artifact_ref", "security_lock"))
 
 
-def _project_profile_03_to_02_dict(prof: dict[str, Any]) -> dict[str, Any]:
-    if prof.get("drift") != "0.3":
-        return prof
-    out: dict[str, Any] = {"drift": "0.2", "profile": prof.get("profile", "")}
-    if "extends" in prof:
-        out["extends"] = prof["extends"]
-    if "params" in prof:
-        out["params"] = prof["params"]
-    sm = prof.get("schema") if isinstance(prof.get("schema"), dict) else {}
-    vw, vt, units_m, pw, pt = [], [], {}, {}, {}
-    for side, arr, pm_out in (("when", vw, pw), ("then", vt, pt)):
-        for pname, pval in (sm.get(side) if isinstance(sm.get(side), dict) else {}).items():
-            arr.append(pname)
-            if isinstance(pval, dict):
-                if "unit" in pval:
-                    units_m[pname] = pval["unit"]
-                if "ptr" in pval:
-                    pm_out[pname] = pval["ptr"]
-    voc: dict[str, Any] = {"when": vw, "then": vt}
-    if units_m:
-        voc["units"] = units_m
-    out["vocabulary"] = voc
-    if pw or pt:
-        out["projections"] = {**({"when": pw} if pw else {}), **({"then": pt} if pt else {})}
-    if isinstance(req := prof.get("requires"), dict):
-        nreq = {k: v for k, v in req.items() if k != "guards"}
-        if isinstance(gm := req.get("guards"), dict):
-            nreq.update(gm)
-        if nreq:
-            out["requires"] = nreq
-    if "kit" in prof:
-        out["kit"] = prof["kit"]
-    for k in ("concepts", "invariants", "cases", "decisions"):
-        if k in prof:
-            out[k] = prof[k]
-    if isinstance(assur := prof.get("assurance"), dict):
-        for k in ("risks", "controls"):
-            if k in assur:
-                out[k] = assur[k]
-    return out
-
-
-def load_merged_profile_impl(prof_ref: str, profiles_dir: Path, proof_rank_fn: Callable[[str], int]) -> dict[str, Any]:
-    p0 = profiles_dir / f"{prof_ref}.toml"
-    if not prof_ref or not p0.is_file():
-        return {}
-    prof = _project_profile_03_to_02_dict(tomllib.loads(p0.read_text(encoding="utf-8")))
-    prof.pop("concepts", None)
-    exts = prof.pop("extends", None)
-    if not isinstance(exts, list) or not exts:
-        return prof
-    m, vw, vt, prm, pw, pt, req, cs, dc, inv = {"drift": prof.get("drift", "0.2"), "profile": prof.get("profile", prof_ref)}, [], [], {}, {}, {}, {}, {}, {}, {}
-    for r in [*exts, prof_ref]:
-        bp = prof if r == prof_ref else (_project_profile_03_to_02_dict(tomllib.loads(p.read_text(encoding="utf-8"))) if (p := profiles_dir / f"{r}.toml").is_file() else {})
-        bv = bp.get("vocabulary") if isinstance(bp.get("vocabulary"), dict) else {}
-        vw.extend(w for w in bv.get("when", []) if w not in vw)
-        vt.extend(t for t in bv.get("then", []) if t not in vt)
-        for s, d in (("params", prm), ("cases", cs), ("decisions", dc), ("invariants", inv)):
-            if isinstance(bp.get(s), dict):
-                d.update(bp[s])
-        if isinstance(bpr := bp.get("projections"), dict):
-            pw.update(bpr["when"] if isinstance(bpr.get("when"), dict) else {})
-            pt.update(bpr["then"] if isinstance(bpr.get("then"), dict) else {})
-            for pk, pv in bpr.items():
-                if pk not in ("when", "then") and isinstance(pv, str):
-                    (pt if pk in vt else pw)[pk] = pv
-        if isinstance(bp.get("requires"), dict):
-            for k, v in bp["requires"].items():
-                if k == "security" and isinstance(v, list):
-                    req["security"] = list(dict.fromkeys([*req.get("security", []), *(str(x) for x in v)]))
-                elif k != "proof" or "proof" not in req or proof_rank_fn(str(v)) > proof_rank_fn(str(req["proof"])):
-                    req[k] = v
-        if "kit" in bp:
-            m["kit"] = bp["kit"]
-    m["vocabulary"] = {"when": vw, "then": vt}
-    for k, v in (("params", prm), ("requires", req), ("invariants", inv), ("cases", cs), ("decisions", dc)):
-        if v:
-            m[k] = v
-    if pw or pt:
-        m["projections"] = {**({"when": pw} if pw else {}), **({"then": pt} if pt else {})}
-    return m
-
-
 def verify_openssh_trust(payload_path: Path | None, sig_path: Path | None, namespace: str, trust_root: Path | None, verify_time: str = "") -> dict:
- if payload_path is None and trust_root is None and sig_path is None and not verify_time: return {"active": False}
- fail = lambda rsn, tr="none", sv=False: {"active": True, "reason": rsn, "trust_root_ref": tr, "namespace": namespace, "signature_valid": sv, "signer_authorized": False, "human_intervention": "unattested_key_use"}
- norm_root = trust_root.as_posix() if trust_root is not None else ""
- if trust_root is None or trust_root.is_symlink() or not trust_root.is_file() or trust_root.name == "config.toml" or norm_root.startswith(".drift/") or "/.drift/" in norm_root or trust_root.resolve().name == "config.toml" or "/.drift/" in trust_root.resolve().as_posix():
-  return fail("trust.root_required")
- trust_text = trust_root.read_text(encoding="utf-8")
- trust_ref = "sha256:" + hashlib.sha256(trust_text.strip().encode("utf-8")).hexdigest()
- has_temp, invalid_temp = _has_temporal_bounds(trust_text)
- v_opt = _valid_verify_time(verify_time) if verify_time else ""
- if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
-  return fail("trust.verify_time_required", trust_ref)
- eff_sig = sig_path or (Path(f"{payload_path}.sig") if payload_path else None)
- if payload_path is None or not payload_path.is_file() or eff_sig is None or not eff_sig.is_file():
-  return fail("trust.signature_invalid", trust_ref)
- ssh_keygen = ssh_keygen_executable()
- payload_bytes = payload_path.read_bytes()
- if subprocess.run([ssh_keygen, "-Y", "check-novalidate", "-q", "-n", namespace, "-s", str(eff_sig)], input=payload_bytes, capture_output=True).returncode != 0:
-  return fail("trust.signature_invalid", trust_ref)
- fp_cmd = [ssh_keygen, "-Y", "find-principals", "-f", str(trust_root), "-s", str(eff_sig), *(["-O", f"verify-time={v_opt}"] if v_opt else [])]
- fp = subprocess.run(fp_cmd, capture_output=True, text=True)
- principals = [ln.strip() for ln in fp.stdout.strip().splitlines() if ln.strip()] if fp.returncode == 0 else []
- if not principals: return fail("trust.signer_unauthorized", trust_ref, True)
- for principal in principals:
-  ver_cmd = [ssh_keygen, "-Y", "verify", "-q", "-f", str(trust_root), "-I", principal, "-n", namespace, "-s", str(eff_sig), *(["-O", f"verify-time={v_opt}"] if v_opt else [])]
-  if subprocess.run(ver_cmd, input=payload_bytes, capture_output=True).returncode == 0:
-   return {"active": True, "reason": "", "trust_root_ref": trust_ref, "namespace": namespace, "signature_valid": True, "signer_authorized": True, "human_intervention": "unattested_key_use", "verify_time": verify_time}
- return fail("trust.signer_unauthorized", trust_ref, True)
+  if payload_path is None and trust_root is None and sig_path is None and not verify_time:
+    return {"active": False}
+  fail = lambda rsn, tr="none", sv=False: {"active": True, "reason": rsn, "trust_root_ref": tr, "namespace": namespace, "signature_valid": sv, "signer_authorized": False, "human_intervention": "unattested_key_use"}
+  if not _valid_ext_trust_root_py(trust_root):
+    return fail("trust.root_required")
+  trust_text = trust_root.read_text(encoding="utf-8")
+  trust_ref = "sha256:" + hashlib.sha256(trust_text.strip().encode("utf-8")).hexdigest()
+  has_temp, invalid_temp = _has_temporal_bounds(trust_text)
+  v_opt = _valid_verify_time(verify_time) if verify_time else ""
+  if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
+    return fail("trust.verify_time_required", trust_ref)
+  eff_sig = sig_path or (Path(f"{payload_path}.sig") if payload_path else None)
+  if payload_path is None or not payload_path.is_file() or eff_sig is None or not eff_sig.is_file():
+    return fail("trust.signature_invalid", trust_ref)
+  ssh_keygen = ssh_keygen_executable()
+  payload_bytes = payload_path.read_bytes()
+  if subprocess.run([ssh_keygen, "-Y", "check-novalidate", "-q", "-n", namespace, "-s", str(eff_sig)], input=payload_bytes, capture_output=True).returncode != 0:
+    return fail("trust.signature_invalid", trust_ref)
+  fp_cmd = [ssh_keygen, "-Y", "find-principals", "-f", str(trust_root), "-s", str(eff_sig), *(["-O", f"verify-time={v_opt}"] if v_opt else [])]
+  fp = subprocess.run(fp_cmd, capture_output=True, text=True)
+  principals = [ln.strip() for ln in fp.stdout.strip().splitlines() if ln.strip()] if fp.returncode == 0 else []
+  if not principals:
+    return fail("trust.signer_unauthorized", trust_ref, True)
+  for principal in principals:
+    ver_cmd = [ssh_keygen, "-Y", "verify", "-q", "-f", str(trust_root), "-I", principal, "-n", namespace, "-s", str(eff_sig), *(["-O", f"verify-time={v_opt}"] if v_opt else [])]
+    if subprocess.run(ver_cmd, input=payload_bytes, capture_output=True).returncode == 0:
+      return {"active": True, "reason": "", "trust_root_ref": trust_ref, "namespace": namespace, "signature_valid": True, "signer_authorized": True, "human_intervention": "unattested_key_use", "verify_time": verify_time}
+  return fail("trust.signer_unauthorized", trust_ref, True)
 
 
 def _is_non_bool_int(v: Any) -> bool:
@@ -197,15 +113,18 @@ def validate_and_match_attestation(payload_path: Path | None, verdicts: list[dic
 
 
 def apply_openssh_trust_verdicts(verdicts: list[dict], args, cfg_state: str = "", cfg_digest: str = "", shard_hashes: list[str] | None = None, snapshots: list[str] | None = None, snapshots_complete: bool | None = None, incomplete_shards: int = 0, m_man: dict[str, Any] | None = None, perf_b: dict[str, Any] | None = None, decode_fn: Callable[[str], Any] | None = None, expected_subject: dict[str, Any] | None = None) -> list[dict]:
- tv = verify_openssh_trust(args.attest, args.attest_sig, "drift-attestation@v1", args.trust_root, args.verify_time)
- if tv.get("active"):
-  if not tv.get("reason"):
-   subj_ok, subj_rsn = validate_and_match_attestation(args.attest, verdicts, cfg_state=cfg_state, cfg_digest=cfg_digest, shard_hashes=shard_hashes, snapshots=snapshots, snapshots_complete=snapshots_complete, incomplete_shards=incomplete_shards, m_man=m_man, perf_b=perf_b, decode_fn=decode_fn, expected_subject=expected_subject)
-   if not subj_ok: tv["reason"], tv["signature_valid"], tv["signer_authorized"] = subj_rsn, False, False
-  for v in verdicts:
-   if tv.get("reason") and tv["reason"] not in v["reasons"]: v["reasons"].append(tv["reason"]); v["ok"] = False
-   v["trust_verification"] = {k: tv[k] for k in ("trust_root_ref", "namespace", "signature_valid", "signer_authorized", "human_intervention") if k in tv}
- return verdicts
+  tv = verify_openssh_trust(args.attest, args.attest_sig, "drift-attestation@v1", args.trust_root, args.verify_time)
+  if tv.get("active"):
+    if not tv.get("reason"):
+      subj_ok, subj_rsn = validate_and_match_attestation(args.attest, verdicts, cfg_state=cfg_state, cfg_digest=cfg_digest, shard_hashes=shard_hashes, snapshots=snapshots, snapshots_complete=snapshots_complete, incomplete_shards=incomplete_shards, m_man=m_man, perf_b=perf_b, decode_fn=decode_fn, expected_subject=expected_subject)
+      if not subj_ok:
+        tv["reason"], tv["signature_valid"], tv["signer_authorized"] = subj_rsn, False, False
+    for v in verdicts:
+      if tv.get("reason") and tv["reason"] not in v["reasons"]:
+        v["reasons"].append(tv["reason"])
+        v["ok"] = False
+      v["trust_verification"] = {k: tv[k] for k in ("trust_root_ref", "namespace", "signature_valid", "signer_authorized", "human_intervention") if k in tv}
+  return verdicts
 
 
 def verify_ssh_sig_envelope_impl(payload: dict[str, Any], sig_text: str, trust_root: Path | None, verify_time: str, canonical_json_fn: Any) -> tuple[bool, str]:
@@ -341,8 +260,6 @@ __all__ = [
     "apply_openssh_trust_verdicts",
     "evaluate_contract_parity_impl",
     "evaluate_detached_signatures_impl",
-    "extract_contract_cutover",
-    "load_merged_profile_impl",
     "load_parity_receipts_impl",
     "parse_subject_manifest_core",
     "validate_and_match_attestation",

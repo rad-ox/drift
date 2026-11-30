@@ -16,14 +16,14 @@ a clone without local binaries downloads the matching release archive.
 
 | | Ubuntu and other Linux | macOS (Apple Silicon & Intel) | Windows 10 and 11 |
 |---|---|---|---|
-| You receive | `drift-0.11.0-linux-x64.tar.gz` | `drift-0.11.0-macos-arm64.tar.gz` or `drift-0.11.0-macos-x64.tar.gz` | `drift-0.11.0-windows-x64.zip` |
-| Install | `tar -xzf drift-0.11.0-linux-x64.tar.gz`<br>`./drift-0.11.0-linux-x64/install.sh` | `tar -xzf drift-0.11.0-macos-arm64.tar.gz`<br>`./drift-0.11.0-macos-arm64/install.sh` | Extract the zip, double-click `install.cmd` |
+| You receive | `drift-0.12.0-linux-x64.tar.gz` | `drift-0.12.0-macos-arm64.tar.gz` or `drift-0.12.0-macos-x64.tar.gz` | `drift-0.12.0-windows-x64.zip` |
+| Install | `tar -xzf drift-0.12.0-linux-x64.tar.gz`<br>`./drift-0.12.0-linux-x64/install.sh` | `tar -xzf drift-0.12.0-macos-arm64.tar.gz`<br>`./drift-0.12.0-macos-arm64/install.sh` | Extract the zip, double-click `install.cmd` |
 | Check | `drift version` | `drift version` | `drift version` in a new terminal |
 | Remove | `~/.local/share/drift/install.sh --uninstall` | `~/.local/share/drift/install.sh --uninstall` | Settings › Apps › DRIFT › Uninstall |
 
 > **Installing directly from the public GitHub repository (`rad-ox/drift`) or `skills.sh`:**
-> - **Repository clone**: run `./install.sh` on Linux or macOS, or `.\install.cmd` on Windows, directly from the repository root (the installer downloads and SHA-256-verifies the matching platform archive from GitHub Releases).
-> - **`skills.sh` (`npx skills add rad-ox/drift`)**: the installed skill bundles `scripts/install-cli.sh` (Linux/macOS) and `scripts/install-cli.ps1` (Windows), which download, SHA-256-verify, and install the matching OS binary and bridges on first use.
+> - **Repository clone**: run `./install.sh` on Linux or macOS, or `.\install.cmd` on Windows, directly from the repository root (the installer downloads the matching platform archive from GitHub Releases and fails closed on `SHA256SUMS`, the pinned `release/RELEASE_SIGNERS` OpenSSH signature, and `release/tuf/root.json` TUF metadata; set `DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1` only to opt out when local trust roots are absent).
+> - **`skills.sh` (`npx skills add rad-ox/drift`)**: the installed skill bundles `scripts/install-cli.sh` (Linux/macOS), `scripts/install-cli.ps1` (Windows), and the pinned `scripts/RELEASE_SIGNERS` trust root; on first use they verify both the detached OpenSSH `SHA256SUMS.sig` signature (requiring `ssh-keygen`) and the exact 64-hex `SHA256SUMS` digest before extracting (TUF metadata verification remains clone-only via `./install.sh` / `.\install.cmd`; setting `DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1` bypasses only the OpenSSH signature check, never `SHA256SUMS`).
 
 Obtain the archive (and `SHA256SUMS`, when distributed alongside it) through a
 trusted channel; each archive also carries an internal `SHA256SUMS` covering
@@ -51,21 +51,21 @@ channel.
    sha256sum --ignore-missing -c SHA256SUMS
    ```
 
-   You should see `drift-0.11.0-linux-x64.tar.gz: OK`. Anything else means a
+   You should see `drift-0.12.0-linux-x64.tar.gz: OK`. Anything else means a
    damaged or different file: ask for it again. (If you received only the
    `.tar.gz`, step 2 verifies the internal `SHA256SUMS` inside the archive.)
 2. Extract and install:
 
    ```bash
-   tar -xzf drift-0.11.0-linux-x64.tar.gz
-   (cd drift-0.11.0-linux-x64 && sha256sum -c SHA256SUMS)
-   ./drift-0.11.0-linux-x64/install.sh
+   tar -xzf drift-0.12.0-linux-x64.tar.gz
+   (cd drift-0.12.0-linux-x64 && sha256sum -c SHA256SUMS)
+   ./drift-0.12.0-linux-x64/install.sh
    ```
 
    Every step prints `✓`. A line with `!` tells you what to do next, for
    example `~/.local/bin enters PATH at your next login; in this terminal
    run: . ~/.profile`.
-3. Check: `drift version` prints `drift 0.11.0 (schema 0.3, digest dr2, build <id>)`,
+3. Check: `drift version` prints `drift 0.12.0 (schema 0.3, digest dr2, build <id>)`,
    where `<id>` names the source the package was built from (the build field
    is omitted when unknown). Contracts and profiles use schema **`0.3`**
    with independent `dr2b` / `dr2a` seals (`.drift/config.toml` seals with `dr1`); see the [guide](GUIDE.md).
@@ -78,7 +78,7 @@ You can delete the extracted folder afterwards.
    PowerShell there and check the download:
 
    ```powershell
-   (Get-FileHash .\drift-0.11.0-windows-x64.zip).Hash -eq (-split (Select-String windows-x64 .\SHA256SUMS).Line)[0]
+   (Get-FileHash .\drift-0.12.0-windows-x64.zip).Hash -eq (-split (Select-String windows-x64 .\SHA256SUMS).Line)[0]
    ```
 
    You should see `True`. (The extracted folder also includes an internal
@@ -103,8 +103,8 @@ Apps. You can delete the extracted folder afterwards.
 | JS and Python bridges | `~/.local/share/drift/bridges/drift.mjs`, `drift.py` | `%LOCALAPPDATA%\Programs\drift\bridges\drift.mjs`, `drift.py` |
 | Agent skill | `~/.copilot/skills/drift/` (and `~/.agents/skills/` when present or with `--hooks`) | `%USERPROFILE%\.copilot\skills\drift\` (and `%USERPROFILE%\.agents\skills\`) |
 | Agent hooks (opt-in) | `~/.pi/agent/extensions/drift.ts`, `~/.copilot/hooks/drift.json`, `~/.codex/hooks.json`, `~/.claude/settings.json` | `%USERPROFILE%\.pi\agent\extensions\drift.ts`, `%USERPROFILE%\.copilot\hooks\drift.json` |
-| JUnit bridge | `~/.m2/repository/io/github/rad-ox/drift-junit/0.11.0/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-junit\0.11.0\` |
-| Maven plugin | `~/.m2/repository/io/github/rad-ox/drift-maven-plugin/0.11.0/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-maven-plugin\0.11.0\` |
+| JUnit bridge | `~/.m2/repository/io/github/rad-ox/drift-junit/0.12.0/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-junit\0.12.0\` |
+| Maven plugin | `~/.m2/repository/io/github/rad-ox/drift-maven-plugin/0.12.0/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-maven-plugin\0.12.0\` |
 | Settings changed | none: the installer only prints a PATH hint | user PATH and an entry in Settings › Apps |
 
 If `~/.m2/settings.xml` sets `<localRepository>`, the bridge and the plugin
@@ -172,7 +172,7 @@ installed skill explains how to tag tests, in `references/jvm-bridge.md`.
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.11.0</version>
+  <version>0.12.0</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -181,7 +181,7 @@ installed skill explains how to tag tests, in `references/jvm-bridge.md`.
 <plugin>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-maven-plugin</artifactId>
-  <version>0.11.0</version>
+  <version>0.12.0</version>
   <executions>
     <execution>
       <goals>
@@ -206,7 +206,7 @@ from the local Maven repository in `build.sbt`:
 ```scala
 scalaVersion := "3.9.0"
 resolvers += Resolver.mavenLocal
-libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.11.0" % Test
+libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.12.0" % Test
 Test / fork := true
 Test / javaOptions ++= Seq(
   s"-Ddrift.resolved=${baseDirectory.value}/target/drift/resolved",
@@ -353,11 +353,11 @@ and `skill\drift` to `%USERPROFILE%\.copilot\skills\drift` by hand.
 **Windows asks whether to run `install.cmd`, or blocks `drift.exe`.** The
 files are not signed and came from another computer. Choose **Run**; to avoid
 the question, unblock the zip before extracting it: right-click › Properties ›
-Unblock, or `Unblock-File .\drift-0.11.0-windows-x64.zip`. If company rules
+Unblock, or `Unblock-File .\drift-0.12.0-windows-x64.zip`. If company rules
 block programs in `%LOCALAPPDATA%`, install with `-Prefix` into an allowed
 folder or ask IT.
 
-**Maven: `Could not find artifact io.github.rad-ox:drift-junit:jar:0.11.0`** (or
+**Maven: `Could not find artifact io.github.rad-ox:drift-junit:jar:0.12.0`** (or
 `drift-maven-plugin`). Maven uses a different local repository than the
 installer did, for example through `-Dmaven.repo.local` or a settings file in
 another place. Run the installer again with `--maven-repo DIR` or
@@ -383,4 +383,4 @@ its proxy in `~/.m2/settings.xml`.
 
 **macOS Gatekeeper quarantine.** If macOS blocks the unsigned binary downloaded
 from a browser, clear the quarantine attribute on the extracted folder before
-running `install.sh`: `xattr -dr com.apple.quarantine ./drift-0.11.0-macos-*`.
+running `install.sh`: `xattr -dr com.apple.quarantine ./drift-0.12.0-macos-*`.

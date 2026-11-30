@@ -1,4 +1,4 @@
-use super::{check_relational_leaf, desugar_03_rel, escape_pointer, resolve_pointer};
+use super::{check_desugared_rel_mode, desugar_03_rel, escape_pointer, resolve_bare_pointer};
 use crate::json::{parse_json, JsonValue};
 use std::collections::BTreeMap;
 use std::env;
@@ -22,7 +22,7 @@ pub(crate) fn load_contract_plan_case(
     let txt = fs::read_to_string(Path::new(&rdir).join(".plans").join(format!("{}.plan.json", contract_id))).ok()?;
     let doc = parse_json(&txt).ok()?;
     let pm = doc.as_object()?;
-    if pm.get("schema").and_then(|v| v.as_str()) != Some("drift.bridge-plan/1") {
+    if pm.get("schema").and_then(|v| v.as_str()) != Some("drift.bridge-plan/2") {
         return None;
     }
     let pdig = pm.get("digest").and_then(|v| v.as_str()).unwrap_or("");
@@ -52,6 +52,8 @@ pub(crate) fn eval_compiled_plan_case_impl(
     case_id: &str,
     plan_case: &BTreeMap<String, JsonValue>,
     doc: &JsonValue,
+    adapter_caps: Option<&[String]>,
+    mut_rel: Option<&BTreeMap<String, JsonValue>>,
 ) -> Result<(bool, Vec<String>), String> {
     let Some(clauses) = plan_case.get("clauses").and_then(|v| v.as_array()) else {
         return Ok((false, Vec::new()));
@@ -60,18 +62,19 @@ pub(crate) fn eval_compiled_plan_case_impl(
     for c_any in clauses {
         let Some(cm) = c_any.as_object() else { continue };
         let pred = cm.get("pred").and_then(|v| v.as_str()).unwrap_or("");
+        let cl_name = cm.get("clause").and_then(|v| v.as_str()).unwrap_or("");
         let default_ptr = format!("/{}", escape_pointer(pred));
         let ptr = cm.get("pointer").and_then(|v| v.as_str()).unwrap_or(&default_ptr);
-        let conv = cm.get("conv").and_then(|v| v.as_f64()).unwrap_or(1.0);
-        let Some(raw_c) = cm.get("constraint").and_then(|v| v.as_object()) else { continue };
-        let lowered = if (conv - 1.0).abs() > 0.0 {
-            if !conv.is_finite() || conv <= 0.0 {
-                return Err(format!("{}: missing unit conversion from __u", pred));
+        if let Some(caps) = adapter_caps {
+            if let Some(rc) = crate::context::required_ui_capability_for(pred, ptr) {
+                if !caps.iter().any(|c| c == rc) {
+                    return Err(format!("{}.{}: ui.capability_unverifiable:{} for then.{}", contract_id, case_id, rc, pred));
+                }
             }
-            scale_constraint_03(desugar_03_rel(raw_c), conv)
-        } else {
-            normalize_constraint_03(raw_c, None, pred)?
-        };
+        }
+        let lowered = mut_rel.and_then(|mr| mr.get(cl_name)).and_then(|v| v.as_object())
+            .or_else(|| cm.get("rel").and_then(|v| v.as_object()))
+            .ok_or_else(|| format!("{}.{}: missing precompiled rel in drift.bridge-plan/2 clause '{}'", contract_id, case_id, pred))?;
         let mut peer_ptrs = BTreeMap::new();
         if let Some(pp) = cm.get("peer_pointers").and_then(|v| v.as_object()) {
             for (k, v) in pp {
@@ -85,11 +88,11 @@ pub(crate) fn eval_compiled_plan_case_impl(
         }
         let has_key_guard = lowered.contains_key("allowed_keys") || lowered.contains_key("forbid_keys");
         let actual = if has_key_guard && ptr == default_ptr {
-            doc.as_object().and_then(|o| o.get(pred)).filter(|v| v.as_object().is_some()).unwrap_or(doc)
+            doc.as_object().and_then(|o| o.get(pred)).unwrap_or(doc)
         } else {
-            resolve_pointer(doc, ptr).ok_or_else(|| format!("{}.{}: missing pointer '{}' for predicate '{}'", contract_id, case_id, ptr, pred))?
+            resolve_bare_pointer(doc, ptr).ok_or_else(|| format!("{}.{}: missing pointer '{}' for predicate '{}'", contract_id, case_id, ptr, pred))?
         };
-        check_relational_leaf(doc, actual, &lowered, &peer_ptrs, pred)?;
+        check_desugared_rel_mode(doc, actual, lowered, &peer_ptrs, pred, true)?;
         if cm.get("clause").and_then(|v| v.as_str()).unwrap_or("").starts_with("then.") && !read_preds.iter().any(|p| p == pred) {
             read_preds.push(pred.to_string());
         }
@@ -144,31 +147,11 @@ pub(crate) fn normalize_constraint_03(
 }
 
 fn scale_constraint_03(mut out: BTreeMap<String, JsonValue>, ratio: f64) -> BTreeMap<String, JsonValue> {
-    let scale = |v: &mut JsonValue| {
-        if let JsonValue::Number(n) = v {
-            *n *= ratio;
-        }
-    };
-    for k in ["eq", "approx", "min", "max", "abs_tol", "step_max_delta"] {
-        if let Some(v) = out.get_mut(k) {
-            scale(v);
-        }
-    }
-    for k in ["in", "not_in"] {
-        if let Some(JsonValue::Array(a)) = out.get_mut(k) {
-            for v in a {
-                scale(v);
-            }
-        }
-    }
+    let sc = |v: &mut JsonValue| { if let JsonValue::Number(n) = v { *n *= ratio; } };
+    for k in ["eq", "approx", "min", "max", "abs_tol", "step_max_delta"] { if let Some(v) = out.get_mut(k) { sc(v); } }
+    for k in ["in", "not_in"] { if let Some(JsonValue::Array(a)) = out.get_mut(k) { for v in a { sc(v); } } }
     if let Some(st) = out.get_mut("sum_total") {
-        if let JsonValue::Object(m) = st {
-            for v in m.values_mut() {
-                scale(v);
-            }
-        } else {
-            scale(st);
-        }
+        if let JsonValue::Object(m) = st { for v in m.values_mut() { sc(v); } } else { sc(st); }
     }
     out
 }

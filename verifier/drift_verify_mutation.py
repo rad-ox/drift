@@ -32,7 +32,7 @@ def validate_mutation_manifest_core(text: str, decode_fn: Callable[[str], Any]) 
             raise ValueError("contract")
         prev_c, prev_m, m_list = cid, "", []
         for m in muts:
-            if not isinstance(m, dict) or any(k not in ("id", "case", "path", "operator", "before", "after", "witness") for k in m) or any(r not in m for r in ("id", "case", "path", "operator", "before", "after")):
+            if not isinstance(m, dict) or any(k not in ("id", "case", "path", "operator", "before", "after", "rel", "witness", "order", "members", "edits") for k in m) or any(r not in m for r in ("id", "case", "path", "operator", "before", "after")):
                 raise ValueError("mutant")
             mid, mc, mp, mop = m["id"], m["case"], m["path"], m["operator"]
             if not all(isinstance(x, str) for x in (mid, mc, mp, mop)) or not ID_RE.match(mc) or mid != f"{mc}:{mp}" or (prev_m and mid <= prev_m):

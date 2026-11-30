@@ -43,8 +43,14 @@ drift recall query "item lookup #getItem /800t" .drift --max-degraded-lenses 0 -
 drift recall record item-get --dead-end "Keep lookup stateless" --revisit-if src/items/handler.js#getItem --shared
 
 # Compute conflict-free parallel execution waves, compile-edge stages, and fenced worker packs
-# (pass --pack-base <prior-pack.json> to emit a content-addressed backscatter delta)
+# (pass --pack-base <prior-pack.json> to emit a content-addressed backscatter delta, or --certificates <file> for replayable proof bundles)
 drift plan .drift/contracts --events .drift/events --pack ready --active --compile-edges
+
+# Pure-read pre-review slice verification against base Git contract/profile closure & frozen paths
+drift plan --verify-slice .drift-work/pack.json --base HEAD --frozen .drift/config.toml --json
+
+# Independently replay drift.certificate/1 proof bundles emitted by sweep/plan --certificates
+python3 verifier/drift_verify.py --certificates .drift-work/certs.json
 ```
 
 ---
@@ -59,6 +65,7 @@ drift new .drift/contracts/item-legacy.toml --from-upstream .drift-work/observed
 
 # Semantic baseline diff: detects renames, moved cases, contravariant when.narrowed, then.widened,
 # relaxation witnesses, budget referent shifts, budget-at-risk on unchanged current slices, and undiscriminated added cases
+# (Enterprise: add --explain-conflicts for area conflict cores and relief witnesses)
 drift review .drift/contracts --brief --base HEAD --delta --as md
 
 # Cluster attention digest with owner-load backpressure (drift.cluster-digest/1)

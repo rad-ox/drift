@@ -13,6 +13,27 @@ fn recursive_forbid_keys_and_bola_pair_validation() {
 }
 
 #[test]
+fn forbid_keys_checks_root_envelopes_and_fails_closed_at_depth_65() {
+    for k in ["_frame", "_when_env"] {
+        let fake = parse_json(&format!(r#"{{"{k}":{{"secret":"value"}}}}"#)).unwrap();
+        assert!(has_key_recursive(&fake, "secret", true), "{k}");
+    }
+    let frame = parse_json(r#"{"_frame":{"DB":{"writes":0}}}"#).unwrap();
+    assert!(!has_key_recursive(&frame, "writes", true));
+    assert!(has_key_recursive(&frame, "_frame", true));
+    assert!(has_key_recursive(&frame, "writes", false));
+
+    let mut deep = JsonValue::Null;
+    for _ in 0..64 {
+        deep = JsonValue::Array(vec![deep]);
+    }
+    assert!(!has_key_recursive(&deep, "secret", true));
+    let deep = JsonValue::Array(vec![deep]);
+    assert!(scan_key(&deep, "secret", true, 0).unwrap_err().contains("max_depth_exceeded"));
+    assert!(has_key_recursive(&deep, "secret", true));
+}
+
+#[test]
 fn canonical_rust_test_id_and_list_terse_homonym_parity() {
     // Top-level test
     let (_, t_top) = parse_list_terse_output("drift_contracts", "top: test\n");

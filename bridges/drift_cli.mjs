@@ -1,8 +1,6 @@
 // Single-command CLI runner and test-file selection for the DRIFT JavaScript bridge.
 
 import { ensureExportGeneration, runPrecheckTestLiterals, validateShadowStateDir } from './drift_ui_collector.mjs';
-import { tightenThenMapBySumResiduals } from './drift_ui_surface.mjs';
-export { tightenThenMapBySumResiduals };
 
 const throwError = (message) => {
   throw new Error(message);

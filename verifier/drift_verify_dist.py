@@ -23,36 +23,41 @@ _PREF_RE = re.compile(r"^dr(?:1|2b):[0-9a-f]{12}$")
 
 
 def _collect_bundle_files(event_paths: list[Path]) -> tuple[list[Path], dict[str, tuple[str, str]]]:
- bundles: list[Path] = []
- seen_b: set[Path] = set()
- actual_shards: dict[str, tuple[str, str]] = {}
- for ep in event_paths:
-  if ep.is_dir():
-   for child in sorted(ep.iterdir()):
-    if child.is_file() and child.name.endswith(".bundle.json"):
-     rp = child.resolve()
-     if rp not in seen_b:
-      seen_b.add(rp)
-      bundles.append(child)
-    elif child.is_file() and child.name.endswith(".jsonl"):
-     meta = child.with_suffix(".meta.json")
-     if meta.is_file():
-      j_sha = "sha256:" + hashlib.sha256(child.read_bytes()).hexdigest()
-      m_sha = "sha256:" + hashlib.sha256(meta.read_bytes()).hexdigest()
-      actual_shards[child.name[:-6]] = (j_sha, m_sha)
-  elif ep.is_file():
-   if ep.name.endswith(".bundle.json"):
-    rp = ep.resolve()
-    if rp not in seen_b:
-     seen_b.add(rp)
-     bundles.append(ep)
-   elif ep.name.endswith(".jsonl"):
-    meta = ep.with_suffix(".meta.json")
-    if meta.is_file():
-     j_sha = "sha256:" + hashlib.sha256(ep.read_bytes()).hexdigest()
-     m_sha = "sha256:" + hashlib.sha256(meta.read_bytes()).hexdigest()
-     actual_shards[ep.name[:-6]] = (j_sha, m_sha)
- return bundles, actual_shards
+    bundles: list[Path] = []
+    seen_b: set[Path] = set()
+    actual_shards: dict[str, tuple[str, str]] = {}
+    for ep in event_paths:
+        items = [c for c in sorted(ep.iterdir()) if c.is_file()] if ep.is_dir() else ([ep] if ep.is_file() else [])
+        for f in items:
+            if f.name.endswith(".bundle.json"):
+                rp = f.resolve()
+                if rp not in seen_b:
+                    seen_b.add(rp)
+                    bundles.append(f)
+            elif f.name.endswith(".jsonl") and (meta := f.with_suffix(".meta.json")).is_file():
+                actual_shards[f.name[:-6]] = (
+                    "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest(),
+                    "sha256:" + hashlib.sha256(meta.read_bytes()).hexdigest(),
+                )
+    return bundles, actual_shards
+
+
+def _add_unique(dst: list[str], tag: str) -> None:
+    if tag and tag not in dst:
+        dst.append(tag)
+
+
+def _load_v1_sig_envelopes(args: Any, decode_fn: Callable[[str], Any]) -> tuple[bool, list[tuple[dict[str, str], str]]]:
+    sig_paths = list(args.events or []) + ([args.signatures] if getattr(args, "signatures", None) else [])
+    sig_files = collect_receipt_files(sig_paths, ".sig.json")
+    p_keys = {"schema", "signer", "meaning", "signed_at", "target_kind", "target_ref", "policy_ref", "context_ref"}
+    envelopes: list[tuple[dict[str, str], str]] = []
+    for sf in sig_files:
+        doc = decode_fn(sf.read_text("utf-8"))
+        pl, sig_arm = doc.get("payload"), str(doc.get("signature", "")).strip()
+        if isinstance(pl, dict) and set(pl) == p_keys:
+            envelopes.append(({k: str(pl[k]).strip() for k in p_keys}, sig_arm))
+    return bool(sig_files), envelopes
 
 
 def parse_shard_bundle_py(text: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str]) -> dict[str, Any]:
@@ -131,117 +136,98 @@ def evaluate_shard_bundles_py(verdicts: list[dict[str, Any]], event_paths: list[
 
 
 def evaluate_role_signatures_py(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], bundles: list[dict[str, Any]], args: Any, pol: dict[str, Any], cfg_dig: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], digest_matches_fn: Callable[[str, str], bool]) -> list[dict[str, Any]]:
- sig_paths = list(args.events or []) + ([args.signatures] if getattr(args, "signatures", None) else [])
- sig_files = collect_receipt_files(sig_paths, ".sig.json")
- req_owner = pol.get("pack") == "core@1" and pol.get("require_signed_approval") is True
- if not sig_files and not req_owner:
+  req_owner = pol.get("pack") == "core@1" and pol.get("require_signed_approval") is True
+  has_sig_files, envelopes = _load_v1_sig_envelopes(args, decode_fn)
+  if not has_sig_files and not req_owner:
+    return verdicts
+  trust_root: Path | None = getattr(args, "trust_root", None)
+  verify_time: str = getattr(args, "verify_time", "") or ""
+  bundle_envs = [(pl, st) for pl, st in envelopes if pl["target_kind"] == "shard_bundle"]
+  runner_rsns: list[str] = []
+  valid_bdigs = {b["digest"] for b in bundles if b.get("_digest_valid")}
+  covered_bdigs: set[str] = set()
+  for pl, sig_txt in bundle_envs:
+    if not pl["signer"].startswith("runner:") or len(pl["signer"]) <= 7 or pl["meaning"] != "runner_attestation":
+      _add_unique(runner_rsns, "signature.unauthorized_role")
+      continue
+    ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, verify_time, canon_fn)
+    if not ok:
+      _add_unique(runner_rsns, rsn)
+      continue
+    matched = next((bd for bd in valid_bdigs if bd == pl["target_ref"] or digest_matches_fn(pl["target_ref"], bd)), "")
+    if not matched:
+      _add_unique(runner_rsns, "signature.target_mismatch")
+      continue
+    covered_bdigs.add(matched)
+  runner_attested = bool(bundles) and not runner_rsns and len(covered_bdigs) == len(bundles)
+  by_id = {c["id"]: c for c in parsed_contracts}
+  for v in verdicts:
+    c = by_id.get(v["id"], {})
+    approver = str(c.get("approver", ""))
+    adig = str(c.get("assurance_digest", ""))
+    extra = list(runner_rsns)
+    if req_owner:
+      if not _valid_ext_trust_root_py(trust_root):
+        _add_unique(extra, "trust.root_required")
+      else:
+        found_valid = False
+        o_rsns: list[str] = []
+        for pl, sig_txt in envelopes:
+          if pl["target_kind"] != "contract":
+            continue
+          m_tgt = digest_matches_fn(pl["target_ref"], v["digest"]) or pl["target_ref"] == v["digest"]
+          if not m_tgt and pl["meaning"] != "owner_approval":
+            continue
+          if not pl["signer"].startswith("owner:") or len(pl["signer"]) <= 6:
+            if pl["meaning"] == "owner_approval" or m_tgt:
+              _add_unique(o_rsns, "signature.unauthorized_role")
+            continue
+          if pl["meaning"] != "owner_approval":
+            continue
+          ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, verify_time, canon_fn)
+          if not ok:
+            _add_unique(o_rsns, rsn)
+            continue
+          if not m_tgt or (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or (pl["context_ref"] != "none" and adig and not digest_matches_fn(pl["context_ref"], adig) and pl["context_ref"] != adig):
+            _add_unique(o_rsns, "signature.target_mismatch")
+            continue
+          if not approver or pl["signer"][6:] != approver:
+            _add_unique(o_rsns, "signature.owner_approval_missing")
+            continue
+          found_valid = True
+        if not found_valid:
+          _add_unique(o_rsns, "signature.owner_approval_missing")
+          for r in o_rsns:
+            _add_unique(extra, r)
+    if runner_attested:
+      cs = dict(v.get("claim_scope") or {})
+      cs["runner_provenance"] = "attested"
+      cs.setdefault("runner_isolation", "unattested")
+      v["claim_scope"] = cs
+    if extra:
+      for r in extra:
+        _add_unique(v["reasons"], r)
+      v["ok"] = False
   return verdicts
- p_keys = {"schema", "signer", "meaning", "signed_at", "target_kind", "target_ref", "policy_ref", "context_ref"}
- envelopes: list[tuple[dict[str, str], str]] = []
- for sf in sig_files:
-  doc = decode_fn(sf.read_text("utf-8"))
-  pl, sig_arm = doc.get("payload"), str(doc.get("signature", "")).strip()
-  if isinstance(pl, dict) and set(pl) == p_keys:
-   envelopes.append(({k: str(pl[k]).strip() for k in p_keys}, sig_arm))
- trust_root: Path | None = getattr(args, "trust_root", None)
- verify_time: str = getattr(args, "verify_time", "") or ""
- bundle_envs = [(pl, st) for pl, st in envelopes if pl["target_kind"] == "shard_bundle"]
- runner_rsns: list[str] = []
- valid_bdigs = {b["digest"] for b in bundles if b.get("_digest_valid")}
- covered_bdigs: set[str] = set()
- for pl, sig_txt in bundle_envs:
-  if not pl["signer"].startswith("runner:") or len(pl["signer"]) <= 7 or pl["meaning"] != "runner_attestation":
-   if "signature.unauthorized_role" not in runner_rsns:
-    runner_rsns.append("signature.unauthorized_role")
-   continue
-  ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, verify_time, canon_fn)
-  if not ok:
-   if rsn and rsn not in runner_rsns:
-    runner_rsns.append(rsn)
-   continue
-  matched = next((bd for bd in valid_bdigs if bd == pl["target_ref"] or digest_matches_fn(pl["target_ref"], bd)), "")
-  if not matched:
-   if "signature.target_mismatch" not in runner_rsns:
-    runner_rsns.append("signature.target_mismatch")
-   continue
-  covered_bdigs.add(matched)
- runner_attested = bool(bundles) and not runner_rsns and len(covered_bdigs) == len(bundles)
- by_id = {c["id"]: c for c in parsed_contracts}
- for v in verdicts:
-  c = by_id.get(v["id"], {})
-  approver = str(c.get("approver", ""))
-  adig = str(c.get("assurance_digest", ""))
-  extra = list(runner_rsns)
-  if req_owner:
-   if not _valid_ext_trust_root_py(trust_root):
-    if "trust.root_required" not in extra:
-     extra.append("trust.root_required")
-   else:
-    found_valid = False
-    o_rsns: list[str] = []
-    for pl, sig_txt in envelopes:
-     if pl["target_kind"] != "contract":
-      continue
-     m_tgt = digest_matches_fn(pl["target_ref"], v["digest"]) or pl["target_ref"] == v["digest"]
-     if not m_tgt and pl["meaning"] != "owner_approval":
-      continue
-     if not pl["signer"].startswith("owner:") or len(pl["signer"]) <= 6:
-      if (pl["meaning"] == "owner_approval" or m_tgt) and "signature.unauthorized_role" not in o_rsns:
-       o_rsns.append("signature.unauthorized_role")
-      continue
-     if pl["meaning"] != "owner_approval":
-      continue
-     ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, verify_time, canon_fn)
-     if not ok:
-      if rsn and rsn not in o_rsns:
-       o_rsns.append(rsn)
-      continue
-     if not m_tgt or (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or (pl["context_ref"] != "none" and adig and not digest_matches_fn(pl["context_ref"], adig) and pl["context_ref"] != adig):
-      if "signature.target_mismatch" not in o_rsns:
-       o_rsns.append("signature.target_mismatch")
-      continue
-     if not approver or pl["signer"][6:] != approver:
-      if "signature.owner_approval_missing" not in o_rsns:
-       o_rsns.append("signature.owner_approval_missing")
-      continue
-     found_valid = True
-    if not found_valid:
-     if "signature.owner_approval_missing" not in o_rsns:
-      o_rsns.append("signature.owner_approval_missing")
-     for r in o_rsns:
-      if r not in extra:
-       extra.append(r)
-  if runner_attested:
-   cs = dict(v.get("claim_scope") or {})
-   cs["runner_provenance"] = "attested"
-   cs.setdefault("runner_isolation", "unattested")
-   v["claim_scope"] = cs
-  if extra:
-   for r in extra:
-    if r not in v["reasons"]:
-     v["reasons"].append(r)
-   v["ok"] = False
- return verdicts
 
 
-def _iso_to_compact_utc(ts: str, valid_fn: Callable[[str], str]) -> str:
- raw = ts.strip()
- if c := valid_fn(raw):
-  return c
- if len(raw) == 20 and raw.endswith(("Z", "z")) and raw[4] == "-" and raw[7] == "-" and raw[10] in ("T", "t") and raw[13] == ":" and raw[16] == ":":
-  return valid_fn(raw[:4] + raw[5:7] + raw[8:10] + raw[11:13] + raw[14:16] + raw[17:19] + "Z")
- return ""
+def _iso_to_compact_utc(ts: str, valid_fn: Callable[[str], str] = _valid_verify_time) -> str:
+    raw = ts.strip()
+    if c := valid_fn(raw):
+        return c
+    if len(raw) == 20 and raw.endswith(("Z", "z")) and raw[4] == "-" and raw[7] == "-" and raw[10] in ("T", "t") and raw[13] == ":" and raw[16] == ":":
+        return valid_fn(raw[:4] + raw[5:7] + raw[8:10] + raw[11:13] + raw[14:16] + raw[17:19] + "Z")
+    return ""
 
 
-def _signer_valid_before_py(trust_text: str, signer: str, valid_fn: Callable[[str], str]) -> str:
- for raw in trust_text.splitlines():
-  ln = raw.strip()
-  if not ln or ln.startswith("#"):
-   continue
-  principals = ln.split()[0].split(",")
-  if signer in principals and 'valid-before="' in ln:
-   return valid_fn(ln.split('valid-before="', 1)[1].split('"', 1)[0])
- return ""
+def _signer_valid_before_py(trust_text: str, signer: str, valid_fn: Callable[[str], str] = _valid_verify_time) -> str:
+    for raw in trust_text.splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        if signer in ln.split()[0].split(",") and 'valid-before="' in ln:
+            return valid_fn(ln.split('valid-before="', 1)[1].split('"', 1)[0])
+    return ""
 
 
 def _collect_verified_signal_refs_py(event_paths: list[Path], decode_fn: Callable[[str], Any]) -> dict[str, set[str]]:
@@ -268,84 +254,67 @@ def _collect_verified_signal_refs_py(event_paths: list[Path], decode_fn: Callabl
 
 
 def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_state: str, cfg_dig: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], digest_matches_fn: Callable[[str, str], bool]) -> list[dict[str, Any]]:
- if not getattr(args, "allow_break_glass", False):
+  if not getattr(args, "allow_break_glass", False):
+    return verdicts
+  _, envelopes = _load_v1_sig_envelopes(args, decode_fn)
+  valid_sigs = _collect_verified_signal_refs_py(list(args.events or []), decode_fn)
+  trust_root: Path | None = getattr(args, "trust_root", None)
+  verify_time_raw: str = getattr(args, "verify_time", "") or ""
+  by_id = {c["id"]: c for c in parsed_contracts}
+  for v in verdicts:
+    c = by_id.get(v["id"], {})
+    if v.get("approval") != "stale" or not c.get("digest") or cfg_state != "current":
+      continue
+    if not _valid_ext_trust_root_py(trust_root):
+      _add_unique(v["reasons"], "trust.root_required")
+      v["ok"] = False
+      continue
+    v_time = _valid_verify_time(verify_time_raw)
+    if not v_time:
+      _add_unique(v["reasons"], "trust.verify_time_required")
+      v["ok"] = False
+      continue
+    trust_text = trust_root.read_text("utf-8")
+    bg_ok = False
+    bg_rsns: list[str] = []
+    for pl, sig_txt in envelopes:
+      if pl["target_kind"] != "contract" or pl["meaning"] != "break_glass":
+        continue
+      if not digest_matches_fn(pl["target_ref"], v["digest"]) and pl["target_ref"] != v["digest"]:
+        continue
+      if not pl["signer"].startswith("emergency:") or len(pl["signer"]) <= 10:
+        _add_unique(bg_rsns, "signature.unauthorized_role")
+        continue
+      vb = _signer_valid_before_py(trust_text, pl["signer"])
+      if not vb:
+        _add_unique(bg_rsns, "signature.unauthorized_role")
+        continue
+      issued_utc = _iso_to_compact_utc(pl["signed_at"])
+      if not issued_utc or v_time < issued_utc:
+        _add_unique(bg_rsns, "signature.invalid")
+        continue
+      if v_time >= vb:
+        _add_unique(bg_rsns, "approval.break_glass_expired")
+        continue
+      ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, v_time, canon_fn)
+      if not ok:
+        _add_unique(bg_rsns, rsn)
+        continue
+      if (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or pl["context_ref"] not in valid_sigs.get(v["id"], set()):
+        _add_unique(bg_rsns, "signature.target_mismatch")
+        continue
+      bg_ok = True
+    if not bg_ok:
+      for r in bg_rsns:
+        _add_unique(v["reasons"], r)
+      v["ok"] = False
+      continue
+    v["reasons"] = [r for r in v["reasons"] if r not in ("contract.findings", "contract.approval.stale", "signature.owner_approval_missing")]
+    cs = dict(v.get("claim_scope") or {})
+    cs["authority"] = "break_glass_pending_ratification"
+    v["claim_scope"] = cs
+    v["ok"] = not v["reasons"]
   return verdicts
- sig_paths = list(args.events or []) + ([args.signatures] if getattr(args, "signatures", None) else [])
- sig_files = collect_receipt_files(sig_paths, ".sig.json")
- p_keys = {"schema", "signer", "meaning", "signed_at", "target_kind", "target_ref", "policy_ref", "context_ref"}
- envelopes: list[tuple[dict[str, str], str]] = []
- for sf in sig_files:
-  doc = decode_fn(sf.read_text("utf-8"))
-  pl, sig_arm = doc.get("payload"), str(doc.get("signature", "")).strip()
-  if isinstance(pl, dict) and set(pl) == p_keys:
-   envelopes.append(({k: str(pl[k]).strip() for k in p_keys}, sig_arm))
- valid_sigs = _collect_verified_signal_refs_py(list(args.events or []), decode_fn)
- trust_root: Path | None = getattr(args, "trust_root", None)
- verify_time_raw: str = getattr(args, "verify_time", "") or ""
- by_id = {c["id"]: c for c in parsed_contracts}
- for v in verdicts:
-  c = by_id.get(v["id"], {})
-  if v.get("approval") != "stale" or not c.get("digest") or cfg_state != "current":
-   continue
-  if not _valid_ext_trust_root_py(trust_root):
-   if "trust.root_required" not in v["reasons"]:
-    v["reasons"].append("trust.root_required")
-   v["ok"] = False
-   continue
-  v_time = _valid_verify_time(verify_time_raw)
-  if not v_time:
-   if "trust.verify_time_required" not in v["reasons"]:
-    v["reasons"].append("trust.verify_time_required")
-   v["ok"] = False
-   continue
-  trust_text = trust_root.read_text("utf-8")
-  bg_ok = False
-  bg_rsns: list[str] = []
-  for pl, sig_txt in envelopes:
-   if pl["target_kind"] != "contract" or pl["meaning"] != "break_glass":
-    continue
-   if not digest_matches_fn(pl["target_ref"], v["digest"]) and pl["target_ref"] != v["digest"]:
-    continue
-   if not pl["signer"].startswith("emergency:") or len(pl["signer"]) <= 10:
-    if "signature.unauthorized_role" not in bg_rsns:
-     bg_rsns.append("signature.unauthorized_role")
-    continue
-   vb = _signer_valid_before_py(trust_text, pl["signer"], _valid_verify_time)
-   if not vb:
-    if "signature.unauthorized_role" not in bg_rsns:
-     bg_rsns.append("signature.unauthorized_role")
-    continue
-   issued_utc = _iso_to_compact_utc(pl["signed_at"], _valid_verify_time)
-   if not issued_utc or v_time < issued_utc:
-    if "signature.invalid" not in bg_rsns:
-     bg_rsns.append("signature.invalid")
-    continue
-   if v_time >= vb:
-    if "approval.break_glass_expired" not in bg_rsns:
-     bg_rsns.append("approval.break_glass_expired")
-    continue
-   ok, rsn = verify_ssh_sig_envelope_impl(pl, sig_txt, trust_root, v_time, canon_fn)
-   if not ok:
-    if rsn and rsn not in bg_rsns:
-     bg_rsns.append(rsn)
-    continue
-   if (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or pl["context_ref"] not in valid_sigs.get(v["id"], set()):
-    if "signature.target_mismatch" not in bg_rsns:
-     bg_rsns.append("signature.target_mismatch")
-    continue
-   bg_ok = True
-  if not bg_ok:
-   for r in bg_rsns:
-    if r not in v["reasons"]:
-     v["reasons"].append(r)
-   v["ok"] = False
-   continue
-  v["reasons"] = [r for r in v["reasons"] if r not in ("contract.findings", "contract.approval.stale", "signature.owner_approval_missing")]
-  cs = dict(v.get("claim_scope") or {})
-  cs["authority"] = "break_glass_pending_ratification"
-  v["claim_scope"] = cs
-  v["ok"] = not v["reasons"]
- return verdicts
 
 
 def evaluate_containment_py(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], events_by_contract: dict[str, list[dict[str, Any]]], digest_matches_fn: Callable[[str, str], bool]) -> list[dict[str, Any]]:

@@ -13,9 +13,8 @@ from typing import Any
 
 SAFE_INT = (1 << 53) - 1
 MAX_MEASUREMENT_BYTES = 4 * 1024 * 1024
-ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 WORD_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_WORD03_RE = WORD_RE
 _RES03_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 DIGEST_RE = re.compile(r"^(?:dr1|dr2b):(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$")
 SNAPSHOT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -24,6 +23,10 @@ ARTIFACT_REF_RE = re.compile(r"^(?:sha256:[0-9a-f]{64}|(?:dr1|dr2b|dr2a|dr2r|dr2
 ENV_KEYS = frozenset(("toolchain", "deps", "config", "runner", "drift", "adapter", "policy"))
 
 jcs_string = json.encoder.encode_basestring
+
+
+def sha256_text(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def ssh_keygen_executable() -> str:
@@ -83,17 +86,27 @@ def dr1_digest(obj: Any) -> str:
     return "dr1:sha256:" + hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
+# canon.ref can display requirement/execution refs, but canon.names only
+# recognizes their full digests.
+_DIGEST_TAG_RE = r"(dr1|dr2[abgoprx])"
+_FULL_DIGEST_RE = re.compile(_DIGEST_TAG_RE + r":sha256:([0-9a-f]{64})")
+_SHORT_DIGEST_RE = re.compile(_DIGEST_TAG_RE + r":[0-9a-f]{12}")
+
+
 def dr1_ref(d: str) -> str:
-    if d.startswith("dr1:sha256:"):
-        return "dr1:" + d[11:23]
-    for p in ("dr2b:sha256:", "dr2a:sha256:", "dr2r:sha256:", "dr2x:sha256:", "dr2g:sha256:", "dr2o:sha256:", "dr2p:sha256:"):
-        if d.startswith(p):
-            return p[:5] + d[len(p) : len(p) + 12]
-    return ""
+    match = _FULL_DIGEST_RE.fullmatch(d)
+    return f"{match[1]}:{match[2][:12]}" if match else ""
 
 
 def digest_matches(ed: str, fd: str) -> bool:
-    return bool(fd) and (ed == fd or ed == dr1_ref(fd))
+    if not ed or not fd:
+        return False
+    ref = dr1_ref(fd)
+    if ed == fd:
+        # Receipt fields can name the same artifact by an opaque SHA-256 or
+        # an already shortened artifact ref; neither has a further alias.
+        return bool(ref or _SHORT_DIGEST_RE.fullmatch(fd) or SHA256_REF_RE.fullmatch(fd))
+    return ed == ref and not ref.startswith(("dr2r:", "dr2x:"))
 
 
 def _proof_rank(floor: str) -> int:
@@ -127,7 +140,23 @@ def _decode_no_dup_keys(text: str) -> Any:
             out[k] = v
         return out
 
-    return json.loads(text, object_pairs_hook=hook)
+    def reject_constant(token: str) -> Any:
+        raise ValueError(f"invalid JSON constant: {token}")
+
+    return json.loads(text, object_pairs_hook=hook, parse_constant=reject_constant)
+
+
+def _finite_json(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(_finite_json(v) for v in value.values())
+    if isinstance(value, list):
+        return all(_finite_json(v) for v in value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return True
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def collect_receipt_files(events_paths: list[Path], suffix: str) -> list[Path]:
@@ -209,7 +238,7 @@ def _req_str(m: dict[str, Any], k: str) -> str:
 
 
 def _valid_rel_scope(raw: Any) -> bool:
-    if not isinstance(raw, str) or not raw or raw.strip() != raw or raw.startswith("/") or "\\" in raw or "://" in raw:
+    if not isinstance(raw, str) or not raw or raw.strip(" \t\n\r\v\f") != raw or raw.startswith("/") or "\\" in raw or "://" in raw or "\x00" in raw:
         return False
     base = raw.split("#", 1)[0]
     return bool(base) and not any(s in ("", ".", "..") for s in base.split("/"))
@@ -219,7 +248,7 @@ def _split_scope_anchor(s: str) -> tuple[str, str]:
     norm = s.replace("\\", "/")
     if "#" in norm:
         base, anchor = norm.split("#", 1)
-        return base.rstrip("/"), anchor.strip()
+        return base.rstrip("/"), anchor.strip(" \t\n\r\v\f")
     return norm.rstrip("/"), ""
 
 
@@ -247,7 +276,7 @@ def _match_segs(pat: list[str], path: list[str]) -> bool:
     while si < len(path):
         if pi < len(pat) and pat[pi] == "**":
             st_p, st_s, pi = pi, si, pi + 1
-        elif pi < len(pat) and _wild_tok(pat[pi], path[si]):
+        elif pi < len(pat) and path[si] != "**" and _wild_tok(pat[pi], path[si]):
             pi += 1
             si += 1
         elif st_p >= 0:
@@ -266,8 +295,8 @@ def _cov_matches(cov_raw: str, sc_raw: str) -> bool:
     if not cov or not sc:
         return False
     if cov_anchor:
-        return bool(sc_anchor and _wild_tok(cov_anchor, sc_anchor) and (cov == sc or _match_segs(cov.split("/"), sc.split("/"))))
-    return True if (cov in (sc, "**", "*") or sc.startswith(cov + "/")) else _match_segs(cov.split("/"), sc.split("/"))
+        return bool(sc_anchor and (sc_anchor.startswith(cov_anchor.rstrip("*")) if cov_anchor.endswith("*") else sc_anchor == cov_anchor) and (cov == sc or _match_segs(cov.split("/"), sc.split("/"))))
+    return True if (cov in (sc, "**", "*") or ("*" not in cov and sc.startswith(cov + "/"))) else _match_segs(cov.split("/"), sc.split("/"))
 
 
 def _is_unanchored_prose_source(raw: str) -> bool:
@@ -304,11 +333,11 @@ def _has_approval_blocker(raw: dict[str, Any], prof: dict[str, Any]) -> bool:
 def tok_str_03(s: str, params: dict[str, Any], allow_lookup: bool = True) -> Any:
     if "$" not in s:
         return s
-    if allow_lookup and s.startswith("${") and s.endswith("}") and not s.startswith("$${") and _WORD03_RE.match(s[2:-1]):
+    if allow_lookup and s.startswith("${") and s.endswith("}") and not s.startswith("$${") and WORD_RE.match(s[2:-1]):
         return params.get(s[2:-1], s)
     out, i, n = [], 0, len(s)
     while i < n:
-        if s[i : i + 3] == "$${" and (cl := s.find("}", i + 3)) > i + 3 and _WORD03_RE.match(s[i + 3 : cl]):
+        if s[i : i + 3] == "$${" and (cl := s.find("}", i + 3)) > i + 3 and WORD_RE.match(s[i + 3 : cl]):
             out.append("${" + s[i + 3 : cl] + "}")
             i = cl + 1
             continue
@@ -464,19 +493,11 @@ def _merge_pred_03(b: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def sub_use_text_params(val: Any, use_tbl: Any) -> Any:
-    params = {k: str(v) for k, v in use_tbl.items() if k not in ("profile", "waive", "vocabulary", "concepts") and isinstance(v, (str, int, bool))} if isinstance(use_tbl, dict) else {}
-
-    def _sub(x: Any) -> Any:
-        if isinstance(x, str):
-            for pk, pv in params.items():
-                if x == f"${{{pk}}}":
-                    return pv
-                x = x.replace(f"${{{pk}}}", pv)
-            return x
-        return [_sub(i) for i in x] if isinstance(x, list) else ({k: _sub(v) for k, v in x.items()} if isinstance(x, dict) else x)
-
-    return _sub(val)
+def _check_receipt_scope_cases(cov: Any, cs: Any) -> None:
+    if not isinstance(cov, list) or not cov or len(set(cov)) != len(cov) or not all(_valid_rel_scope(x) for x in cov):
+        raise ValueError("covered_scope")
+    if not isinstance(cs, list) or not cs or not all(isinstance(x, str) and ID_RE.match(x) for x in cs):
+        raise ValueError("cases")
 
 
 def check_receipt_scope_snap_subj(rec: dict[str, Any], scope_code: list[str], active_cases: set[str], expected_snapshot: str, expected_subject_ref: str, cov_matches_fn: Any, prefix: str, extra_ok: bool = True) -> tuple[str, str] | None:
@@ -491,7 +512,8 @@ def check_receipt_scope_snap_subj(rec: dict[str, Any], scope_code: list[str], ac
     return None
 
 
-def reduce_receipt_groups(by_target: dict[Any, dict[str, dict[str, Any]]], eval_rec_fn: Any, prefix: str) -> tuple[list[str], list[dict[str, Any]]]:
+def reduce_receipt_groups(by_target: dict[Any, dict[Any, dict[str, Any]]], eval_rec_fn: Any, prefix: str, downgrade: bool = False) -> tuple[list[str], list[dict[str, Any]]]:
+    # eval_rec_fn returns (eff, rsn) or (eff, rsn, base_item) with prebuilt provenance/fields.
     eval_list, reasons, has_viol, has_inc = [], [], False, False
     c_rsn, v_rsn, i_rsn = f"{prefix}.conflicting_receipts", f"{prefix}.violated", f"{prefix}.inconclusive"
     for tkey in sorted(by_target):
@@ -499,15 +521,17 @@ def reduce_receipt_groups(by_target: dict[Any, dict[str, dict[str, Any]]], eval_
         group = [bucket[k] for k in sorted(bucket)]
         has_conflict = len(group) > 1
         grp_evals = [(rec, *eval_rec_fn(rec)) for rec in group]
-        grp_viol = any(eff == "violated" for _, eff, _ in grp_evals)
-        for rec, eff0, rsn0 in grp_evals:
-            eff, rsn = eff0, rsn0
+        grp_viol = any(ev[1] == "violated" for ev in grp_evals)
+        for ev in grp_evals:
+            rec, eff, rsn = ev[0], ev[1], ev[2]
             if has_conflict:
-                if grp_viol:
-                    eff, rsn = "violated", (rsn0 if (rsn0 and rsn0 != v_rsn) else c_rsn)
+                if downgrade:
+                    eff, rsn = ("violated" if (grp_viol and eff == "violated") else "inconclusive"), c_rsn
+                elif grp_viol:
+                    eff, rsn = "violated", (rsn if (rsn and rsn != v_rsn) else c_rsn)
                 else:
                     eff, rsn = "inconclusive", c_rsn
-            item = {**rec, "effective_outcome": eff, "provenance": "measured"}
+            item = {**ev[3], "effective_outcome": eff} if len(ev) > 3 else {**rec, "effective_outcome": eff, "provenance": "measured"}
             if rsn:
                 item["reason"] = rsn
             eval_list.append(item)

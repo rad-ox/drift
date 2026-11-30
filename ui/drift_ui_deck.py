@@ -4,9 +4,11 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import base64
+import inspect
 import json
 import os
 import platform
+import runpy
 import secrets
 import shutil
 import struct
@@ -19,113 +21,36 @@ import urllib.parse
 import urllib.request
 
 
-def sanitize_text(val) -> str:
-    if val is None:
-        return ""
-    s = str(val)
-    out = []
-    for ch in s:
-        cp = ord(ch)
-        if ch in ("\n", "\t"):
-            out.append(ch)
-            continue
-        if cp < 0x20 or (0x7F <= cp <= 0x9F):
-            continue
-        if cp in (0x200B, 0x200C, 0x200D, 0x2028, 0x2029, 0xFEFF):
-            continue
-        if (0x202A <= cp <= 0x202E) or (0x2066 <= cp <= 0x206F) or (0xE0000 <= cp <= 0xE007F):
-            continue
-        out.append(ch)
-    return "".join(out)
+def _load_loopback_helpers():
+    # -I excludes the script directory; resolve only known distribution paths.
+    here = Path(__file__).resolve().parent
+    helper = here / "_drift_ui_common.py"
+    if not helper.is_file():
+        # Source checkout and Free exports already ship the map entry point.
+        helper = here.parent / "map-ui" / "drift_map_ui.py"
+    return runpy.run_path(str(helper), run_name="_drift_ui_common")
 
 
-def find_chromium_app_binary() -> str:
-    sys_name = platform.system()
-    if sys_name == "Darwin":
-        mac_apps = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
-        for p in mac_apps:
-            if os.access(p, os.X_OK):
-                return p
-    elif sys_name == "Windows":
-        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
-        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        la = os.environ.get("LOCALAPPDATA", "")
-        win_apps = [
-            os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
-            os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-            os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
-            os.path.join(la, "Google", "Chrome", "Application", "chrome.exe") if la else "",
-        ]
-        for p in win_apps:
-            if p and os.path.isfile(p):
-                return p
-    for name in ("google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return ""
-
-
-def find_wsl_windows_browser() -> str:
-    if not (Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists() or os.environ.get("WSL_INTEROP")):
-        return ""
-    for wb in (
-        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
-        "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-        "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
-    ):
-        if os.access(wb, os.X_OK):
-            return wb
-    return ""
+try:
+    _loopback = _load_loopback_helpers()
+    find_chromium_app_binary = _loopback["find_chromium_app_binary"]
+    find_wsl_windows_browser = _loopback["find_wsl_windows_browser"]
+    _probe_desktop = _loopback["probe_desktop"]
+    inspect.signature(_probe_desktop).bind(wsl_default_opener=False)
+    _sanitize_text = _loopback["sanitize_text"]
+    if not all(map(callable, (find_chromium_app_binary, find_wsl_windows_browser, _probe_desktop, _sanitize_text))):
+        raise TypeError("incompatible loopback helpers")
+    _helper_ready = True
+except (OSError, ImportError, KeyError, SyntaxError, TypeError, ValueError):
+    _helper_ready = False
 
 
 def probe_desktop() -> tuple[bool, str]:
-    if os.environ.get("CI", "").lower() in ("1", "true") or os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
-        return False, "ci_environment"
-    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-        return False, "ssh_remote_session"
+    return _probe_desktop(wsl_default_opener=False) if _helper_ready else (False, "ui_helper_missing")
 
-    sys_name = platform.system()
-    if sys_name == "Darwin":
-        try:
-            ws = subprocess.run(["pgrep", "-x", "WindowServer"], capture_output=True, timeout=2)
-            if ws.returncode != 0:
-                return False, "no_macos_windowserver"
-        except Exception:
-            pass
-        if not (find_chromium_app_binary() or shutil.which("open")):
-            return False, "no_macos_opener"
-        return True, "macos_aqua"
 
-    if sys_name == "Windows":
-        if not (find_chromium_app_binary() or os.environ.get("SystemRoot")):
-            return False, "no_windows_opener"
-        return True, "windows_web_deck"
-
-    # Linux / BSD X11 or Wayland desktop
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        return False, "no_display"
-    xdg_sess = os.environ.get("XDG_SESSION_ID", "").strip()
-    if xdg_sess and shutil.which("loginctl"):
-        try:
-            lk = subprocess.run(
-                ["loginctl", "show-session", xdg_sess, "-p", "LockedHint", "--value"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if lk.returncode == 0 and lk.stdout.strip().lower() == "yes":
-                return False, "desktop_locked"
-        except Exception:
-            pass
-    if not (find_chromium_app_binary() or find_wsl_windows_browser() or shutil.which("xdg-open")):
-        return False, "no_linux_opener"
-    return True, "linux_desktop"
+def sanitize_text(val) -> str:
+    return _sanitize_text(val, collapse_ws=False)
 
 
 _ICON_CACHE = None
@@ -472,6 +397,8 @@ def launch_browser_window(boot_path: Path, work_dir: Path) -> tuple[subprocess.P
 
 
 def run_self_test(req_path: Path, res_path: Path) -> int:
+    if sanitize_text("a\u200eb\u200fc\u2060d\n\te") != "abcd\n\te":
+        return 2
     req_doc = json.loads(req_path.read_text(encoding="utf-8"))
     state = DeckState(req_doc, 450)
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
@@ -657,6 +584,12 @@ def run_live_deck(req_path: Path, res_path: Path, sentinel_path: Path | None) ->
 
 def main() -> int:
     args = sys.argv[1:]
+    if not _helper_ready:
+        if args == ["--probe"]:
+            print(json.dumps({"desktop_ok": False, "reason": "ui_helper_missing"}))
+        else:
+            print("drift-ask-ui: ui_helper_missing", file=sys.stderr)
+        return 10
     if len(args) == 1 and args[0] == "--probe":
         ok, reason = probe_desktop()
         print(json.dumps({"desktop_ok": ok, "reason": reason}))

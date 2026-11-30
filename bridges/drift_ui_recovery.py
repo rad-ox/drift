@@ -202,18 +202,13 @@ def _qualify_peer_03(s: Any) -> Any:
     return (s if s.startswith(('when.', 'then.', '/')) else f'then.{s}') if isinstance(s, str) and s.strip() else s
 
 
-def desugar_03_rel(raw: Mapping[str, Any], units: Mapping[str, Any] | None = None, pred_unit: str | None = None) -> dict[str, Any]:
+def desugar_03_rel(raw: Mapping[str, Any], units: Mapping[str, Any] | None = None, pred_unit: str | None = None, plan_conv: float | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in raw.items():
-        if k == 'tol' and isinstance(v, Mapping):
-            if 'abs' in v: out['abs_tol'] = v['abs']
-            if 'rel' in v: out['rel_tol'] = v['rel']
-        elif k == 'len' and isinstance(v, Mapping):
-            if 'min' in v: out['min_len'] = v['min']
-            if 'max' in v: out['max_len'] = v['max']
-        elif k == 'keys' and isinstance(v, Mapping):
-            if 'allow' in v: out['allowed_keys'] = v['allow']
-            if 'forbid' in v: out['forbid_keys'] = v['forbid']
+        al = {'tol': (('abs', 'abs_tol'), ('rel', 'rel_tol')), 'len': (('min', 'min_len'), ('max', 'max_len')), 'keys': (('allow', 'allowed_keys'), ('forbid', 'forbid_keys'))}.get(k)
+        if al and isinstance(v, Mapping):
+            for sk, dk in al:
+                if sk in v: out[dk] = v[sk]
         elif k == 'peer' and isinstance(v, Mapping):
             for sk, dk in (('le', 'le_field'), ('ge', 'ge_field'), ('eq', 'eq_field')):
                 if sk in v: out[dk] = _qualify_peer_03(v[sk])
@@ -226,22 +221,24 @@ def desugar_03_rel(raw: Mapping[str, Any], units: Mapping[str, Any] | None = Non
             if out.get('monotonic') in ('increasing', 'decreasing'): out['monotonic'] = f"strictly_{out['monotonic']}"
         elif k != 'convert_from':
             out[k] = v
-    if 'convert_from' in raw:
-        units, cf = (units or {}), raw['convert_from']
-        matches = [k for k in units if k.startswith(f'{cf}->')]
-        target = pred_unit or raw.get('unit')
-        ratio = 1 if target == cf else units.get(f'{cf}->{target}' if target else (matches[0] if len(matches) == 1 else ''))
+    if (plan_conv != 1.0) if plan_conv is not None else ('convert_from' in raw):
+        ratio = plan_conv
+        if ratio is None:
+            units, cf = (units or {}), raw['convert_from']
+            matches = [k for k in units if k.startswith(f'{cf}->')]
+            target = pred_unit or raw.get('unit')
+            ratio = 1 if target == cf else units.get(f'{cf}->{target}' if target else (matches[0] if len(matches) == 1 else ''))
         if not _is_fin(ratio) or ratio <= 0:
-            raise AssertionError(f'missing unit conversion from {cf} to {target}')
-        scale = lambda v: v * ratio if _is_fin(v) else v
+            raise AssertionError(f"missing unit conversion from {raw.get('convert_from')} to {pred_unit or raw.get('unit')}")
+        sc = lambda v: v * ratio if _is_fin(v) else v
         for k in ('eq', 'min', 'max', 'approx', 'abs_tol', 'step_max_delta'):
-            if k in out: out[k] = scale(out[k])
+            if k in out: out[k] = sc(out[k])
         for k in ('in', 'not_in'):
-            if isinstance(out.get(k), (list, tuple)): out[k] = [scale(v) for v in out[k]]
+            if isinstance(out.get(k), (list, tuple)): out[k] = [sc(v) for v in out[k]]
         if 'sum_total' in out:
             st = out['sum_total']
-            out['sum_total'] = {k: scale(v) for k, v in st.items()} if isinstance(st, Mapping) else scale(st)
-    if 'eq' in out and ('abs_tol' in out or 'rel_tol' in out) and 'balance_fields' not in out and 'sum_fields' not in out:
+            out['sum_total'] = {sk: sc(sv) for sk, sv in st.items()} if isinstance(st, Mapping) else sc(st)
+    if 'eq' in out and _is_fin(out['eq']) and ('abs_tol' in out or 'rel_tol' in out):
         out['approx'] = out.pop('eq')
     return out
 

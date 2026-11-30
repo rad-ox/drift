@@ -115,14 +115,6 @@ public final class Drift {
         }
     }
 
-    static boolean isExplicitSchema02(String contract) {
-        try {
-            return "0.2".equals(view(contract).get("drift"));
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
     static List<String> requiredCapabilities(String contract) {
         List<String> supported03 = List.of(
                 "rel-keys-guard/1", "rel-linear-balance/1", "rel-peer-sum/1",
@@ -264,7 +256,11 @@ public final class Drift {
     }
 
     static void setMutation(String contract, String caseId, String path, Object value) {
-        MUTATION.get().push(DriftInternal.MutationOverride.of(contract, caseId, path, value));
+        setMutation(contract, caseId, path, value, null);
+    }
+
+    static void setMutation(String contract, String caseId, String path, Object value, Map<String, Object> rel) {
+        MUTATION.get().push(DriftInternal.MutationOverride.of(contract, caseId, path, value, rel));
     }
 
     /** Returns the current per-thread mutation override stack depth. */
@@ -343,37 +339,14 @@ public final class Drift {
         return DriftSelect.profileDomain(contract, params);
     }
 
-    public static Map<String, Object> stub(String contractOrResource, String caseId) {
-        return DriftStubs.buildStub(contractOrResource, caseId, Map.of(), activeTest());
-    }
-
-    public static Map<String, Object> stub(String contractOrResource, String caseId, Map<String, Object> base) {
-        return DriftStubs.buildStub(contractOrResource, caseId, base, activeTest());
-    }
-
-    public static Map<String, Object> stub(String contractOrResource, Map<String, Object> whenInput) {
-        return DriftStubs.buildStubByWhen(contractOrResource, whenInput, Map.of(), activeTest());
-    }
-
-    public static Map<String, Object> stub(String contractOrResource, Map<String, Object> whenInput, Map<String, Object> base) {
-        return DriftStubs.buildStubByWhen(contractOrResource, whenInput, base, activeTest());
-    }
-
-    public static List<Map<String, Object>> stubVariants(String contractOrResource, String caseId) {
-        return DriftStubs.buildStubVariants(contractOrResource, caseId, Map.of(), activeTest());
-    }
-
-    public static List<Map<String, Object>> stubVariants(String contractOrResource, String caseId, Map<String, Object> base) {
-        return DriftStubs.buildStubVariants(contractOrResource, caseId, base, activeTest());
-    }
-
-    public static List<Map<String, Object>> stubVariants(String contractOrResource, Map<String, Object> whenInput) {
-        return DriftStubs.buildStubVariantsByWhen(contractOrResource, whenInput, Map.of(), activeTest());
-    }
-
-    public static List<Map<String, Object>> stubVariants(String contractOrResource, Map<String, Object> whenInput, Map<String, Object> base) {
-        return DriftStubs.buildStubVariantsByWhen(contractOrResource, whenInput, base, activeTest());
-    }
+    public static Map<String, Object> stub(String cr, String id) { return stub(cr, id, Map.of()); }
+    public static Map<String, Object> stub(String cr, String id, Map<String, Object> base) { return DriftStubs.buildStub(cr, id, base, activeTest()); }
+    public static Map<String, Object> stub(String cr, Map<String, Object> wi) { return stub(cr, wi, Map.of()); }
+    public static Map<String, Object> stub(String cr, Map<String, Object> wi, Map<String, Object> base) { return DriftStubs.buildStubByWhen(cr, wi, base, activeTest()); }
+    public static List<Map<String, Object>> stubVariants(String cr, String id) { return stubVariants(cr, id, Map.of()); }
+    public static List<Map<String, Object>> stubVariants(String cr, String id, Map<String, Object> base) { return DriftStubs.buildStubVariants(cr, id, base, activeTest()); }
+    public static List<Map<String, Object>> stubVariants(String cr, Map<String, Object> wi) { return stubVariants(cr, wi, Map.of()); }
+    public static List<Map<String, Object>> stubVariants(String cr, Map<String, Object> wi, Map<String, Object> base) { return DriftStubs.buildStubVariantsByWhen(cr, wi, base, activeTest()); }
 
     public static boolean verifyStub(String contractOrResource, String caseId, Object payload) {
         return DriftStubs.verifyStub(contractOrResource, caseId, payload, activeTest());
@@ -406,8 +379,8 @@ public final class Drift {
     }
 
     public record Case(String contract, String id, Map<String, Object> when, Map<String, Object> then) {
-        private Object unwrap03(Object v) {
-            return (!Drift.isExplicitSchema02(contract) && v instanceof Map<?, ?> m && m.size() == 1 && m.containsKey("eq"))
+        private static Object unwrap03(Object v) {
+            return (v instanceof Map<?, ?> m && m.size() == 1 && m.containsKey("eq"))
                     ? m.get("eq")
                     : v;
         }
@@ -573,7 +546,8 @@ public final class Drift {
 
         public Map<String, Object> buildInput(Map<String, Object> base) {
             DriftWhen.markAll(contract, id, when);
-            return ExecutionContext.buildInput(when, projectionMap("when"), base);
+            Map<String, String> wp = DriftVerify.planWhenPointers(this, thenRaw());
+            return ExecutionContext.buildInput(when, wp != null ? wp : projectionMap("when"), base, wp != null);
         }
 
         public Map<String, Object> buildOutput() {
@@ -625,7 +599,17 @@ public final class Drift {
             Map<String, Object> rawThen = thenRaw();
             boolean decl = true;
             try {
-                for (Map.Entry<String, Object> e : rawThen.entrySet()) {
+                boolean isUi = payload instanceof Map<?, ?> pm
+                        && ("drift.ui-observation/1".equals(pm.get("schema")) || pm.get("evidence") instanceof Map<?, ?>);
+                DriftInternal.MutationOverride ov = activeMutation(contract, id);
+                boolean canPlan = !isUi && (ov == null ? DriftVerify.matchesStoredCase(this, rawThen)
+                        : (!ov.isWhen() && ov.rel() != null && !ov.rel().isEmpty()));
+                Map<String, Object> plan = canPlan ? DriftInternal.loadPlan(contract) : null;
+                boolean usedPlan = plan != null && plan.get("cases") instanceof Map<?, ?> pcs
+                        && pcs.get(id) instanceof Map<?, ?> pc
+                        && DriftViewChecks.evalPlanCase(this, pc, payload, thenProj, checks, ov == null ? null : ov.rel());
+                if (usedPlan && checks != null && !checks.isEmpty()) decl = false;
+                if (!usedPlan) for (Map.Entry<String, Object> e : rawThen.entrySet()) {
                     String key = e.getKey();
                     Object expected = e.getValue();
                     Drift.mark(contract, id, key);

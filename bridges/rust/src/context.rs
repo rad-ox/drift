@@ -110,43 +110,50 @@ fn write_meta_atomic(ev_dir: &Path, stem: &str, seq: u64, meta_json: &str) -> Re
     fs::rename(&tmp, &fin).map_err(ctx_err("failed to rename meta file"))
 }
 
-pub(crate) fn record_discovered_inventory(events_dir: &str, classes: &[String], tests: &[String]) -> Result<(), TestError> {
+fn with_shard(
+    dir: &str,
+    update: impl FnOnce(&mut ProcessShardState),
+    write: impl FnOnce(&Path) -> Result<(), TestError>,
+) -> Result<(), TestError> {
     let snap = validated_snapshot()?;
-    let (ev_path, stem, single) = resolve_shard_target(events_dir)?;
+    let (path, stem, single) = resolve_shard_target(dir)?;
     let mut all = shard_states().lock().map_err(|_| herr("shard state mutex poisoned"))?;
-    let st = all.entry(events_dir.into()).or_default();
+    let st = all.entry(dir.into()).or_default();
     st.seq += 1;
-    st.classes.extend(classes.iter().cloned());
-    st.tests.extend(tests.iter().cloned());
-    let meta_json = build_meta_json(&ev_path, &stem, st, single, &snap)?;
-    let jp = ev_path.join(format!("{stem}.jsonl"));
-    if !jp.exists() { fs::write(&jp, b"").map_err(ctx_err("cannot create shard jsonl"))?; }
-    write_meta_atomic(&ev_path, &stem, st.seq, &meta_json)
+    update(st);
+    let meta = build_meta_json(&path, &stem, st, single, &snap)?;
+    write(&path.join(format!("{stem}.jsonl")))?;
+    write_meta_atomic(&path, &stem, st.seq, &meta)
+}
+
+pub(crate) fn record_discovered_inventory(dir: &str, classes: &[String], tests: &[String]) -> Result<(), TestError> {
+    with_shard(dir, |st| {
+        st.classes.extend(classes.iter().cloned());
+        st.tests.extend(tests.iter().cloned());
+    }, |path| {
+        if path.exists() { return Ok(()); }
+        fs::write(path, b"").map_err(ctx_err("cannot create shard jsonl"))
+    })
 }
 
 pub(crate) fn update_shard_and_meta(
-    events_dir: &str,
+    dir: &str,
     event_line: &str,
     cls: &str,
     canon_test: &str,
     inputs: &BTreeMap<String, String>,
     self_stubbed: bool,
 ) -> Result<(), TestError> {
-    let snap = validated_snapshot()?;
-    let (ev_path, stem, single) = resolve_shard_target(events_dir)?;
-    let mut all = shard_states().lock().map_err(|_| herr("shard state mutex poisoned"))?;
-    let st = all.entry(events_dir.into()).or_default();
-    st.seq += 1;
-    st.classes.insert(cls.into());
-    st.tests.insert(canon_test.into());
-    if !inputs.is_empty() { st.inputs.entry(canon_test.into()).or_default().extend(inputs.iter().map(|(k, v)| (k.clone(), v.clone()))); }
-    if self_stubbed { st.self_stubbed.insert(canon_test.into()); }
-    let meta_json = build_meta_json(&ev_path, &stem, st, single, &snap)?;
-    let jp = ev_path.join(format!("{stem}.jsonl"));
-    let mut f = OpenOptions::new().create(true).append(true).open(&jp).map_err(ctx_err("cannot open shard jsonl"))?;
-    f.write_all(format!("{event_line}\n").as_bytes()).map_err(ctx_err("cannot append event line"))?;
-    f.flush().map_err(ctx_err("cannot flush event line"))?;
-    write_meta_atomic(&ev_path, &stem, st.seq, &meta_json)
+    with_shard(dir, |st| {
+        st.classes.insert(cls.into());
+        st.tests.insert(canon_test.into());
+        if !inputs.is_empty() { st.inputs.entry(canon_test.into()).or_default().extend(inputs.clone()); }
+        if self_stubbed { st.self_stubbed.insert(canon_test.into()); }
+    }, |path| {
+        let mut f = OpenOptions::new().create(true).append(true).open(path).map_err(ctx_err("cannot open shard jsonl"))?;
+        f.write_all(format!("{event_line}\n").as_bytes()).map_err(ctx_err("cannot append event line"))?;
+        f.flush().map_err(ctx_err("cannot flush event line"))
+    })
 }
 
 fn extract_projections(view: &BTreeMap<String, JsonValue>, side: &str) -> BTreeMap<String, String> {
@@ -164,26 +171,14 @@ fn extract_projections(view: &BTreeMap<String, JsonValue>, side: &str) -> BTreeM
 pub(crate) fn extract_then_projections(v: &BTreeMap<String, JsonValue>) -> BTreeMap<String, String> { extract_projections(v, "then") }
 pub(crate) fn extract_when_projections(v: &BTreeMap<String, JsonValue>) -> BTreeMap<String, String> { extract_projections(v, "when") }
 
-pub(crate) fn build_projected_json(view: &BTreeMap<String, JsonValue>, case_id: &str) -> Result<String, TestError> {
+pub(crate) fn build_projected_json(contract_id: &str, resolved_dir: &str, view: &BTreeMap<String, JsonValue>, case_id: &str) -> Result<String, TestError> {
     let cm = view.get("cases").and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion("contract has no cases"))?
-        .get(case_id).and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion(format!("unknown case '{}'", case_id)))?;
+        .get(case_id).and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion(format!("unknown case '{case_id}'")))?;
     if let Some(st) = cm.get("status").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return Err(TestError::assertion(format!("cannot synthesize stub for {} case '{}'", st, case_id)));
+        return Err(TestError::assertion(format!("cannot synthesize stub for {st} case '{case_id}'")));
     }
-    let then_map = cm.get("then").and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion(format!("case '{}' has no then table", case_id)))?;
-    let proj_then = extract_then_projections(view);
-    let is_sum_rel = |e: &JsonValue| e.as_object().is_some_and(|m| m.contains_key("sum_fields") || m.get("peer").and_then(|p| p.as_object()).is_some_and(|p| p.contains_key("sum")));
-    let mut built = BTreeMap::new();
-    for sum_pass in [false, true] {
-        for (pred, expected) in then_map {
-            if is_sum_rel(expected) != sum_pass { continue; }
-            let dp = format!("/{}", escape_pointer(pred));
-            let ptr = normalize_pointer(proj_then.get(pred).unwrap_or(&dp));
-            let v = synthesize_leaf_witness(expected, &built, &proj_then);
-            write_pointer(&mut built, &ptr, v);
-        }
-    }
-    Ok(JsonValue::Object(built).to_json_string())
+    crate::checks::load_contract_plan_stub(contract_id, resolved_dir, view, case_id)
+        .ok_or_else(|| TestError::assertion(format!("missing drift.bridge-plan/2 stub_output for '{contract_id}.{case_id}'")))
 }
 
 pub(crate) fn allowed_write_sets_of<'a>(
@@ -254,14 +249,14 @@ pub(crate) fn forbidden_writes_of(view: &BTreeMap<String, JsonValue>, case_id: &
 
 pub(crate) fn verify_single_frame_obs(cid: &str, case_id: &str, res: &str, obs: &JsonValue, ambient: bool) -> Result<(), TestError> {
     let mut checked = false;
-    let pfx = format!("{}.{}", cid, case_id);
-    let wl = if ambient { format!("undeclared write on perimeter resource '{}'", res) } else { format!("frame violation on resource '{}'", res) };
-    let sl = if ambient { format!("undeclared state mutation on perimeter resource '{}'", res) } else { format!("frame state mutation on resource '{}'", res) };
+    let pfx = format!("{cid}.{case_id}");
+    let wl = if ambient { format!("undeclared write on perimeter resource '{res}'") } else { format!("frame violation on resource '{res}'") };
+    let sl = if ambient { format!("undeclared state mutation on perimeter resource '{res}'") } else { format!("frame state mutation on resource '{res}'") };
     let chk_n = |n: f64, wk: &str| -> Result<(), TestError> {
         if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
-            return Err(TestError::assertion(format!("{}: invalid frame {} for '{}': expected non-negative integer, got {}", pfx, wk, res, n)));
+            return Err(TestError::assertion(format!("{pfx}: invalid frame {wk} for '{res}': expected non-negative integer, got {n}")));
         }
-        if n > 0.0 { return Err(TestError::assertion(format!("{}: {}: expected 0 writes, observed {}", pfx, wl, n))); }
+        if n > 0.0 { return Err(TestError::assertion(format!("{pfx}: {wl}: expected 0 writes, observed {n}"))); }
         Ok(())
     };
     if let Some(n) = obs.as_f64() {
@@ -274,17 +269,17 @@ pub(crate) fn verify_single_frame_obs(cid: &str, case_id: &str, res: &str, obs: 
                     checked = true;
                     if !arr.is_empty() { return Err(TestError::assertion(format!("{}: {}: expected 0 writes, observed {}", pfx, wl, arr.len()))); }
                 } else {
-                    return Err(TestError::assertion(format!("{}: invalid frame {} for '{}': expected non-negative integer", pfx, wk, res)));
+                    return Err(TestError::assertion(format!("{pfx}: invalid frame {wk} for '{res}': expected non-negative integer")));
                 }
             }
         }
         if let (Some(bef), Some(aft)) = (om.get("before"), om.get("after")) {
             checked = true;
-            if !values_equal(bef, aft) { return Err(TestError::assertion(format!("{}: {}: before and after snapshots differ", pfx, sl))); }
+            if !values_equal(bef, aft) { return Err(TestError::assertion(format!("{pfx}: {sl}: before and after snapshots differ"))); }
         }
     }
     if !checked {
-        return Err(TestError::assertion(format!("{}: frame observation for '{}' must supply writes/operations/events or before/after snapshots", pfx, res)));
+        return Err(TestError::assertion(format!("{pfx}: frame observation for '{res}' must supply writes/operations/events or before/after snapshots")));
     }
     Ok(())
 }
@@ -360,8 +355,8 @@ impl DriftContext {
     pub fn when_any(&self, case_id: &str, key: &str) -> Result<&JsonValue, TestError> {
         let cm = self.case_map(case_id)?;
         let val = cm.get("when").and_then(|v| v.as_object())
-            .ok_or_else(|| TestError::assertion(format!("case '{}' has no when table", case_id)))?
-            .get(key).ok_or_else(|| TestError::assertion(format!("case '{}' has no when.'{}'", case_id, key)))?;
+            .ok_or_else(|| TestError::assertion(format!("case '{case_id}' has no when table")))?
+            .get(key).ok_or_else(|| TestError::assertion(format!("case '{case_id}' has no when.'{key}'")))?;
         self.when_reads.borrow_mut().entry(case_id.into()).or_default().insert(key.into());
         if self.view.get("drift").and_then(|v| v.as_str()) == Some("0.3") {
             if let Some(eq_v) = val.as_object().filter(|m| m.len() == 1).and_then(|m| m.get("eq")) {
@@ -380,7 +375,7 @@ impl DriftContext {
     }
 
     pub fn when_str(&self, c: &str, k: &str) -> Result<String, TestError> {
-        self.when_any(c, k)?.as_str().map(str::to_string).ok_or_else(|| TestError::assertion(format!("when.'{}' is not a string", k)))
+        self.when_any(c, k)?.as_str().map(str::to_string).ok_or_else(|| TestError::assertion(format!("when.'{k}' is not a string")))
     }
     pub fn when_int(&self, c: &str, k: &str) -> Result<i64, TestError> {
         strict_i64(self.when_any(c, k)?, "when", k)
@@ -394,7 +389,7 @@ impl DriftContext {
         let val = {
             let cm = self.case_map(case_id)?;
             let raw = cm.get("then").and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion(format!("case '{}' has no then table", case_id)))?
-                .get(key).ok_or_else(|| TestError::assertion(format!("case '{}' has no then.'{}'", case_id, key)))?;
+                .get(key).ok_or_else(|| TestError::assertion(format!("case '{case_id}' has no then.'{key}'")))?;
             if is_03 {
                 raw.as_object().filter(|m| m.len() == 1).and_then(|m| m.get("eq")).unwrap_or(raw).clone()
             } else {
@@ -406,13 +401,13 @@ impl DriftContext {
     }
 
     pub fn then_str(&mut self, c: &str, k: &str) -> Result<String, TestError> {
-        self.then_any(c, k)?.as_str().map(str::to_string).ok_or_else(|| TestError::assertion(format!("then.'{}' is not a string", k)))
+        self.then_any(c, k)?.as_str().map(str::to_string).ok_or_else(|| TestError::assertion(format!("then.'{k}' is not a string")))
     }
     pub fn then_int(&mut self, c: &str, k: &str) -> Result<i64, TestError> {
         strict_i64(&self.then_any(c, k)?, "then", k)
     }
     pub fn then_bool(&mut self, c: &str, k: &str) -> Result<bool, TestError> {
-        self.then_any(c, k)?.as_bool().ok_or_else(|| TestError::assertion(format!("then.'{}' is not a bool", k)))
+        self.then_any(c, k)?.as_bool().ok_or_else(|| TestError::assertion(format!("then.'{k}' is not a bool")))
     }
     pub fn record_input(&mut self, rel_path: &str, digest: &str) {
         if !self.in_mutation {
@@ -438,7 +433,13 @@ impl DriftContext {
         if variants_json.is_empty() { return Err(aerr(format!("check_adverse for {}.{} requires at least one variant", self.contract_id, case_id))); }
         let when_map = self.case_map(case_id)?.get("when").and_then(JsonValue::as_object).cloned().unwrap_or_default();
         let pfx = format!("{}.{}", self.contract_id, case_id);
-        let proj_when = extract_when_projections(&self.view);
+        let plan_wp: Option<BTreeMap<String, String>> = (!self.in_mutation)
+            .then(|| crate::checks::load_contract_plan_case(&self.contract_id, &self.resolved_dir, &self.view, case_id))
+            .flatten()
+            .and_then(|pc| pc.get("when_pointers").and_then(JsonValue::as_object).filter(|m| !m.is_empty()).cloned())
+            .map(|wp| wp.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect());
+        let bare_wp = plan_wp.is_some();
+        let proj_when = plan_wp.unwrap_or_else(|| extract_when_projections(&self.view));
         for v_json in variants_json {
             let v_doc = parse_json(v_json).map_err(|e| aerr(format!("variant is not valid JSON: {e}")))?;
             let _ = crate::probes::check_bola_variant_pair(&pfx, &v_doc)?;
@@ -446,7 +447,8 @@ impl DriftContext {
                 for (wk, wexp) in &when_map {
                     let dp = format!("/{}", escape_pointer(wk));
                     let ptr = proj_when.get(wk).unwrap_or(&dp);
-                    if let Some(va) = resolve_pointer(&v_doc, ptr) {
+                    let got = if bare_wp { crate::checks::resolve_bare_pointer(&v_doc, ptr) } else { resolve_pointer(&v_doc, ptr) };
+                    if let Some(va) = got {
                         if !values_equal(va, wexp) {
                             return Err(aerr(format!("{pfx}.when.{wk} fixture mismatch: got {}, expected {}", va.to_json_string(), wexp.to_json_string())));
                         }
@@ -460,14 +462,16 @@ impl DriftContext {
     }
 
     fn build_self_stub(&mut self, case_id: &str) -> Result<String, TestError> {
+        let cm = self.view.get("cases").and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion("contract has no cases"))?
+            .get(case_id).and_then(|v| v.as_object()).ok_or_else(|| TestError::assertion(format!("unknown case '{case_id}'")))?;
+        if let Some(st) = cm.get("status").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            return Err(TestError::assertion(format!("cannot synthesize stub for {st} case '{case_id}'")));
+        }
         if !self.in_mutation {
             self.self_stubbed = true;
             self.record_input(&format!(".drift/self-stub/{}", self.contract_id), "sha256:self-stub");
-            if let Some(stub) = load_contract_plan_stub(&self.contract_id, &self.resolved_dir, &self.view, case_id) {
-                return Ok(stub);
-            }
         }
-        build_projected_json(&self.view, case_id)
+        build_projected_json(&self.contract_id, &self.resolved_dir, &self.view, case_id)
     }
 
     pub fn build_output(&mut self, case_id: &str) -> Result<String, TestError> {
@@ -483,17 +487,16 @@ impl DriftContext {
         if target == self.contract_id { return self.build_self_stub(case_id); }
         let eff = if !resolved_dir.is_empty() { resolved_dir } else { &self.resolved_dir };
         let up = load_contract_view(target, eff)?;
-        if up.get("id").and_then(|v| v.as_str()) == Some(self.contract_id.as_str()) {
+        let pid = up.get("id").and_then(|v| v.as_str()).unwrap_or(target);
+        if pid == self.contract_id {
             return self.build_self_stub(case_id);
         }
-        let stub = if !self.in_mutation { load_contract_plan_stub(target, eff, &up, case_id) } else { None };
+        let out = build_projected_json(pid, eff, &up, case_id)?;
         if !self.in_mutation {
-            let pid = up.get("id").and_then(|v| v.as_str()).unwrap_or(target);
             let pref = up.get("ref").or_else(|| up.get("digest")).and_then(|v| v.as_str()).unwrap_or("sha256:seam-stub");
-            self.record_input(&format!(".drift/seam-stub/{}#{}", pid, case_id), pref);
-            if let Some(s) = stub { return Ok(s); }
+            self.record_input(&format!(".drift/seam-stub/{pid}#{case_id}"), pref);
         }
-        build_projected_json(&up, case_id)
+        Ok(out)
     }
 
     pub(crate) fn fully_read_cases(&self) -> Vec<String> {
@@ -502,7 +505,7 @@ impl DriftContext {
         for cid in &self.cases {
             let Some(tm) = cm.get(cid).and_then(|v| v.as_object()).and_then(|c| c.get("then")).and_then(|v| v.as_object()) else { continue; };
             let Some(rs) = self.read_keys.get(cid).filter(|_| !tm.is_empty()) else { continue; };
-            if tm.keys().all(|k| rs.contains(k)) && forbidden_writes_of(&self.view, cid).iter().all(|r| rs.contains(&format!("@frame:{}", r))) {
+            if tm.keys().all(|k| rs.contains(k)) && forbidden_writes_of(&self.view, cid).iter().all(|r| rs.contains(&format!("@frame:{r}"))) {
                 out.push(cid.clone());
             }
         }
@@ -515,5 +518,5 @@ fn strict_i64(v: &JsonValue, side: &str, k: &str) -> Result<i64, TestError> {
     v.as_f64()
         .filter(|f| f.fract() == 0.0 && *f >= (i64::MIN as f64) && *f < 9223372036854775808.0)
         .map(|f| f as i64)
-        .ok_or_else(|| TestError::assertion(format!("{}.'{}' is not an integer", side, k)))
+        .ok_or_else(|| TestError::assertion(format!("{side}.'{k}' is not an integer")))
 }

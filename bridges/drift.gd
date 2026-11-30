@@ -3,7 +3,7 @@
 class_name DriftBridge
 extends RefCounted
 
-const VERSION: String = "drift.gdscript@0.11.0"
+const VERSION: String = "drift.gdscript@0.12.0"
 const BRIDGE_RUNTIME_BASELINE: String = "gdscript-4.3"
 const CAPABILITIES: Array[String] = [
 	"predicates",
@@ -29,204 +29,149 @@ static func require_capabilities(required: Array) -> void:
 		if not CAPABILITIES.has(str(cap)):
 			push_error("bridge.capability_unsupported:" + str(cap))
 
+static func is_frame_metadata_envelope(val: Variant) -> bool:
+	if not val is Dictionary: return false
+	for e in val.values():
+		if (e is int and e >= 0) or (e is float and is_finite(e) and e >= 0 and e == floor(e)): continue
+		if not e is Dictionary or e.keys().any(func(k): return k not in ["writes", "operations", "events", "before", "after", "observed"]): return false
+	return true
+
 static func has_key_recursive(val: Variant, fk: String, is_root: bool = true) -> bool:
-	if typeof(val) == TYPE_ARRAY:
-		for item in (val as Array):
-			if has_key_recursive(item, fk, false):
-				return true
-		return false
-	if typeof(val) != TYPE_DICTIONARY:
-		return false
-	var d: Dictionary = val as Dictionary
-	if d.has(fk):
-		return true
-	for k in d.keys():
-		if is_root and str(k) == "_frame" and fk != "_frame" and typeof(d[k]) == TYPE_DICTIONARY:
-			continue
-		if has_key_recursive(d[k], fk, false):
-			return true
-	return false
+	return scan_key(val, fk, is_root, 0) != 0
+
+static func scan_key(val: Variant, fk: String, is_root: bool, depth: int) -> int:
+	if depth > 64: return -1
+	if val is Array:
+		for item in val:
+			var r := scan_key(item, fk, false, depth + 1)
+			if r != 0: return r
+		return 0
+	if not val is Dictionary: return 0 if typeof(val) in [TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING] else -1
+	if val.get("_truncated") == true or val.get("__truncated__") == true: return -1
+	if val.has(fk): return 1
+	for k in val:
+		if is_root and str(k) == "_frame" and is_frame_metadata_envelope(val[k]): continue
+		var r := scan_key(val[k], fk, false, depth + 1)
+		if r != 0: return r
+	return 0
+
+static func _is_num(v: Variant) -> bool:
+	return v is int or (v is float and is_finite(v))
+
+static func check_bounds(actual: float, bounds: Dictionary, scale: float = 1.0) -> bool:
+	return (not bounds.has("min") or actual + 1e-9 >= float(bounds["min"]) * scale) and (not bounds.has("max") or actual - 1e-9 <= float(bounds["max"]) * scale)
+
+const KNOWN_REL: Array[String] = ["eq", "min", "max", "len", "min_len", "max_len", "non_empty", "prefix", "suffix", "contains", "in", "not_in", "forbid_keys", "allowed_keys", "monotonic", "step_max_delta", "sum_total", "approx", "abs_tol", "rel_tol", "balance_fields", "unit", "unit_conversion"]
 
 static func check_value(key: String, actual: Variant, expected: Variant) -> bool:
-	if typeof(expected) == TYPE_DICTIONARY:
-		if (expected as Dictionary).is_empty():
+	if not expected is Dictionary:
+		return actual == expected
+	var exp: Dictionary = expected
+	if exp.is_empty() or exp.keys().any(func(k): return not KNOWN_REL.has(str(k))):
+		return false
+	if exp.has("eq"):
+		var ev: Variant = exp["eq"]
+		if (absf(float(actual) - float(ev)) > 1e-9 if (ev is float or ev is int) else actual != ev):
 			return false
-		var known: Array[String] = ["min", "max", "len", "min_len", "max_len", "non_empty", "prefix", "suffix", "contains", "in", "not_in", "forbid_keys", "allowed_keys", "monotonic", "step_max_delta", "sum_total", "approx", "abs_tol", "rel_tol", "balance_fields", "unit", "unit_conversion"]
-		for k in expected.keys():
-			if not known.has(str(k)):
-				return false
-		if expected.has("approx"):
-			if not expected.has("abs_tol") and not expected.has("rel_tol"):
-				return false
-			var ap: float = float(expected["approx"])
-			var at: float = float(expected["abs_tol"]) if expected.has("abs_tol") else 0.0
-			var rt: float = float(expected["rel_tol"]) if expected.has("rel_tol") else 0.0
-			if at < 0.0 or rt < 0.0 or absf(float(actual) - ap) > at + rt * absf(ap):
-				return false
-		if expected.has("min") and float(actual) + 1e-9 < float(expected["min"]):
+	if exp.has("approx"):
+		var ap := float(exp["approx"])
+		var at := float(exp.get("abs_tol", 0.0))
+		var rt := float(exp.get("rel_tol", 0.0))
+		if (not exp.has("abs_tol") and not exp.has("rel_tol")) or at < 0.0 or rt < 0.0 or absf(float(actual) - ap) > at + rt * absf(ap):
 			return false
-		if expected.has("max") and float(actual) - 1e-9 > float(expected["max"]):
+	var ord := exp.has("monotonic"); var bstep := exp.has("step_max_delta"); var has_mm := exp.has("min") or exp.has("max")
+	if has_mm and not (ord or bstep or exp.has("sum_total")) and (not _is_num(actual) or not check_bounds(float(actual), exp)):
+		return false
+	var al := actual.length() if actual is String else (actual.size() if (actual is Array or actual is Dictionary) else -1)
+	if (exp.has("len") and (al < 0 or al != int(exp["len"]))) or (exp.has("min_len") and (al < 0 or al < int(exp["min_len"]))) or (exp.has("max_len") and (al < 0 or al > int(exp["max_len"]))) or (exp.has("non_empty") and (al < 0 or (al <= 0 if bool(exp["non_empty"]) else al != 0))): return false
+	if exp.has("in") and (not exp["in"] is Array or not exp["in"].has(actual)): return false
+	if exp.has("allowed_keys"):
+		if not actual is Dictionary or not exp["allowed_keys"] is Array: return false
+		var ak: Array = exp["allowed_keys"]
+		for k in actual:
+			if not (str(k) == "_frame" and is_frame_metadata_envelope(actual[k])) and not ak.has(str(k)): return false
+	if exp.has("prefix") and (not actual is String or not actual.begins_with(str(exp["prefix"]))): return false
+	if exp.has("suffix") and (not actual is String or not actual.ends_with(str(exp["suffix"]))): return false
+	if exp.has("contains"):
+		var nd = exp["contains"]
+		if not (actual.contains(str(nd)) if actual is String else (actual.has(nd) if actual is Array else false)): return false
+	if exp.has("not_in") and (actual == null or exp["not_in"].has(actual)): return false
+	if exp.has("forbid_keys"):
+		if not actual is Dictionary: return false
+		var fk: Variant = exp["forbid_keys"]
+		if fk is String:
+			if scan_key(actual, fk, true, 0) != 1: return false
+		elif (fk as Array).any(func(k): return has_key_recursive(actual, str(k), true)):
 			return false
-		if expected.has("non_empty"):
-			var act_len: int = (actual as String).length() if typeof(actual) == TYPE_STRING else ((actual as Array).size() if typeof(actual) == TYPE_ARRAY else -1)
-			if act_len < 0 or (act_len <= 0 if bool(expected["non_empty"]) else act_len != 0):
-				return false
-		if expected.has("prefix") and (typeof(actual) != TYPE_STRING or not (actual as String).begins_with(str(expected["prefix"]))):
-			return false
-		if expected.has("suffix") and (typeof(actual) != TYPE_STRING or not (actual as String).ends_with(str(expected["suffix"]))):
-			return false
-		if expected.has("contains"):
-			if typeof(actual) == TYPE_STRING and not (actual as String).contains(str(expected["contains"])):
-				return false
-			elif typeof(actual) == TYPE_ARRAY and not (actual as Array).has(expected["contains"]):
-				return false
-			elif typeof(actual) != TYPE_STRING and typeof(actual) != TYPE_ARRAY:
-				return false
-		if expected.has("not_in") and (actual == null or (expected["not_in"] as Array).has(actual)):
-			return false
-		if expected.has("forbid_keys"):
-			if typeof(actual) != TYPE_DICTIONARY:
-				return false
-			if typeof(expected["forbid_keys"]) == TYPE_STRING:
-				if not has_key_recursive(actual, str(expected["forbid_keys"]), true):
-					return false
-			else:
-				for fk in expected["forbid_keys"]:
-					if has_key_recursive(actual, str(fk), true):
-						return false
-		if expected.has("monotonic"):
-			var mode: String = str(expected["monotonic"])
-			if typeof(actual) != TYPE_ARRAY or actual.is_empty():
-				return false
-			for i in range(1, actual.size()):
-				var prev: float = float(actual[i - 1])
-				var cur: float = float(actual[i])
-				var ok: bool = (
-					prev - 1e-9 <= cur if mode == "non_decreasing"
-					else prev + 1e-9 < cur if mode == "strictly_increasing"
-					else prev + 1e-9 >= cur if mode == "non_increasing"
-					else prev - 1e-9 > cur if mode == "strictly_decreasing"
-					else false
-				)
-				if not ok:
-					return false
-		if expected.has("step_max_delta"):
-			var delta: float = float(expected["step_max_delta"])
-			if delta <= 0.0 or typeof(actual) != TYPE_ARRAY or actual.is_empty():
-				return false
-			for i in range(1, actual.size()):
-				if absf(float(actual[i]) - float(actual[i - 1])) > delta + 1e-9:
-					return false
-		if expected.has("sum_total"):
-			if typeof(actual) == TYPE_DICTIONARY and not (actual as Dictionary).is_empty() and (actual as Dictionary).keys().all(func(k): return known.has(str(k))):
-				return false
-			var vals: Array = actual if typeof(actual) == TYPE_ARRAY else ((actual as Dictionary).values() if typeof(actual) == TYPE_DICTIONARY else [])
-			if vals.is_empty():
-				return false
-			var total: float = 0.0
-			for item in vals:
-				total += float(item)
-			var st: Variant = expected["sum_total"]
-			if typeof(st) == TYPE_DICTIONARY:
-				var stm: Dictionary = st as Dictionary
-				if stm.has("eq") and absf(total - float(stm["eq"])) > 1e-9:
-					return false
-				if stm.has("min") and total + 1e-9 < float(stm["min"]):
-					return false
-				if stm.has("max") and total - 1e-9 > float(stm["max"]):
-					return false
-			elif absf(total - float(st)) > 1e-9:
-				return false
-		return true
-	return actual == expected
+	var bad_num := func(x): return not _is_num(x) or (has_mm and not check_bounds(float(x), exp))
+	if ord or bstep:
+		if not actual is Array or actual.is_empty() or actual.any(bad_num): return false
+		var mode := str(exp.get("monotonic", "")); var delta := float(exp.get("step_max_delta", 0.0))
+		if bstep and delta <= 0.0: return false
+		for i in range(1, actual.size()):
+			var p := float(actual[i - 1]); var c := float(actual[i])
+			if (bstep and absf(c - p) > delta + 1e-9) or (ord and not (p - 1e-9 <= c if mode == "non_decreasing" else p + 1e-9 < c if mode == "strictly_increasing" else p + 1e-9 >= c if mode == "non_increasing" else p - 1e-9 > c if mode == "strictly_decreasing" else false)): return false
+	if exp.has("sum_total"):
+		if actual is Dictionary and not actual.is_empty() and actual.keys().all(func(k): return KNOWN_REL.has(str(k))): return false
+		var vals: Array = actual if actual is Array else (actual.values() if actual is Dictionary else [])
+		if vals.is_empty() or vals.any(bad_num): return false
+		var total := 0.0
+		for x in vals: total += float(x)
+		var st = exp["sum_total"]
+		if st is Dictionary:
+			if (st.has("eq") and absf(total - float(st["eq"])) > 1e-9) or not check_bounds(total, st): return false
+		elif absf(total - float(st)) > 1e-9: return false
+	return true
 
 static func check_frame(scope_writes: Array, allowed_writes: Array, frames: Dictionary, read_keys: Array) -> bool:
-	for res in frames.keys():
-		if typeof(frames[res]) == TYPE_DICTIONARY and frames[res].has("writes"):
-			var wv: Variant = frames[res].get("writes", null)
-			if typeof(wv) != TYPE_INT or int(wv) < 0:
-				return false
-			if not allowed_writes.has(res) and int(wv) != 0:
-				return false
-		if typeof(frames[res]) == TYPE_DICTIONARY and frames[res].get("observed", true) == false:
-			continue
-		var wv_req: Variant = frames[res].get("writes", null)
-		if typeof(wv_req) != TYPE_INT or int(wv_req) < 0:
-			return false
-		if not allowed_writes.has(res) and int(wv_req) != 0:
-			return false
-	for res in scope_writes:
-		if not allowed_writes.has(res):
-			if frames.has(res):
-				if typeof(frames[res]) == TYPE_DICTIONARY and frames[res].has("writes"):
-					var wv2: Variant = frames[res].get("writes", null)
-					if typeof(wv2) != TYPE_INT or int(wv2) != 0:
-						return false
-				if typeof(frames[res]) == TYPE_DICTIONARY and frames[res].get("observed", true) == false:
-					continue
-				var wv3: Variant = frames[res].get("writes", null)
-				if typeof(wv3) != TYPE_INT or int(wv3) != 0:
-					return false
-				read_keys.append("@frame:" + str(res))
-		else:
-			read_keys.append("@frame:" + str(res))
+	for r in frames:
+		var f = frames[r]
+		if not f is Dictionary: return false
+		if not f.has("writes") and f.get("observed", true) == false: continue
+		var w = f.get("writes")
+		if not w is int or w < 0 or (w != 0 and not allowed_writes.has(r)): return false
+	for r in scope_writes:
+		if allowed_writes.has(r) or (frames.has(r) and frames[r].get("observed", true) != false): read_keys.append("@frame:" + str(r))
 	return true
+
+static func _ptr_get(doc: Variant, ptr: String) -> Array:
+	var cur: Variant = doc
+	for seg in ptr.trim_prefix("/").split("/", false):
+		var k := seg.replace("~1", "/").replace("~0", "~")
+		if not cur is Dictionary or not cur.has(k): return [false, null]
+		cur = cur[k]
+	return [true, cur]
 
 static func check_plan_case(plan_case: Dictionary, observed: Dictionary, frames: Dictionary = {}) -> bool:
-	for raw_cl in plan_case.get("clauses", []):
-		if typeof(raw_cl) != TYPE_DICTIONARY:
-			continue
-		var cl: Dictionary = raw_cl as Dictionary
-		var pred: String = str(cl.get("pred", ""))
-		var ptr: String = str(cl.get("pointer", "/" + pred))
-		var conv: float = float(cl.get("conv", 1.0))
-		var cur: Variant = observed
-		for seg in ptr.trim_prefix("/").split("/", false):
-			var key_seg: String = seg.replace("~1", "/").replace("~0", "~")
-			if typeof(cur) != TYPE_DICTIONARY or not (cur as Dictionary).has(key_seg):
-				return false
-			cur = (cur as Dictionary)[key_seg]
-		var c: Dictionary = cl.get("constraint", {}) as Dictionary
-		if c.has("eq"):
-			var eq_v: Variant = float(c["eq"]) * conv if (typeof(c["eq"]) == TYPE_FLOAT or typeof(c["eq"]) == TYPE_INT) and conv != 1.0 else c["eq"]
-			if c.has("tol"):
-				var tm: Dictionary = c["tol"] as Dictionary
-				var at: float = float(tm.get("abs", 0.0)) * conv
-				var rt: float = float(tm.get("rel", 0.0))
-				if absf(float(cur) - float(eq_v)) > at + rt * absf(float(eq_v)):
-					return false
-			elif (absf(float(cur) - float(eq_v)) > 1e-9 if (typeof(eq_v) == TYPE_FLOAT or typeof(eq_v) == TYPE_INT) else cur != eq_v):
-				return false
-		if c.has("min") and float(cur) + 1e-9 < float(c["min"]) * conv:
-			return false
-		if c.has("max") and float(cur) - 1e-9 > float(c["max"]) * conv:
-			return false
-		if c.has("peer") and (c["peer"] as Dictionary).has("balance"):
-			var bm: Dictionary = (c["peer"] as Dictionary)["balance"] as Dictionary
-			var pp: Dictionary = cl.get("peer_pointers", {}) as Dictionary
-			var tot: float = 0.0
+	for cl in plan_case.get("clauses", []):
+		if not cl is Dictionary: continue
+		var pred := str(cl.get("pred", ""))
+		var got := _ptr_get(observed, str(cl.get("pointer", "/" + pred)))
+		if not got[0]: return false
+		var cur: Variant = got[1]
+		if not (cl.get("rel") is Dictionary): return false
+		var rel: Dictionary = cl["rel"]
+		if not rel.is_empty() and not check_value(pred, cur, rel): return false
+		if rel.get("balance_fields") is Dictionary:
+			var bm: Dictionary = rel["balance_fields"]
+			var pp: Dictionary = cl.get("peer_pointers", {})
+			var tot := 0.0
+			var mag := 0.0
 			for side in ["add", "sub"]:
-				var sgn: float = 1.0 if side == "add" else -1.0
+				var sgn := 1.0 if side == "add" else -1.0
 				for r in bm.get(side, []):
-					var r_ptr: String = str(pp.get(str(r), "/" + str(r)))
-					var pv: Variant = observed
-					for seg2 in r_ptr.trim_prefix("/").split("/", false):
-						pv = (pv as Dictionary).get(seg2, null) if typeof(pv) == TYPE_DICTIONARY else null
-					if pv == null:
-						return false
-					tot += sgn * float(pv)
-			if absf(float(cur) - tot) > 1e-9:
-				return false
-	if bool(plan_case.get("enforces_frame", false)):
-		var dummy_reads: Array = []
-		if not check_frame(frames.keys(), plan_case.get("permitted_writes", []), frames, dummy_reads):
-			return false
-	return true
+					var pg := _ptr_get(observed, str(pp.get(str(r), "/" + str(r))))
+					if not pg[0] or pg[1] == null: return false
+					tot += sgn * float(pg[1])
+					mag += absf(float(pg[1]))
+			var ptol := (float(rel.get("abs_tol", 0.0)) + float(rel.get("rel_tol", 0.0)) * mag) if (rel.has("abs_tol") or rel.has("rel_tol")) else 1e-9
+			if absf(float(cur) - tot) > ptol: return false
+	return not bool(plan_case.get("enforces_frame", false)) or check_frame(frames.keys(), plan_case.get("permitted_writes", []), frames, [])
 
 static func replay_counterexamples(contract_id: String, case_id: String, fixtures: Array, runner: Callable) -> int:
-	var count: int = 0
+	var n := 0
 	for fx in fixtures:
 		if str(fx.get("contract", "")) == contract_id and str(fx.get("case", "")) == case_id:
 			runner.call(fx.get("witness", {}).get("when", {}))
-			count += 1
-	return count
+			n += 1
+	return n

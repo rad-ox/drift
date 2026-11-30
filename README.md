@@ -44,7 +44,7 @@ When an agent breaks `GET /items/1` and "fixes" the failing build by weakening o
 
 ## How It Works (One Slice, Four Steps)
 
-Write one compact schema `0.3` contract per slice (CLI release `0.11.0`), seal behaviour (`dr2b:`) and assurance (`dr2a:`) separately, bind tests to cases, and run the gate:
+Write one compact schema `0.3` contract per slice (CLI release `0.12.0`), seal behaviour (`dr2b:`) and assurance (`dr2a:`) separately, bind tests to cases, and run the gate:
 
 ```toml
 drift = "0.3"
@@ -169,11 +169,11 @@ test('GET /items/1 returns existing item', async (t) => {
 
 | Edition | Focus | Key Capabilities |
 |---|---|---|
-| **DRIFT Free** (`drift`) | Core SDD loop & local assurance | Contracts (`0.3`), `dr2b`/`dr2a` seals, Shadow Mode, `drift run --gate`, `drift map` & `drift-map-ui`, `drift-ask-ui`, `drift hook`, `drift eval`, all 11 bridges, local budget/security/formal/regulated/UI/grant/pact gating, MIT `verifier/drift_verify.py` |
-| **DRIFT Pro** (`drift-pro`) | Team velocity & multi-agent scale | `select --plan/--cmd/--build-graph`, `gate --base` reuse, `impact`, `recall`, `plan --pack/--active/--compile-edges`, `merge`, `review --base`, OpenAPI/AsyncAPI/WSDL/COBOL scaffolding, `export grant`, `drift pact` |
-| **DRIFT Enterprise** (`drift-enterprise`) | Fleet soundness & cryptographic release | `mutants` (`proof = "killed"`), `sweep --flow --simplify --promote --pacts`, `gate --attest --ssh-sign --trust-root --allow-break-glass`, `gate --as junit`, `stats --churn-list` |
+| **DRIFT Free** (`drift`) | Core SDD loop & local assurance | Contracts (`0.3`), `dr2b`/`dr2a` seals, Shadow Mode, `drift run --gate`, `drift bridge certify`, `drift map` & `drift-map-ui`, `drift-ask-ui`, `drift hook`, `drift eval`, all 11 bridges (`drift.bridge-plan/2`), local budget/security/formal/regulated/UI/grant/pact gating, MIT `verifier/drift_verify.py` |
+| **DRIFT Pro** (`drift-pro`) | Team velocity & multi-agent scale | `select --plan/--cmd/--build-graph`, `gate --base` reuse, `impact`, `recall`, `plan --pack/--active/--compile-edges/--verify-slice/--certificates`, `merge`, `review --base`, OpenAPI/AsyncAPI/WSDL/COBOL scaffolding, `export grant`, `drift pact` |
+| **DRIFT Enterprise** (`drift-enterprise`) | Fleet soundness & cryptographic release | `mutants` (`proof = "killed"`), `sweep --flow --simplify --promote --pacts`, `review --base --explain-conflicts`, `gate --attest --ssh-sign --trust-root --allow-break-glass`, `gate --as junit`, `stats --churn-list` |
 
-- **Dual-surface license ([LICENSE](LICENSE)):** Bridges, `verifier/`, `schemas/`, `hooks/`, `ui/`, `skill/drift/`, `example/`, and docs are **MIT**; CLI binaries are proprietary (**complimentary DRIFT Enterprise grants** are available for public OSI open-source repositories — see `LICENSE` Part III §2).
+- **Dual-surface license ([LICENSE](LICENSE)):** Bridges, `verifier/`, `schemas/`, `hooks/`, `ui/`, `map-ui/`, `release/`, `skill/drift/`, `skills/drift/`, `example/`, `assets/`, installers, and docs are **MIT**; CLI binaries are proprietary (**complimentary DRIFT Enterprise grants** are available for public OSI open-source repositories — see `LICENSE` Part III §2).
 - **Support & Security:** **[SUPPORT.md](SUPPORT.md)** · **[SECURITY.md](SECURITY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[CHANGELOG.md](CHANGELOG.md)**
 
 

@@ -134,7 +134,7 @@ _VIEW_PLANS: dict[int, dict[str, Any]] = {}
 
 
 def register_bridge_plan(view: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
-    if isinstance(plan, Mapping) and plan.get('schema') == 'drift.bridge-plan/1':
+    if isinstance(plan, Mapping) and plan.get('schema') == 'drift.bridge-plan/2':
         _VIEW_PLANS[id(view)] = dict(plan)
 
 
@@ -159,27 +159,39 @@ def attach_bridge_plan_file(doc: dict[str, Any], fp: Path | None, read_json_fn: 
     return doc
 
 
-def eval_plan_case_impl(contract_id: str, case_id: str, plan_case: Mapping[str, Any], payload: Any, seen: set[str] | None, escape_pointer: Callable[[str], str], read_pointer: Callable[[Any, str], tuple[bool, Any]], check_relational_leaf: Callable[..., bool], proj: Mapping[str, str] | None = None) -> bool:
+def eval_plan_case_impl(contract_id: str, case_id: str, plan_case: Mapping[str, Any], payload: Any, seen: set[str] | None, escape_pointer: Callable[[str], str], read_pointer: Callable[[Any, str], tuple[bool, Any]], check_relational_leaf: Callable[..., bool], proj: Mapping[str, str] | None = None, when_obs: Mapping[str, Any] | None = None, mut_rel: Mapping[str, Any] | None = None, skip_preds: set[str] | None = None) -> bool:
     clauses = plan_case.get('clauses') if isinstance(plan_case, Mapping) else None
     if not isinstance(clauses, (list, tuple)):
         return False
     pfx = f'{contract_id}.{case_id}'
+    obs_when: dict[str, Any] = {}
+    if isinstance(when_obs, Mapping):
+        for wk, wv in when_obs.items():
+            obs_when[str(wk)] = wv; obs_when[f'when.{wk}'] = wv
+        for wk, wp in (plan_case.get('when_pointers') or {}).items():
+            ok_w, wv = read_pointer(when_obs, str(wp), True)
+            if ok_w:
+                obs_when[str(wk)] = wv; obs_when[f'when.{wk}'] = wv
     for cl in clauses:
-        if not isinstance(cl, Mapping) or not isinstance(cl.get('constraint'), Mapping):
+        if not isinstance(cl, Mapping):
             continue
-        pred, ptr, conv = str(cl.get('pred') or ''), str(cl.get('pointer') or f"/{escape_pointer(str(cl.get('pred') or ''))}"), float(cl.get('conv', 1.0))
+        pred, cl_name = str(cl.get('pred') or ''), str(cl.get('clause') or '')
+        raw_c = mut_rel[cl_name] if isinstance(mut_rel, Mapping) and cl_name in mut_rel else cl.get('rel')
+        if not isinstance(raw_c, Mapping):
+            raise AssertionError(f'{pfx}: missing precompiled rel in drift.bridge-plan/2 clause "{pred}"')
+        if skip_preds and pred in skip_preds and cl_name.startswith('then.'):
+            if seen is not None: seen.add(pred)
+            continue
+        ptr = str(cl.get('pointer') or f'/{escape_pointer(pred)}')
         peer_ptrs = {str(k): str(v) for k, v in (cl.get('peer_pointers') or {}).items()}
         for pk, pv in list(peer_ptrs.items()):
             if pk.startswith('then.'): peer_ptrs[pk[5:]] = pv
-        when_env = {**(plan_case.get('when') or {}), **(cl.get('when_peers') or {})}
+        when_env = {**(plan_case.get('when') or {}), **(cl.get('when_peers') or {}), **obs_when}
         for wk, wv in list(when_env.items()):
             if str(wk).startswith('when.'): when_env[str(wk)[5:]] = wv
-        raw_c = dict(cl['constraint'])
-        fake_c = {'units': {'__u->target': conv}, 'schema': {'then': {pred: {'unit': 'target'}}}} if conv != 1.0 else {}
-        exp = {**raw_c, 'convert_from': '__u'} if conv != 1.0 else raw_c
-        if isinstance(raw_c.get('keys'), Mapping) or 'allowed_keys' in raw_c or 'forbid_keys' in raw_c:
+        if 'allowed_keys' in raw_c or 'forbid_keys' in raw_c:
             if (proj is not None and pred in proj) or ptr != f'/{escape_pointer(pred)}':
-                found, act = read_pointer(payload, ptr)
+                found, act = read_pointer(payload, ptr, True)
                 if not found: raise AssertionError(f'{pfx}: missing projected path "{ptr}" for then.{pred}')
             elif isinstance(payload, Mapping) and pred in payload:
                 act = payload[pred]
@@ -187,10 +199,10 @@ def eval_plan_case_impl(contract_id: str, case_id: str, plan_case: Mapping[str, 
                 act = payload
             if not isinstance(act, Mapping): raise AssertionError(f'{pfx}: expected mapping for then.{pred}')
         else:
-            found, act = read_pointer(payload, ptr)
+            found, act = read_pointer(payload, ptr, True)
             if not found:
                 raise AssertionError(f'{pfx}: missing projected path "{ptr}" for then.{pred}')
-        check_relational_leaf(contract_id, case_id, pred, exp, act, payload, peer_ptrs, None, when_env, fake_c)
+        check_relational_leaf(contract_id, case_id, pred, raw_c, act, payload, peer_ptrs, None, when_env, {}, None, True)
         if seen is not None and str(cl.get('clause') or '').startswith('then.'):
             seen.add(pred)
     return True
@@ -199,7 +211,7 @@ def eval_plan_case_impl(contract_id: str, case_id: str, plan_case: Mapping[str, 
 def build_env_dict(adapter_id, raw, strip_bom, env_keys):
     import json, os, platform, sys
     rn = 'pytest' if (os.environ.get('PYTEST_CURRENT_TEST') or re.search(r'\bpytest\b', f"{os.environ.get('DRIFT_TEST_CMD', '')} {sys.argv[0] if sys.argv else ''}", re.I)) else 'python-unittest'
-    base = {'adapter': adapter_id, 'config': 'default', 'deps': 'none', 'drift': '0.11.0', 'policy': 'core@1', 'runner': rn, 'toolchain': f'python@{platform.python_version()}'}
+    base = {'adapter': adapter_id, 'config': 'default', 'deps': 'none', 'drift': '0.12.0', 'policy': 'core@1', 'runner': rn, 'toolchain': f'python@{platform.python_version()}'}
     if raw:
         parsed = json.loads(strip_bom(raw))
         if not isinstance(parsed, dict):

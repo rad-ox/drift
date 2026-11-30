@@ -1,8 +1,6 @@
 // Three-stage live UI sequence collector, observed-only capability derivation, and visual overlay focus checks.
 import { isElementHidden, observeUiSequence } from './drift_ui.mjs';
-import { deriveObservedCapabilities, isFinNum, isPointCoveredByVisualOverlays } from './drift_ui_recovery.mjs';
-
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+import { deriveObservedCapabilities, isFinNum, isObj, isPointCoveredByVisualOverlays, isStr } from './drift_ui_recovery.mjs';
 
 export { deriveObservedCapabilities, isPointCoveredByVisualOverlays };
 
@@ -128,7 +126,7 @@ export function attachBridgePlan(doc, jsonFile, fs, path, readJson) {
   if (fs.existsSync(pf)) {
     try {
       const pl = readJson(pf);
-      if (isObj(pl) && pl.schema === 'drift.bridge-plan/1' && pl.digest && (pl.digest === doc.digest || pl.digest === doc.ref)) {
+      if (isObj(pl) && pl.schema === 'drift.bridge-plan/2' && pl.digest && (pl.digest === doc.digest || pl.digest === doc.ref)) {
         Object.defineProperty(doc, '__plan', { value: pl, enumerable: false, configurable: true });
       }
     } catch {}
@@ -136,7 +134,6 @@ export function attachBridgePlan(doc, jsonFile, fs, path, readJson) {
   return doc;
 }
 
-const isStr = (v) => typeof v === 'string';
 const throwError = (msg) => { throw new Error(msg); };
 
 function parseClosedJsObjectKeys(expr) {

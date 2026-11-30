@@ -71,7 +71,7 @@ def _extract_contract_seam_py(c: dict[str, Any], cf_path: Path, profiles_dir: Pa
             for k, pm in (sm.get("then") or {}).items():
                 if isinstance(pm, dict):
                     merged_t[k] = _merge_pred_03(merged_t[k], pm) if k in merged_t else dict(pm)
-        for side, m_src, pmap, umap in (("when", merged_w, w_ptr, w_unit), ("then", merged_t, t_ptr, t_unit)):
+        for m_src, pmap, umap in ((merged_w, w_ptr, w_unit), (merged_t, t_ptr, t_unit)):
             for k, pm in m_src.items():
                 ptr = _norm_ptr_py(str(pm.get("ptr", "")), k)
                 pmap[k] = ptr
@@ -238,6 +238,10 @@ def evaluate_pact_verdicts_py(
     pol_sec = {str(x) for x in pol.get("security", []) if isinstance(x, str)} if pol_on and isinstance(pol.get("security"), list) else set()
     by_contract: dict[str, list[str]] = {}
     add_g = lambda r: global_rsns.append(r) if r not in global_rsns else None
+    def chk_posture(ex: dict[str, Any], req_r: int, req_s: set[str]) -> None:
+        if max(proof_rank_fn(ex["proof_floor"]), cfg_rank) < req_r or not req_s.issubset(set(ex["security"]) | pol_sec):
+            add_g("pact.posture_lowered")
+            by_contract.setdefault(ex["contract_id"], []).append("pact.posture_lowered")
     d2r_b = lambda s_v, mil: "dr2r:sha256:" + hashlib.sha256(b"drift.pact-budget-bound/2\x00" + canon_fn({"milli": mil, "signed": s_v}).encode("utf-8")).hexdigest()
 
     for pl in locks:
@@ -256,9 +260,7 @@ def evaluate_pact_verdicts_py(
                     add_g("pact.local_claim_violated")
                 p_cls, p_whens = [], []
                 for ex in m_ex:
-                    if max(proof_rank_fn(ex["proof_floor"]), cfg_rank) < req_r or not req_s.issubset(set(ex["security"]) | pol_sec):
-                        add_g("pact.posture_lowered")
-                        by_contract.setdefault(ex["contract_id"], []).append("pact.posture_lowered")
+                    chk_posture(ex, req_r, req_s)
                     pr_cls, _ = _project_seam_for_res_py(ex["clauses"], ex["schema"], seam["resource"], canon_fn)
                     for cl in pr_cls:
                         p_cls.append(cl)
@@ -288,9 +290,7 @@ def evaluate_pact_verdicts_py(
                 req_errs = {pcl["outcome_class"] for pcl in seam["clauses"] if pcl["outcome_class"] != "ok"}
                 handled: dict[str, str] = {}
                 for ex in m_ex:
-                    if max(proof_rank_fn(ex["proof_floor"]), cfg_rank) < req_r or not req_s.issubset(set(ex["security"]) | pol_sec):
-                        add_g("pact.posture_lowered")
-                        by_contract.setdefault(ex["contract_id"], []).append("pact.posture_lowered")
+                    chk_posture(ex, req_r, req_s)
                     cn_cls, cn_sch = _project_seam_for_res_py(ex["clauses"], ex["schema"], seam["resource"], canon_fn)
                     t_schema = {**seam.get("schema", {}), **cn_sch}
                     for cl in cn_cls:

@@ -2,7 +2,9 @@
 """DRIFT Independent Reference Simulation Receipt Verifier (MIT License)."""
 
 from __future__ import annotations
+import json
 import math
+import struct
 from pathlib import Path
 from typing import Any
 from drift_verify_base import (
@@ -11,7 +13,9 @@ from drift_verify_base import (
     SHA256_REF_RE,
     SNAPSHOT_RE,
     _cov_matches,
+    _finite_json,
     _valid_rel_scope,
+    canonical_json,
     check_receipt_scope_snap_subj,
     collect_receipt_files,
     reduce_receipt_groups,
@@ -25,11 +29,31 @@ SIM_KEYS = frozenset((
 ))
 
 
+_ASCII_WS, _SAFE_INT = " \t\n\r\v\f", 9007199254740991
+_check_utf8 = lambda doc: json.dumps(doc, ensure_ascii=False).encode("utf-8") and False
+_lp = lambda v: f"{len(str(v).encode('utf-8'))}:{v}"
+_lpf = lambda v: "16:" + struct.pack(">d", 0.0 if float(v) == 0.0 else float(v)).hex()
+_lps = lambda xs: f"{len(xs)}:" + "".join(_lp(x) for x in xs)
+_lpm = lambda m: f"{len(m)}:" + "".join(_lp(k) + _lp(m[k]) for k in sorted(m))
+
+
+def _norm_repro(v: Any) -> Any:
+    if isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, (int, float)) and _finite_json(v) and math.isfinite(f := float(v)):
+        return int(f) if (-_SAFE_INT <= f <= _SAFE_INT and f.is_integer()) else f
+    if isinstance(v, list):
+        return [_norm_repro(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _norm_repro(val) for k, val in v.items()}
+    raise ValueError("reproducer")
+
+
 def _req_str_list(m: dict[str, Any], k: str) -> list[str]:
     v = m.get(k, [])
-    if not isinstance(v, list) or any(not isinstance(x, str) or not x.strip() for x in v):
+    if not isinstance(v, list) or any(not isinstance(x, str) or not x.strip(_ASCII_WS) for x in v):
         raise ValueError(k)
-    return [x.strip() for x in v]
+    return [x.strip(_ASCII_WS) for x in v]
 
 
 def parse_sim_opt_blocks(doc: dict[str, Any]) -> dict[str, Any]:
@@ -78,16 +102,44 @@ def eval_sim_opt_blocks(rec: dict[str, Any], eff: str) -> tuple[str, str]:
     return eff, ""
 
 
+def _safe_cjson(v: Any) -> str:
+    try:
+        return canonical_json(_norm_repro(v))
+    except (ValueError, TypeError, OverflowError):
+        return ""
+
+
+def _put_best(bucket: dict[str, dict[str, Any]], ikey: str, rec: dict[str, Any]) -> None:
+    tie = lambda x: (0 if x.get("reproducer") is not None else 1, _safe_cjson(x["reproducer"]) if x.get("reproducer") is not None else "", 0 if ":sha256:" in x["digest"] else 1, x["digest"])
+    if (prev := bucket.get(ikey)) is None or tie(rec) < tie(prev):
+        bucket[ikey] = rec
+
+
+def _sim_identity_key(r: dict[str, Any]) -> str:
+    td, ri, se, ts, oc = r["tick_determinism"], r["rollback_invariance"], r["save_epoch_compatibility"], r.get("trajectory_stability"), r.get("observed_convergence")
+    return "".join((
+        _lp(r["simulation_id"]), _lp(r["runner"]), _lp(r["runner_ref"]), _lp(r["subject_ref"]), _lp(r["code_snapshot"]),
+        _lps(r["covered_scope"]), _lps(r["cases"]), _lp(td["seed_corpus_ref"]), _lp(td["input_stream_ref"]), _lp(td["ticks_executed"]),
+        _lps(td["platforms_compared"]), _lp(td["trajectory_digest"]),
+        f"{len(td['divergent_ticks'])}:" + "".join(_lp(d["tick"]) + _lp(d["case"]) + _lp(d["expected_hash"]) + _lp(d["observed_hash"]) for d in td["divergent_ticks"]),
+        _lp(ri["windows_tested"]), _lp(ri["max_rollback_frames"]), _lp(ri["resim_mismatches"]), _lp(ri["leaked_ambient_mutations"]),
+        _lps(se["active_save_epochs"]), _lps(se["compatible_epochs"]), _lps(se["incompatible_epochs"]), _lps(se["invariants_checked"]),
+        ("1" + _lpf(ts["horizon"]) + _lpf(ts["max_abs_drift"]) + _lpf(ts["max_allowed_drift"]) + _lp(ts["non_finite_count"]) + _lp(ts["subnormal_count"]) + ("1" if ts["forbid_subnormals"] else "0")) if isinstance(ts, dict) else "0",
+        ("1" + f"{len(oc['grid_steps'])}:" + "".join(_lpf(x) for x in oc["grid_steps"]) + f"{len(oc['errors'])}:" + "".join(_lpf(x) for x in oc["errors"]) + _lp(oc["norm"]) + _lp(oc["reference_kind"]) + _lpf(oc["roundoff_floor"]) + _lpf(oc["min_expected_order"]) + _lpf(oc["horizon"])) if isinstance(oc, dict) else "0",
+        _lp(r["outcome"]),
+    ))
+
+
 def collect_sim_receipt_files(events_paths: list[Path]) -> list[Path]:
     return collect_receipt_files(events_paths, ".sim.json")
 
 
-def load_simulation_receipts_core(events_paths: list[Path], decode_fn: Any, valid_rel_scope_fn: Any) -> tuple[list[dict[str, Any]], list[str]]:
+def load_simulation_receipts_core(events_paths: list[Path], decode_fn: Any, valid_rel_scope_fn: Any = _valid_rel_scope) -> tuple[list[dict[str, Any]], list[str]]:
     out, errs = [], []
     for sf in collect_sim_receipt_files(events_paths):
         try:
             doc = decode_fn(sf.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict) or not SIM_KEYS.issubset(doc) or any(k not in SIM_KEYS and k not in SIM_OPT_KEYS for k in doc) or doc.get("schema") != "drift.sim-receipt/1":
+            if _check_utf8(doc) or not isinstance(doc, dict) or not SIM_KEYS.issubset(doc) or any(k not in SIM_KEYS and k not in SIM_OPT_KEYS for k in doc) or doc.get("schema") != "drift.sim-receipt/1":
                 raise ValueError("sim_keys")
             cid, dig, sid = str(doc.get("contract", "")), str(doc.get("digest", "")), str(doc.get("simulation_id", ""))
             runner, rref, sref, csnap, outc = str(doc.get("runner", "")), str(doc.get("runner_ref", "")), str(doc.get("subject_ref", "")), str(doc.get("code_snapshot", "")), str(doc.get("outcome", ""))
@@ -118,7 +170,7 @@ def load_simulation_receipts_core(events_paths: list[Path], decode_fn: Any, vali
 
 def evaluate_contract_simulation_core(
     contract: dict[str, Any], sim_receipts: list[dict[str, Any]], policy: dict[str, Any] | None,
-    expected_snapshot: str, expected_subject_ref: str, digest_matches_fn: Any, cov_matches_fn: Any,
+    expected_snapshot: str, expected_subject_ref: str, digest_matches_fn: Any, cov_matches_fn: Any = _cov_matches,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     pol = policy or {}
     req_sim = bool(contract.get("profile_simulation")) or (pol.get("pack") == "core@1" and pol.get("simulation") == "required")
@@ -129,9 +181,7 @@ def evaluate_contract_simulation_core(
     by_target: dict[str, dict[str, dict[str, Any]]] = {}
     for r in sim_receipts:
         if r["contract"] == contract["id"] and digest_matches_fn(r["digest"], contract["digest"]):
-            tkey = r["simulation_id"]
-            ikey = repr((r["runner"], r["runner_ref"], r["subject_ref"], r["code_snapshot"], r["covered_scope"], r["cases"], r["tick_determinism"], r["rollback_invariance"], r["save_epoch_compatibility"], r["outcome"]))
-            by_target.setdefault(tkey, {})[ikey] = r
+            _put_best(by_target.setdefault(r["simulation_id"], {}), _sim_identity_key(r), r)
     if not by_target and not req_sim:
         return [], []
     if not by_target and req_sim:
@@ -157,12 +207,5 @@ def evaluate_contract_simulation_core(
     return reduce_receipt_groups(by_target, _eval_rec, "sim")
 
 
-def load_simulation_receipts_impl(events_paths: list[Path], decode_fn: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    return load_simulation_receipts_core(events_paths, decode_fn, _valid_rel_scope)
-
-
-def evaluate_contract_simulation_impl(
-    contract: dict[str, Any], sim_receipts: list[dict[str, Any]], policy: dict[str, Any] | None,
-    expected_snapshot: str, expected_subject_ref: str, digest_matches_fn: Any,
-) -> tuple[list[str], list[dict[str, Any]]]:
-    return evaluate_contract_simulation_core(contract, sim_receipts, policy, expected_snapshot, expected_subject_ref, digest_matches_fn, _cov_matches)
+load_simulation_receipts_impl = load_simulation_receipts_core
+evaluate_contract_simulation_impl = evaluate_contract_simulation_core

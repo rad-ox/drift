@@ -6,7 +6,7 @@ Thank you for your interest in contributing to DRIFT.
 
 DRIFT is distributed under a dual-surface license model (see [`LICENSE`](LICENSE)):
 
-1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier (`verifier/`), agent and Git hooks (`hooks/`), editor JSON Schemas (`schemas/`), the Free agent skill (`skill/drift/`), the synthetic example service (`example/`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), and documentation (`*.md`).
+1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier (`verifier/`), agent and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), editor JSON Schemas (`schemas/`), the Free agent skill (`skill/drift/`, `skills/drift/`), the synthetic example service (`example/`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation (`*.md`, `docs/`).
 2. **DRIFT CLI Engine (`drift` / `drift.exe`)** — The precompiled CLI binary is proprietary software governed by the DRIFT Free Edition License.
 
 ## Release Mirror & Contribution Workflow
@@ -30,7 +30,7 @@ When submitting a pull request to the Open Integration Surface:
 
 1. **Zero External Runtime Dependencies**: Bridges and `verifier/drift_verify.py` must remain standalone and rely only on the target language's standard library (or JUnit Platform / JUnit 4 for JVM bridges).
 2. **Fail-Closed Verification**: Bridges and verifiers must never silently ignore malformed JSON, missing `then` projections, uninspected assertions, or tampered `.meta.json` sidecars.
-3. **CLI & Verifier Parity**: Any change to `verifier/drift_verify.py` must preserve field-by-field JSON and exit-code parity with `drift gate`.
+3. **CLI & Verifier Parity (Slice-Closure Rule)**: Any change to gate, policy, proof, receipt evaluation, or `verifier/drift_verify*.py` must preserve field-by-field JSON and exit-code parity with `drift gate` (`--compare-gate`), add matching positive and negative parity cases to the differential verifier suite, and keep the verifier readable (avoid semicolon-compressed multi-statement lines).
 4. **Bilingual Documentation**: User-facing installation or workflow changes should keep `GUIDE.md` / `GUIDE.it.md` and `INSTALL.md` / `INSTALL.it.md` synchronized.
 
 ## Running Local Validation

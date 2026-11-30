@@ -135,38 +135,6 @@ def run_projection_checks(
   for k, exp in ctx._then_table(case_id).items():
     if isinstance(checks, Mapping) and callable(checks.get(k)):
       invoke_verified_callback(checks[k], ctx.contract_id, case_id, k, exp['eq'] if isinstance(exp, Mapping) and len(exp) == 1 and 'eq' in exp else exp)
-    elif isinstance(exp, Mapping) and (isinstance(exp.get('allowed_keys'), (list, tuple)) or 'forbid_keys' in exp or isinstance(exp.get('keys'), Mapping)):
-      ek = exp.get('keys') if isinstance(exp.get('keys'), Mapping) else {}
-      allow_l = exp.get('allowed_keys') if isinstance(exp.get('allowed_keys'), (list, tuple)) else (ek.get('allow') if isinstance(ek.get('allow'), (list, tuple)) else None)
-      forbid_v = exp['forbid_keys'] if 'forbid_keys' in exp else (ek['forbid'] if 'forbid' in ek else None)
-      target_obj = payload
-      if k in proj and read_pointer is not None:
-        found, val = read_pointer(payload, proj[k])
-        if not found:
-          raise AssertionError(f'{ctx.contract_id}.{case_id}: missing projected path "{proj[k]}" for then.{k}')
-        target_obj = val
-      elif isinstance(payload, Mapping) and k in payload:
-        target_obj = payload[k]
-      if not isinstance(target_obj, Mapping):
-        raise AssertionError(f'{ctx.contract_id}.{case_id}: expected mapping for then.{k}')
-      if isinstance(allow_l, (list, tuple)):
-        allowed_set = {str(x) for x in allow_l}
-        for act_key in target_obj:
-          if target_obj is payload and str(act_key) == '_frame' and is_frame_metadata_envelope(target_obj.get('_frame')):
-            continue
-          if str(act_key) not in allowed_set:
-            raise AssertionError(f'{ctx.contract_id}.{case_id}: unexpected key "{act_key}" outside allowed_keys {list(allow_l)!r}')
-      if forbid_v is not None:
-        is_root_t = target_obj is payload
-        if isinstance(forbid_v, (list, tuple)):
-          for fk in forbid_v:
-            if has_key_recursive(target_obj, str(fk), is_root_t):
-              raise AssertionError(f'{ctx.contract_id}.{case_id}: forbidden key "{fk}" present on then.{k}')
-        elif not has_key_recursive(target_obj, str(forbid_v), is_root_t):
-          raise AssertionError(f'{ctx.contract_id}.{case_id}: drop-forbid-key mutant killed on then.{k}.forbid_keys')
-      remaining = {ek: ev for ek, ev in exp.items() if ek not in ('allowed_keys', 'forbid_keys', 'keys')}
-      if remaining:
-        check_projected_leaf(ctx.contract_id, case_id, k, remaining, {**payload, k: target_obj}, {}, ctx.mutation_override, True, 'no check or projection for', when_env, ctx.view)
     else:
       check_projected_leaf(ctx.contract_id, case_id, k, exp, payload, proj, ctx.mutation_override, True, 'no check or projection for', when_env, ctx.view)
     seen.add(k)
@@ -229,7 +197,7 @@ def bridge_capabilities() -> dict[str, Any]:
     'capabilities': list(BRIDGE_CAPABILITIES),
     'runtime_baseline': 'python-3.14',
     'schema': 'drift.bridge-capabilities/1',
-    'version': '0.11.0',
+    'version': '0.12.0',
   }
 def require_capabilities(required: list[str] | tuple[str, ...]) -> None:
   if not isinstance(required, (list, tuple)):
@@ -271,124 +239,6 @@ def clone_json(val: Any) -> Any:
   return [clone_json(x) for x in val] if isinstance(val, (list, tuple)) else ({str(k): clone_json(v) for k, v in val.items()} if isinstance(val, Mapping) else val)
 def _is_relational_map(val: Any, rk: frozenset[str]) -> bool:
   return isinstance(val, Mapping) and bool(val) and all(k in rk for k in val)
-def _is_num(val: Any) -> bool:
-  return isinstance(val, (int, float)) and not isinstance(val, bool)
-def _canon_stub_ref(ref: Any, wp: Mapping[str, str], tp: Mapping[str, str]) -> str:
-  if not isinstance(ref, str) or not ref.strip(): return ''
-  s = ref.strip()
-  return split_resource_pointer(s if s.startswith('/') else (tp.get(s) or wp.get(s) or ('/' + s)))[1]
-def _round_num(cur_lo: Any, cur_hi: Any, raw_v: float, is_min: bool) -> int | float:
-  import math
-  if isinstance(cur_lo, int) or isinstance(cur_hi, int) or float(raw_v).is_integer():
-    return int(math.ceil(raw_v - 1e-9) if is_min else math.floor(raw_v + 1e-9))
-  return raw_v
-def _peer_order_relation(ck_a: str, ck_b: str, then_map: Mapping[str, Any], wp: Mapping[str, str], tp: Mapping[str, str], rk: frozenset[str]) -> int:
-  if not ck_a or not ck_b or ck_a == ck_b or not isinstance(then_map, Mapping): return 0
-  for k, v in then_map.items():
-    if not _is_relational_map(v, rk): continue
-    ck = _canon_stub_ref(k, wp, tp)
-    if ck == ck_a:
-      for fk, code in (('eq_field', 3), ('le_field', 1), ('ge_field', 2)):
-        if fk in v and _canon_stub_ref(v[fk], wp, tp) == ck_b: return code
-    elif ck == ck_b:
-      for fk, code in (('eq_field', 3), ('ge_field', 1), ('le_field', 2)):
-        if fk in v and _canon_stub_ref(v[fk], wp, tp) == ck_a: return code
-  return 0
-def tighten_then_by_sum_residuals(when_map: Mapping[str, Any], raw_then: Mapping[str, Any], wp: Mapping[str, str], tp: Mapping[str, str], rk: frozenset[str]) -> dict[str, Any]:
-  if not isinstance(raw_then, Mapping) or not any(_is_relational_map(v, rk) and ((isinstance(v.get('sum_fields'), (list, tuple)) and len(v['sum_fields']) >= 2) or any(pk in v for pk in ('le_field', 'ge_field', 'eq_field'))) for v in raw_then.values()):
-    return dict(raw_then) if isinstance(raw_then, Mapping) else {}
-  out: dict[str, Any] = clone_json(raw_then)
-  def lb(ref: Any) -> tuple[int | float | None, int | float | None]:
-    ck, bare = _canon_stub_ref(ref, wp, tp), (ref.strip().lstrip('/') if isinstance(ref, str) else '')
-    for m, pm in ((out, tp), (when_map or {}, wp)):
-      for k, v in m.items():
-        if k in (ref, bare) or _canon_stub_ref(k, wp, pm) == ck:
-          if _is_num(v): return (v, v)
-          if _is_relational_map(v, rk): return (v['min'] if _is_num(v.get('min')) else None, v['max'] if _is_num(v.get('max')) else None)
-    return (None, None)
-  def res_bounds(mult: dict[str, int], rep: dict[str, Any], weight: Callable[[str, int], int]) -> tuple[float, float, bool, bool]:
-    r_lo, r_hi, ok_lo, ok_hi = 0.0, 0.0, True, True
-    for ck, mp in mult.items():
-      d = weight(ck, mp)
-      if d <= 0: continue
-      b_lo, b_hi = lb(rep[ck])
-      if b_lo is not None: r_lo += d * b_lo
-      else: ok_lo = False
-      if b_hi is not None: r_hi += d * b_hi
-      else: ok_hi = False
-    return (r_lo, r_hi, ok_lo, ok_hi)
-  for _ in range(3):
-    for tk, tv in list(out.items()):
-      if not _is_relational_map(tv, rk): continue
-      ck_tgt, lo_k, hi_k = _canon_stub_ref(tk, wp, tp), (tv['min'] if _is_num(tv.get('min')) else None), (tv['max'] if _is_num(tv.get('max')) else None)
-      for pk in ('eq_field', 'le_field', 'ge_field'):
-        if pk in tv:
-          pb_lo, pb_hi = lb(tv[pk])
-          if pk in ('eq_field', 'ge_field') and pb_lo is not None: lo_k = pb_lo if lo_k is None else max(lo_k, pb_lo)
-          if pk in ('eq_field', 'le_field') and pb_hi is not None: hi_k = pb_hi if hi_k is None else min(hi_k, pb_hi)
-      for pk, pv in out.items():
-        if pk == tk or not _is_relational_map(pv, rk): continue
-        p_lo, p_hi = (pv['min'] if _is_num(pv.get('min')) else None), (pv['max'] if _is_num(pv.get('max')) else None)
-        if 'eq_field' in pv and _canon_stub_ref(pv['eq_field'], wp, tp) == ck_tgt:
-          if p_lo is not None: lo_k = p_lo if lo_k is None else max(lo_k, p_lo)
-          if p_hi is not None: hi_k = p_hi if hi_k is None else min(hi_k, p_hi)
-        if 'le_field' in pv and _canon_stub_ref(pv['le_field'], wp, tp) == ck_tgt and p_lo is not None: lo_k = p_lo if lo_k is None else max(lo_k, p_lo)
-        if 'ge_field' in pv and _canon_stub_ref(pv['ge_field'], wp, tp) == ck_tgt and p_hi is not None: hi_k = p_hi if hi_k is None else min(hi_k, p_hi)
-      for sk, sv in out.items():
-        if sk == tk or not _is_relational_map(sv, rk) or not isinstance(sv.get('sum_fields'), (list, tuple)) or len(sv['sum_fields']) < 2: continue
-        s_lo, s_hi = (sv['min'] if _is_num(sv.get('min')) else None), (sv['max'] if _is_num(sv.get('max')) else None)
-        if s_lo is None and s_hi is None: continue
-        mult: dict[str, int] = {}
-        rep: dict[str, Any] = {}
-        for sf in sv['sum_fields']:
-          ck = _canon_stub_ref(sf, wp, tp)
-          if ck: mult[ck], rep[ck] = mult.get(ck, 0) + 1, rep.get(ck, sf)
-        mk = mult.get(ck_tgt, 0)
-        if mk < 1: continue
-        rem_lo, rem_hi, all_lo, all_hi = res_bounds(mult, rep, lambda ck, mp: 0 if ck == ck_tgt else mp)
-        for ck_p, mp in mult.items():
-          if ck_p == ck_tgt: continue
-          ord_rel = _peer_order_relation(ck_tgt, ck_p, out, wp, tp, rk)
-          if ord_rel == 0: continue
-          o_lo, o_hi, o_all_lo, o_all_hi = res_bounds(mult, rep, lambda ck, mq, cp=ck_p: 0 if ck in (ck_tgt, cp) else mq)
-          if ord_rel in (1, 3) and s_hi is not None and o_all_lo:
-            cnd = _round_num(lo_k, hi_k, (s_hi - o_lo) / (mk + mp), False)
-            hi_k = cnd if hi_k is None else min(hi_k, cnd)
-          if ord_rel in (2, 3) and s_lo is not None and o_all_hi:
-            cnd = _round_num(lo_k, hi_k, (s_lo - o_hi) / (mk + mp), True)
-            lo_k = cnd if lo_k is None else max(lo_k, cnd)
-        for bk, bv in out.items():
-          if bk in (sk, tk) or not _is_relational_map(bv, rk) or not isinstance(bv.get('sum_fields'), (list, tuple)) or len(bv['sum_fields']) < 2: continue
-          b_lo, b_hi = (bv['min'] if _is_num(bv.get('min')) else None), (bv['max'] if _is_num(bv.get('max')) else None)
-          if b_lo is None and b_hi is None: continue
-          mult_b: dict[str, int] = {}
-          for sf in bv['sum_fields']:
-            ck = _canon_stub_ref(sf, wp, tp)
-            if ck: mult_b[ck] = mult_b.get(ck, 0) + 1
-          if ck_tgt in mult_b: continue
-          if len(bv['sum_fields']) < len(sv['sum_fields']) and all(mult.get(ck, 0) >= m for ck, m in mult_b.items()):
-            ex_lo, ex_hi, ex_all_lo, ex_all_hi = res_bounds(mult, rep, lambda ck, mp, mb=mult_b: 0 if ck == ck_tgt else mp - mb.get(ck, 0))
-            if b_lo is not None and ex_all_lo: rem_lo, all_lo = (max(rem_lo, b_lo + ex_lo) if all_lo else (b_lo + ex_lo)), True
-            if b_hi is not None and ex_all_hi: rem_hi, all_hi = (min(rem_hi, b_hi + ex_hi) if all_hi else (b_hi + ex_hi)), True
-          if len(mult) == 2 and len(mult_b) == 2:
-            y_ck = next((x for x in mult if x != ck_tgt), '')
-            if y_ck and mult.get(y_ck) == 1 and mult_b.get(y_ck) == 1:
-              z_ck = next((x for x in mult_b if x != y_ck), '')
-              for ck3, cv3 in out.items():
-                if ck3 in (sk, bk, tk) or not _is_relational_map(cv3, rk) or not isinstance(cv3.get('sum_fields'), (list, tuple)) or len(cv3['sum_fields']) != len(sv['sum_fields']): continue
-                mult_c: dict[str, int] = {}
-                for sf in cv3['sum_fields']:
-                  ck = _canon_stub_ref(sf, wp, tp)
-                  if ck: mult_c[ck] = mult_c.get(ck, 0) + 1
-                if len(mult_c) == 2 and mult_c.get(ck_tgt) == mk and mult_c.get(z_ck) == 1:
-                  c_lo, c_hi = (cv3['min'] if _is_num(cv3.get('min')) else None), (cv3['max'] if _is_num(cv3.get('max')) else None)
-                  if s_lo is not None and c_lo is not None and b_hi is not None: lo_k = _round_num(lo_k, hi_k, (s_lo + c_lo - b_hi) / (2 * mk), True) if lo_k is None else max(lo_k, _round_num(lo_k, hi_k, (s_lo + c_lo - b_hi) / (2 * mk), True))
-                  if s_hi is not None and c_hi is not None and b_lo is not None: hi_k = _round_num(lo_k, hi_k, (s_hi + c_hi - b_lo) / (2 * mk), False) if hi_k is None else min(hi_k, _round_num(lo_k, hi_k, (s_hi + c_hi - b_lo) / (2 * mk), False))
-        if s_lo is not None and all_hi: lo_k = _round_num(lo_k, hi_k, (s_lo - rem_hi) / mk, True) if lo_k is None else max(lo_k, _round_num(lo_k, hi_k, (s_lo - rem_hi) / mk, True))
-        if s_hi is not None and all_lo: hi_k = _round_num(lo_k, hi_k, (s_hi - rem_lo) / mk, False) if hi_k is None else min(hi_k, _round_num(lo_k, hi_k, (s_hi - rem_lo) / mk, False))
-      if lo_k is not None and (hi_k is None or lo_k <= hi_k): tv['min'] = lo_k
-      if hi_k is not None and (lo_k is None or lo_k <= hi_k): tv['max'] = hi_k
-  return out
 def capture_worktree_snapshot(area: Path) -> str:
   import os, shutil, subprocess
   try:

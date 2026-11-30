@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rad-ox/drift/schemas/drift-bridge-plan-2.schema.json",
+  "title": "DRIFT Compiled Bridge Plan (drift.bridge-plan/2)",
+  "description": "Normative Draft 2020-12 JSON Schema for compiled zero-binary polyglot bridge plans emitted by drift/model/obs_plan.v#compile_bridge_plan.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "digest", "scope_writes", "cases"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "drift.bridge-plan/2",
+      "description": "Compiled bridge plan schema identifier."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Lowercase ASCII identifier with interior hyphens matching model.is_id."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^(?:|(?:dr1|dr2b):(?:sha256:[0-9a-f]{64}|[0-9a-f]{12}))$",
+      "description": "Canonical contract behavior digest (or empty string on unsigned synthetic views)."
+    },
+    "scope_writes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Contract-level declared scope.writes resource identifiers."
+    },
+    "cases": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/casePlan"
+      },
+      "description": "Compiled verification plan keyed by contract case identifier."
+    }
+  },
+  "$defs": {
+    "jsonPointer": {
+      "type": "string",
+      "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+      "description": "RFC 6901 JSON Pointer."
+    },
+    "casePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "exempt",
+        "enforces_frame",
+        "permitted_writes",
+        "when",
+        "when_pointers",
+        "then_pointers",
+        "when_probes",
+        "clauses"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["active", "deferred", "reviewed"]
+        },
+        "exempt": {
+          "type": "boolean"
+        },
+        "enforces_frame": {
+          "type": "boolean"
+        },
+        "permitted_writes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "when": {
+          "type": "object"
+        },
+        "when_pointers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/jsonPointer"
+          }
+        },
+        "then_pointers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/jsonPointer"
+          }
+        },
+        "when_probes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "clauses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clausePlan"
+          }
+        },
+        "stub_output": {
+          "type": "object"
+        },
+        "stub_variants": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "clausePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clause", "pred", "pointer", "conv", "constraint", "rel"],
+      "properties": {
+        "clause": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pred": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pointer": {
+          "$ref": "#/$defs/jsonPointer"
+        },
+        "conv": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "constraint": {
+          "type": "object"
+        },
+        "rel": {
+          "$ref": "#/$defs/clauseRel"
+        },
+        "peer_pointers": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/jsonPointer"
+          }
+        },
+        "when_peers": {
+          "type": "object",
+          "minProperties": 1
+        }
+      }
+    },
+    "clauseRel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eq": {},
+        "approx": {
+          "type": "number"
+        },
+        "abs_tol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "rel_tol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min": {
+          "type": ["number", "string"]
+        },
+        "max": {
+          "type": ["number", "string"]
+        },
+        "min_len": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_len": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_empty": {
+          "type": "boolean"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1
+        },
+        "not_in": {
+          "type": "array",
+          "minItems": 1
+        },
+        "contains": {
+          "anyOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "minItems": 1 }
+          ]
+        },
+        "prefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suffix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowed_keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbid_keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "le_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ge_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eq_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sum_fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "balance_fields": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "add": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "sub": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "monotonic": {
+          "type": "string",
+          "enum": ["non_decreasing", "strictly_increasing", "non_increasing", "strictly_decreasing"]
+        },
+        "sum_total": {
+          "anyOf": [
+            { "type": "number" },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "min": { "type": "number" },
+                "max": { "type": "number" },
+                "eq": { "type": "number" }
+              }
+            }
+          ]
+        },
+        "step_max_delta": {
+          "type": "number"
+        },
+        "exact_scale": {
+          "type": "boolean"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit_conversion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "to"],
+          "properties": {
+            "from": { "type": "string", "minLength": 1 },
+            "to": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

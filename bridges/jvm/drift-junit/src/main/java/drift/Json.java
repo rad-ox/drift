@@ -22,15 +22,11 @@ final class Json {
         for (Map.Entry<?, ?> e : raw.entrySet()) {
             String k = String.valueOf(e.getKey());
             Object v = e.getValue();
-            if ("tol".equals(k) && v instanceof Map<?, ?> m) {
-                if (m.containsKey("abs")) out.put("abs_tol", m.get("abs"));
-                if (m.containsKey("rel")) out.put("rel_tol", m.get("rel"));
-            } else if ("len".equals(k) && v instanceof Map<?, ?> m) {
-                if (m.containsKey("min")) out.put("min_len", m.get("min"));
-                if (m.containsKey("max")) out.put("max_len", m.get("max"));
-            } else if ("keys".equals(k) && v instanceof Map<?, ?> m) {
-                if (m.containsKey("allow")) out.put("allowed_keys", m.get("allow"));
-                if (m.containsKey("forbid")) out.put("forbid_keys", m.get("forbid"));
+            if (("tol".equals(k) || "len".equals(k) || "keys".equals(k)) && v instanceof Map<?, ?> m) {
+                String[][] ps = "tol".equals(k) ? new String[][]{{"abs", "abs_tol"}, {"rel", "rel_tol"}}
+                        : "len".equals(k) ? new String[][]{{"min", "min_len"}, {"max", "max_len"}}
+                        : new String[][]{{"allow", "allowed_keys"}, {"forbid", "forbid_keys"}};
+                for (String[] p : ps) if (m.containsKey(p[0])) out.put(p[1], m.get(p[0]));
             } else if ("peer".equals(k) && v instanceof Map<?, ?> m) {
                 if (m.containsKey("le")) out.put("le_field", qualifyPeer03(m.get("le")));
                 if (m.containsKey("ge")) out.put("ge_field", qualifyPeer03(m.get("ge")));
@@ -61,8 +57,7 @@ final class Json {
                 out.put(k, v);
             }
         }
-        if (out.containsKey("eq") && (out.containsKey("abs_tol") || out.containsKey("rel_tol"))
-                && !out.containsKey("balance_fields") && !out.containsKey("sum_fields")) {
+        if (out.containsKey("eq") && isFiniteNumber(out.get("eq")) && (out.containsKey("abs_tol") || out.containsKey("rel_tol"))) {
             out.put("approx", out.remove("eq"));
         }
         return out;
@@ -86,20 +81,19 @@ final class Json {
         if (!isFiniteNumber(ratio) || ((Number) ratio).doubleValue() <= 0) {
             throw fail("missing unit conversion from " + from + " to " + target);
         }
-        double scale = ((Number) ratio).doubleValue();
-        for (String k : List.of("eq", "approx", "min", "max", "abs_tol", "step_max_delta")) {
-            if (out.get(k) instanceof Number n) out.put(k, n.doubleValue() * scale);
-        }
-        for (String k : List.of("in", "not_in")) {
-            if (out.get(k) instanceof List<?> l) {
-                out.put(k, l.stream().map(v -> v instanceof Number n ? n.doubleValue() * scale : v).toList());
-            }
-        }
-        if (out.get("sum_total") instanceof Number n) out.put("sum_total", n.doubleValue() * scale);
+        scaleConstraint03ByRatio(out, ((Number) ratio).doubleValue());
+    }
+
+    static void scaleConstraint03ByRatio(Map<String, Object> out, double sc) {
+        for (String k : List.of("eq", "approx", "min", "max", "abs_tol", "step_max_delta"))
+            if (out.get(k) instanceof Number n) out.put(k, n.doubleValue() * sc);
+        for (String k : List.of("in", "not_in"))
+            if (out.get(k) instanceof List<?> l) out.put(k, l.stream().map(v -> v instanceof Number n ? n.doubleValue() * sc : v).toList());
+        if (out.get("sum_total") instanceof Number n) out.put("sum_total", n.doubleValue() * sc);
         else if (out.get("sum_total") instanceof Map<?, ?> m) {
-            Map<String, Object> scaled = new LinkedHashMap<>();
-            m.forEach((k, v) -> scaled.put(String.valueOf(k), v instanceof Number n ? n.doubleValue() * scale : v));
-            out.put("sum_total", scaled);
+            Map<String, Object> o = new LinkedHashMap<>();
+            m.forEach((k, v) -> o.put(String.valueOf(k), v instanceof Number n ? n.doubleValue() * sc : v));
+            out.put("sum_total", o);
         }
     }
 
@@ -286,7 +280,7 @@ final class Json {
 
     record PointerLookup(boolean found, Object value) {}
 
-    private static boolean isArrayIndexSegment(String seg) {
+    static boolean isArrayIndexSegment(String seg) {
         if ("0".equals(seg)) return true;
         if (seg.isEmpty() || seg.charAt(0) < '1' || seg.charAt(0) > '9') return false;
         for (int i = 1; i < seg.length(); i++) {
@@ -296,7 +290,7 @@ final class Json {
         return true;
     }
 
-    private static String unescapePointer(String seg) {
+    static String unescapePointer(String seg) {
         return seg.indexOf('~') < 0 ? seg : seg.replace("~1", "/").replace("~0", "~");
     }
 
@@ -321,10 +315,14 @@ final class Json {
     }
 
     static PointerLookup readJsonPointer(Object target, String rawPointer) {
+        return readJsonPointer(target, rawPointer, false);
+    }
+
+    static PointerLookup readJsonPointer(Object target, String rawPointer, boolean bare) {
         if (rawPointer == null) {
             return new PointerLookup(false, null);
         }
-        String[] split = splitResourcePointer(rawPointer);
+        String[] split = bare ? new String[] {"", rawPointer} : splitResourcePointer(rawPointer);
         String res = split[0];
         String pointer = split[1];
         Object cur = (!res.isEmpty() && target instanceof Map<?, ?> m && m.containsKey(res))
@@ -375,9 +373,13 @@ final class Json {
         return val;
     }
 
-    @SuppressWarnings("unchecked")
     static Object writeJsonPointer(Object target, String rawPointer, Object value) {
-        String pointer = rawPointer == null ? null : splitResourcePointer(rawPointer)[1];
+        return writeJsonPointer(target, rawPointer, value, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Object writeJsonPointer(Object target, String rawPointer, Object value, boolean bare) {
+        String pointer = rawPointer == null ? null : (bare ? rawPointer : splitResourcePointer(rawPointer)[1]);
         if (pointer == null || (!pointer.isEmpty() && !pointer.startsWith("/"))) {
             throw new IllegalArgumentException("invalid RFC 6901 JSON Pointer \"" + rawPointer + "\"");
         }
@@ -458,7 +460,7 @@ final class Json {
     }
 
     static void checkNumericAndTuningClauses(
-            Drift.Case c, String pfx, String key, Map<?, ?> exp, Object actual, Object payload, Map<String, String> proj, java.util.Set<String> relKeys) {
+            Drift.Case c, String pfx, String key, Map<?, ?> exp, Object actual, Object payload, Map<String, String> proj, java.util.Set<String> relKeys, boolean barePeer) {
         double tol = (isFiniteNumber(exp.get("abs_tol")) && ((Number) exp.get("abs_tol")).doubleValue() >= 0.0)
                 ? ((Number) exp.get("abs_tol")).doubleValue() : 1e-9;
         if (exp.containsKey("approx")) {
@@ -474,26 +476,30 @@ final class Json {
                 throw fail(pfx + ": expected then." + key + " approx " + ap + " (+/- " + rad + "), got " + actual);
             }
         }
-        if (exp.containsKey("balance_fields")) {
-            if (!(exp.get("balance_fields") instanceof Map<?, ?> bf)) {
-                throw fail(pfx + ": invalid balance_fields on then." + key);
-            }
-            double sum = 0.0;
-            for (String side : new String[] {"add", "sub"}) {
-                double sgn = "add".equals(side) ? 1.0 : -1.0;
-                if (bf.get(side) instanceof List<?> refs) {
-                    for (Object ref : refs) {
-                        PointerLookup pr = DriftViewChecks.resolvePeer(c, payload, proj, ref);
-                        if (!pr.found() || !isFiniteNumber(pr.value())) {
-                            throw fail(pfx + ": missing numeric peer \"" + ref + "\" for then." + key + ".balance_fields");
-                        }
-                        sum += sgn * ((Number) pr.value()).doubleValue();
-                    }
+        for (String op : new String[] {"balance_fields", "sum_fields"}) {
+            if (!exp.containsKey(op)) continue;
+            boolean isSum = "sum_fields".equals(op);
+            Object ex = exp.get(op);
+            if (isSum ? (!(ex instanceof List<?> l) || l.size() < 2) : !(ex instanceof Map<?, ?>))
+                throw fail(pfx + ": invalid " + op + " on then." + key);
+            double sum = 0.0, mag = 0.0;
+            List<?> adds = isSum ? (List<?>) ex : (((Map<?, ?>) ex).get("add") instanceof List<?> l ? l : List.of());
+            List<?> subs = isSum ? List.of() : (((Map<?, ?>) ex).get("sub") instanceof List<?> l ? l : List.of());
+            for (int si = 0; si < 2; si++) {
+                double sgn = si == 0 ? 1.0 : -1.0;
+                for (Object ref : si == 0 ? adds : subs) {
+                    PointerLookup pr = DriftViewChecks.resolvePeer(c, payload, proj, ref, barePeer);
+                    if (!pr.found() || !isFiniteNumber(pr.value()))
+                        throw fail(pfx + ": missing numeric peer \"" + ref + "\" for then." + key + "." + op);
+                    double pv = ((Number) pr.value()).doubleValue();
+                    sum += sgn * pv; mag += Math.abs(pv);
                 }
             }
-            if (!isFiniteNumber(actual) || Math.abs(((Number) actual).doubleValue() - sum) > tol) {
-                throw fail(pfx + ": expected then." + key + " == balance (" + sum + "), got " + actual);
-            }
+            double pTol = (exp.containsKey("abs_tol") || exp.containsKey("rel_tol"))
+                    ? ((isFiniteNumber(exp.get("abs_tol")) ? ((Number) exp.get("abs_tol")).doubleValue() : 0.0)
+                    + (isFiniteNumber(exp.get("rel_tol")) ? ((Number) exp.get("rel_tol")).doubleValue() : 0.0) * mag) : 1e-9;
+            if (!isFiniteNumber(actual) || !Double.isFinite(sum) || Math.abs(((Number) actual).doubleValue() - sum) > pTol)
+                throw fail(pfx + ": expected then." + key + " == " + op + " (" + sum + "), got " + actual);
         }
         if ((exp.containsKey("monotonic") || exp.containsKey("step_max_delta") || exp.containsKey("sum_total"))
                 && actual instanceof List<?> seqList && (exp.containsKey("min") || exp.containsKey("max"))) {
@@ -505,34 +511,21 @@ final class Json {
                 }
             }
         }
-        if (exp.containsKey("monotonic")) {
-            String mode = String.valueOf(exp.get("monotonic"));
-            if (!(actual instanceof List<?> actList) || actList.isEmpty() || !actList.stream().allMatch(Json::isFiniteNumber)) {
-                throw fail(pfx + ": expected non-empty numeric list for then." + key + ".monotonic");
-            }
-            for (int i = 1; i < actList.size(); i++) {
-                double prev = ((Number) actList.get(i - 1)).doubleValue();
-                double cur = ((Number) actList.get(i)).doubleValue();
-                boolean ok = switch (mode) {
-                    case "non_decreasing" -> prev - tol <= cur;
-                    case "strictly_increasing" -> prev + tol < cur;
-                    case "non_increasing" -> prev + tol >= cur;
-                    case "strictly_decreasing" -> prev - tol > cur;
+        if (exp.containsKey("monotonic") || exp.containsKey("step_max_delta")) {
+            String mode = exp.containsKey("monotonic") ? String.valueOf(exp.get("monotonic")) : null;
+            Double delta = exp.containsKey("step_max_delta") ? (isFiniteNumber(exp.get("step_max_delta")) ? ((Number) exp.get("step_max_delta")).doubleValue() : -1.0) : null;
+            if (!(actual instanceof List<?> al) || al.isEmpty() || !al.stream().allMatch(Json::isFiniteNumber) || (delta != null && delta <= 0.0))
+                throw fail(pfx + ": invalid numeric sequence on then." + key);
+            for (int i = 1; i < al.size(); i++) {
+                double p = ((Number) al.get(i - 1)).doubleValue(), cur = ((Number) al.get(i)).doubleValue();
+                if (mode != null && !switch (mode) {
+                    case "non_decreasing" -> p - tol <= cur;
+                    case "strictly_increasing" -> p + tol < cur;
+                    case "non_increasing" -> p + tol >= cur;
+                    case "strictly_decreasing" -> p - tol > cur;
                     default -> false;
-                };
-                if (!ok) throw fail(pfx + ": expected then." + key + ".monotonic=" + mode + ", violated at index " + i);
-            }
-        }
-        if (exp.containsKey("step_max_delta")) {
-            if (!isFiniteNumber(exp.get("step_max_delta")) || ((Number) exp.get("step_max_delta")).doubleValue() <= 0.0
-                    || !(actual instanceof List<?> actList) || actList.isEmpty() || !actList.stream().allMatch(Json::isFiniteNumber)) {
-                throw fail(pfx + ": invalid sequence or step_max_delta on then." + key);
-            }
-            double delta = ((Number) exp.get("step_max_delta")).doubleValue();
-            for (int i = 1; i < actList.size(); i++) {
-                if (Math.abs(((Number) actList.get(i)).doubleValue() - ((Number) actList.get(i - 1)).doubleValue()) > delta + tol) {
-                    throw fail(pfx + ": expected then." + key + ".step_max_delta<=" + delta + ", exceeded at index " + i);
-                }
+                }) throw fail(pfx + ": monotonic=" + mode + " violated at " + i);
+                if (delta != null && Math.abs(cur - p) > delta + tol) throw fail(pfx + ": step_max_delta<=" + delta + " exceeded at " + i);
             }
         }
         if (exp.containsKey("sum_total")) {

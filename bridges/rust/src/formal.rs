@@ -311,6 +311,18 @@ pub fn check_tuning_and_numeric_rel(
     pred: &str,
     is_seq_tuning: bool,
 ) -> Result<(), String> {
+    check_tuning_and_numeric_rel_mode(doc, actual, rel, proj_then, pred, is_seq_tuning, false)
+}
+
+pub(crate) fn check_tuning_and_numeric_rel_mode(
+    doc: &JsonValue,
+    actual: &JsonValue,
+    rel: &BTreeMap<String, JsonValue>,
+    proj_then: &BTreeMap<String, String>,
+    pred: &str,
+    is_seq_tuning: bool,
+    bare: bool,
+) -> Result<(), String> {
     let tol = rel
         .get("abs_tol")
         .and_then(|v| v.as_f64())
@@ -353,35 +365,33 @@ pub fn check_tuning_and_numeric_rel(
             return Err(format!("{}: {} outside approx {} +/- {}", pred, af, apf, rad));
         }
     }
-    if let Some(bf_v) = rel.get("balance_fields") {
-        let af = actual
-            .as_f64()
-            .ok_or_else(|| format!("{}: expected finite number for balance_fields", pred))?;
-        let bf_map = bf_v
-            .as_object()
-            .ok_or_else(|| format!("{}: invalid balance_fields object", pred))?;
-        let mut sum = 0.0;
-        for (sgn, side) in [(1.0_f64, "add"), (-1.0_f64, "sub")] {
-            if let Some(arr_v) = bf_map.get(side) {
-                let arr = arr_v
-                    .as_array()
-                    .ok_or_else(|| format!("{}: invalid balance_fields.{}", pred, side))?;
-                for item in arr {
-                    let ref_name = item
-                        .as_str()
-                        .ok_or_else(|| format!("{}: invalid balance_fields entry", pred))?;
-                    let peer = crate::checks::resolve_peer_target(doc, proj_then, ref_name)
-                        .ok_or_else(|| format!("{}: missing balance_fields peer '{}'", pred, ref_name))?;
-                    let pf = peer.as_f64().ok_or_else(|| {
-                        format!("{}: non-numeric balance_fields peer '{}'", pred, ref_name)
-                    })?;
-                    sum += sgn * pf;
-                }
+    for op in ["balance_fields", "sum_fields"] {
+        let Some(op_v) = rel.get(op) else { continue };
+        let af = actual.as_f64().ok_or_else(|| format!("{pred}: expected finite number for {op}"))?;
+        let (adds, subs): (&[JsonValue], &[JsonValue]) = if op == "sum_fields" {
+            (op_v.as_array().ok_or_else(|| format!("{pred}: invalid sum_fields array"))?, &[])
+        } else {
+            let m = op_v.as_object().ok_or_else(|| format!("{pred}: invalid balance_fields object"))?;
+            let a = match m.get("add") { Some(v) => v.as_array().ok_or_else(|| format!("{pred}: invalid balance_fields.add"))?, None => &[] };
+            let s = match m.get("sub") { Some(v) => v.as_array().ok_or_else(|| format!("{pred}: invalid balance_fields.sub"))?, None => &[] };
+            (a, s)
+        };
+        let (mut sum, mut mag) = (0.0, 0.0);
+        for (sgn, items) in [(1.0_f64, adds), (-1.0_f64, subs)] {
+            for item in items {
+                let rn = item.as_str().ok_or_else(|| format!("{pred}: invalid {op} entry"))?;
+                let peer = crate::checks::resolve_peer_target_mode(doc, proj_then, rn, bare)
+                    .ok_or_else(|| format!("{pred}: missing {op} peer '{rn}'"))?;
+                let pf = peer.as_f64().ok_or_else(|| format!("{pred}: non-numeric {op} peer '{rn}'"))?;
+                sum += sgn * pf; mag += pf.abs();
             }
         }
-        if (af - sum).abs() > tol {
-            return Err(format!("{}: {} != balance_fields {}", pred, af, sum));
-        }
+        let ptol = if rel.contains_key("abs_tol") || rel.contains_key("rel_tol") {
+            rel.get("abs_tol").and_then(JsonValue::as_f64).unwrap_or(0.0)
+                + rel.get("rel_tol").and_then(JsonValue::as_f64).unwrap_or(0.0) * mag
+        } else { 1e-9 };
+        let target = if op == "sum_fields" { (sum * 1e12).round() / 1e12 } else { sum };
+        if (af - target).abs() > ptol { return Err(format!("{pred}: {af} != {op} {target}")); }
     }
     if is_seq_tuning {
         if let Some(arr) = actual.as_array() {

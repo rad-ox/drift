@@ -1,6 +1,8 @@
 package drift;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Path;
@@ -59,6 +61,20 @@ class ExecutionContextTest {
     }
 
     @Test
+    void forbidKeysChecksOnlyNonMetadataAndRejectsDeepObservations() {
+        for (String root : List.of("_frame", "_when_env"))
+            assertTrue(DriftProbes.hasKeyRecursive(Map.of(root, Map.of("secret", "value")), "secret", true));
+        var envelope = Map.of("_frame", Map.of("DB", Map.of("writes", 0)));
+        assertFalse(DriftProbes.hasKeyRecursive(envelope, "writes", true));
+        assertTrue(DriftProbes.hasKeyRecursive(envelope, "_frame", true));
+        Object node = "value";
+        for (int i = 0; i < 64; i++) node = List.of(node);
+        assertFalse(DriftProbes.hasKeyRecursive(node, "secret", true));
+        var deep = List.of(node);
+        assertThrows(AssertionError.class, () -> DriftProbes.hasKeyRecursive(deep, "secret", true));
+    }
+
+    @Test
     void recursiveForbidKeysAndObservableProbesAreEnforced() {
         assertEquals(
                 Boolean.TRUE,
@@ -94,5 +110,27 @@ class ExecutionContextTest {
         assertEquals(
                 Boolean.TRUE,
                 DriftProbes.checkBolaVariantPair("bridge.probe", Map.of("actor_owner", "t1", "resource_owner", "t2")));
+        String prevRes = System.getProperty(Drift.RESOLVED);
+        try {
+            java.nio.file.Path d150Res = java.nio.file.Files.createTempDirectory("drift-d150-plan");
+            java.nio.file.Files.createDirectories(d150Res.resolve(".plans"));
+            java.nio.file.Files.writeString(d150Res.resolve("c-d150.json"),
+                    "{\"id\":\"c-d150\",\"digest\":\"sha256:d150\",\"cases\":{\"bis\":{\"when\":{},\"then\":{\"a\":{\"min\":0,\"max\":10,\"le_field\":\"b\"},\"b\":{\"min\":0,\"max\":10},\"total\":{\"min\":10,\"max\":10,\"sum_fields\":[\"a\",\"b\"]}}}}}");
+            java.nio.file.Files.writeString(d150Res.resolve(".plans").resolve("c-d150.plan.json"),
+                    "{\"schema\":\"drift.bridge-plan/2\",\"digest\":\"sha256:d150\",\"cases\":{\"bis\":{\"then_pointers\":{\"a\":\"/a\",\"b\":\"/b\",\"total\":\"/total\"},\"stub_output\":{\"a\":0,\"b\":10,\"total\":10},\"stub_variants\":[{\"a\":0,\"b\":10,\"total\":10},{\"a\":5,\"b\":5,\"total\":10}]}}}");
+            Drift.clearViews();
+            System.setProperty(Drift.RESOLVED, d150Res.toString());
+            List<Map<String, Object>> d150Vars = DriftStubs.buildStubVariants("c-d150", "bis", Map.of(), false);
+            assertEquals(2, d150Vars.size());
+            org.junit.jupiter.api.Assertions.assertTrue(d150Vars.stream().allMatch(m -> ((Number) m.get("a")).longValue() <= 5L
+                    && ((Number) m.get("b")).longValue() >= 5L
+                    && ((Number) m.get("a")).longValue() + ((Number) m.get("b")).longValue() == 10L));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            Drift.clearViews();
+            if (prevRes == null) System.clearProperty(Drift.RESOLVED);
+            else System.setProperty(Drift.RESOLVED, prevRes);
+        }
     }
 }

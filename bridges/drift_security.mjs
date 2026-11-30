@@ -209,11 +209,16 @@ function verifyProjectionFrame(ctx, caseId, payload, checks) {
 
 export async function runProjectionChecks(ctx, caseId, payload, checks = {}, whenObs = null) {
   ctx._tag(caseId);
-  const seen = ctx.reads.get(caseId);
-  const hasCallbacks = isObj(checks) && Object.entries(checks).some(([k, v]) => k !== 'frame' && k !== 'strictFrame' && typeof v === 'function');
+  const seen = ctx.reads.get(caseId), mut = ctx.mutationOverride, cm = mut && mut.case === caseId ? mut : null;
   const isUiObs = isObj(payload) && (payload.schema === 'drift.ui-observation/1' || isObj(payload.evidence));
-  const planCase = !ctx.mutationOverride && !hasCallbacks && whenObs === null && !isUiObs ? ctx.view?.__plan?.cases?.[caseId] : null;
-  if (planCase && evalCompiledPlanCase(ctx.contractId, caseId, planCase, payload, seen)) {
+  const canPlan = !isUiObs && (!cm || (!cm.isWhen && isObj(cm.rel) && Object.keys(cm.rel).length > 0));
+  const planCase = canPlan ? ctx.view?.__plan?.cases?.[caseId] : null;
+  const cbPreds = isObj(checks) ? new Set(Object.entries(checks).filter(([k, v]) => k !== 'frame' && k !== 'strictFrame' && typeof v === 'function').map(([k]) => k)) : null;
+  if (planCase && evalCompiledPlanCase(ctx.contractId, caseId, planCase, payload, seen, whenObs, cm?.rel || null, cbPreds)) {
+    if (cbPreds?.size) {
+      const tt = ctx._tt(caseId);
+      for (const k of cbPreds) if (Object.hasOwn(tt, k)) { await invokeVerifiedCallback(checks[k], ctx.contractId, caseId, k, unwrap03Eq(tt[k]), payload); seen.add(k); }
+    }
     verifyProjectionFrame(ctx, caseId, payload, checks);
     return;
   }
@@ -223,41 +228,12 @@ export async function runProjectionChecks(ctx, caseId, payload, checks = {}, whe
     if (checks && typeof checks[k] === 'function') {
       await invokeVerifiedCallback(checks[k], ctx.contractId, caseId, k, unwrap03Eq(exp), payload);
     } else if (isObj(exp) && (Array.isArray(exp.allowed_keys) || 'forbid_keys' in exp || isObj(exp.keys))) {
-      const ek = isObj(exp.keys) ? exp.keys : {};
-      const allowList = Array.isArray(exp.allowed_keys) ? exp.allowed_keys : (Array.isArray(ek.allow) ? ek.allow : null);
-      const forbidVal = 'forbid_keys' in exp ? exp.forbid_keys : ('forbid' in ek ? ek.forbid : undefined);
       let targetObj = payload;
       if (k in proj) {
         const rd = readPointer(payload, proj[k]);
         if (!rd.found) fail(`${ctx.contractId}.${caseId}: missing projected path "${proj[k]}" for then.${k}`);
         targetObj = rd.value;
-      } else if (isObj(payload) && k in payload && isObj(payload[k])) {
-        targetObj = payload[k];
-      }
-      if (!isObj(targetObj)) {
-        fail(`${ctx.contractId}.${caseId}: expected object for then.${k}`);
-      }
-      if (Array.isArray(allowList)) {
-        const allowedSet = new Set(allowList.map(String));
-        for (const actKey of Object.keys(targetObj)) {
-          if (targetObj === payload && actKey === '_frame' && isFrameMetadataEnvelope(targetObj._frame)) continue;
-          if (!allowedSet.has(actKey)) {
-            fail(`${ctx.contractId}.${caseId}: unexpected key "${actKey}" outside allowed_keys ${JSON.stringify(allowList)}`);
-          }
-        }
-      }
-      if (forbidVal !== undefined) {
-        const isRootTarget = targetObj === payload;
-        if (Array.isArray(forbidVal)) {
-          for (const fk of forbidVal.map(String)) {
-            if (hasKeyRecursive(targetObj, fk, isRootTarget)) {
-              fail(`${ctx.contractId}.${caseId}: forbidden key "${fk}" present on then.${k}`);
-            }
-          }
-        } else if (!hasKeyRecursive(targetObj, String(forbidVal), isRootTarget)) {
-          fail(`${ctx.contractId}.${caseId}: drop-forbid-key mutant killed on then.${k}.forbid_keys`);
-        }
-      }
+      } else if (isObj(payload) && Object.hasOwn(payload, k)) targetObj = payload[k];
       checkRelationalLeaf(ctx.contractId, caseId, k, exp, targetObj, payload, proj, ctx.mutationOverride, whenEnv, ctx.view);
     } else {
       checkProjectedLeaf(ctx.contractId, caseId, k, exp, payload, proj, ctx.mutationOverride, true, 'no check or projection for', whenEnv, ctx.view);
@@ -378,7 +354,7 @@ export function bridgeCapabilities() {
     capabilities: [...BRIDGE_CAPABILITIES],
     runtime_baseline: 'node-24-lts',
     schema: 'drift.bridge-capabilities/1',
-    version: '0.11.0',
+    version: '0.12.0',
   };
 }
 

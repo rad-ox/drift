@@ -209,7 +209,7 @@ def run_seam_probe(ctx, case_id, obs):
   pfx, strict = f'{ctx.contract_id}.{case_id}', not isinstance(obs, Mapping) or obs.get('strict') is not False
   if not isinstance(obs, Mapping): return _unverified_or_raise(ctx, case_id, strict, 'seam.unobserved', 'unobserved')
   ma, mq = obs.get('maxAttempts', obs.get('max_attempts')), obs.get('maxQueries', obs.get('max_queries'))
-  lw = obs.get('lateWrites', obs.get('late_writes', 0))
+  lw = obs.get('lateWrites', obs.get('late_writes'))
   has_r, has_t, has_q, att = ('retryable' in obs or ma is not None), (obs.get('timedOut', obs.get('timed_out')) is True), (mq is not None), obs.get('attempts')
   if has_r and _is_non_neg_int(att) and int(att) > 0:
     if obs.get('retryable') is False and int(att) > 1: raise AssertionError(f'{pfx}: seam.non_retryable_retried')

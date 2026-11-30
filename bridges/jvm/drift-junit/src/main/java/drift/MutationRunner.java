@@ -100,7 +100,7 @@ public final class MutationRunner {
                 } else {
                     List<TestMethod> caseTests = testsByCase.getOrDefault(key.toString(), List.of());
                     LauncherDiscoveryRequest request = requestsByCase.get(key);
-                    Drift.setMutation(target.contract, target.caseId, target.path, target.after);
+                    Drift.setMutation(target.contract, target.caseId, target.path, target.after, target.rel);
                     Execution mutated;
                     try {
                         mutated = execute(request, launcherConfig);
@@ -133,7 +133,7 @@ public final class MutationRunner {
                 }
                 List<TestMethod> caseTests = testsByCase.getOrDefault(key.toString(), List.of());
                 LauncherDiscoveryRequest request = requestsByCase.get(key);
-                Drift.setMutation(target.contract, target.caseId, target.path, target.after);
+                Drift.setMutation(target.contract, target.caseId, target.path, target.after, target.rel);
                 Execution retried;
                 try {
                     retried = execute(request, launcherConfig);
@@ -172,13 +172,15 @@ public final class MutationRunner {
             String digest = string(contract.get("digest"), "contracts[].digest");
             for (Object mutantValue : list(contract.get("mutants"), "mutants")) {
                 Map<String, Object> mutant = object(mutantValue, "mutants[]");
+                Map<String, Object> rel = mutant.get("rel") instanceof Map<?, ?> ? object(mutant.get("rel"), "mutants[].rel") : null;
                 targets.add(new Target(
                         string(mutant.get("id"), "mutants[].id"),
                         id,
                         digest,
                         string(mutant.get("case"), "mutants[].case"),
                         string(mutant.get("path"), "mutants[].path"),
-                        mutant.get("after")));
+                        mutant.get("after"),
+                        rel));
             }
         }
         targets.sort(Comparator.comparing(Target::contract).thenComparing(Target::id));
@@ -418,7 +420,7 @@ public final class MutationRunner {
         throw badArg(where + " is not a non-empty string");
     }
 
-    private record Target(String id, String contract, String digest, String caseId, String path, Object after) {}
+    private record Target(String id, String contract, String digest, String caseId, String path, Object after, Map<String, Object> rel) {}
 
     private record TestMethod(String className, String methodName, boolean zeroArg) {
         String id() {

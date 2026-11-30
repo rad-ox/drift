@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from drift_verify_base import ID_RE, SHA256_REF_RE, _has_temporal_bounds, _valid_verify_time, ssh_keygen_executable
-from drift_verify_pact_cells import _canon_pretty_py, _extract_sshsig_fp_py, _parse_pact_ack_py, _when_meet_py
+from drift_verify_pact_cells import _canon_pretty_py, _extract_sshsig_fp_py, _is_int_c as _is_int, _parse_pact_ack_py, _when_meet_py
 
 PACT_LOCK_SCHEMA = "drift.pact-lock/1"
 PACT_LOCK_DOMAIN = b"drift.pact-lock/2\x00"
@@ -21,10 +21,6 @@ SIG_NAMESPACE = "drift-signature@v1"
 DR2P_FULL_RE = re.compile(r"^dr2p:sha256:[0-9a-f]{64}$")
 DR2P_REF_RE = re.compile(r"^dr2p:(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$")
 DR2R_FULL_RE = re.compile(r"^dr2r:sha256:[0-9a-f]{64}$")
-
-
-def _is_int(v: Any) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _parse_pact_lock_py(text: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], jcs_str_fn: Callable[[str], str], jcs_num_fn: Callable[[Any], str]) -> dict[str, Any]:
@@ -91,6 +87,11 @@ def _verify_pact_sigs_py(lock_path: Path, plock: dict[str, Any], trust_root: Pat
     reasons: list[str] = []
     meanings_ok: dict[str, tuple[str, str]] = {}
     ssh_keygen = ssh_keygen_executable()
+
+    def _add_rsn(tag: str) -> None:
+        if tag not in reasons:
+            reasons.append(tag)
+
     for sf in sig_files:
         try:
             env_doc = decode_fn(sf.read_text("utf-8"))
@@ -102,42 +103,35 @@ def _verify_pact_sigs_py(lock_path: Path, plock: dict[str, Any], trust_root: Pat
             signer, meaning, tref, pref = str(pm["signer"]).strip(), str(pm["meaning"]).strip(), str(pm["target_ref"]).strip(), str(pm["policy_ref"]).strip()
             payload_raw = canon_fn({"context_ref": str(pm.get("context_ref", "")).strip(), "meaning": meaning, "policy_ref": pref, "schema": "drift.signature-payload/1", "signed_at": str(pm.get("signed_at", "")).strip(), "signer": signer, "target_kind": "pact_lock", "target_ref": tref}).encode("utf-8")
         except Exception:
-            if "pact.signature_invalid" not in reasons:
-                reasons.append("pact.signature_invalid")
+            _add_rsn("pact.signature_invalid")
             continue
         if not digest_matches_fn(tref, plock["digest"]) or pref != plock["policy_ref"]:
-            if "pact.signature_invalid" not in reasons:
-                reasons.append("pact.signature_invalid")
+            _add_rsn("pact.signature_invalid")
             continue
         party_keys = plock["producer"].get("authorized_keys", []) if meaning == "pact.producer" else (plock["consumer"].get("authorized_keys", []) if meaning == "pact.consumer" else [])
         if party_keys and pk_fp not in party_keys and signer not in party_keys:
-            if "pact.signer_unauthorized" not in reasons:
-                reasons.append("pact.signer_unauthorized")
+            _add_rsn("pact.signer_unauthorized")
             continue
         with tempfile.NamedTemporaryFile("w", suffix=".sig", encoding="utf-8", delete=False) as tf:
             tf.write(armored + "\n")
             tmp_sig = tf.name
         try:
             if subprocess.run([ssh_keygen, "-Y", "check-novalidate", "-q", "-n", SIG_NAMESPACE, "-s", tmp_sig], input=payload_raw, capture_output=True).returncode != 0:
-                if "pact.signature_invalid" not in reasons:
-                    reasons.append("pact.signature_invalid")
+                _add_rsn("pact.signature_invalid")
                 continue
             if trust_root is not None:
                 norm_r = trust_root.as_posix()
                 if trust_root.is_symlink() or not trust_root.is_file() or trust_root.name == "config.toml" or norm_r.startswith(".drift/") or "/.drift/" in norm_r:
-                    if "trust.root_required" not in reasons:
-                        reasons.append("trust.root_required")
+                    _add_rsn("trust.root_required")
                     continue
                 has_temp, invalid_temp = _has_temporal_bounds(trust_root.read_text("utf-8"))
                 v_opt = _valid_verify_time(verify_time) if verify_time else ""
                 if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
-                    if "trust.verify_time_required" not in reasons:
-                        reasons.append("trust.verify_time_required")
+                    _add_rsn("trust.verify_time_required")
                     continue
                 vf_cmd = [ssh_keygen, "-Y", "verify", "-q", "-f", str(trust_root), "-I", signer, "-n", SIG_NAMESPACE, "-s", tmp_sig, *(["-O", f"verify-time={v_opt}"] if v_opt else [])]
                 if subprocess.run(vf_cmd, input=payload_raw, capture_output=True).returncode != 0:
-                    if "pact.signer_unauthorized" not in reasons:
-                        reasons.append("pact.signer_unauthorized")
+                    _add_rsn("pact.signer_unauthorized")
                     continue
         finally:
             try:
@@ -147,8 +141,7 @@ def _verify_pact_sigs_py(lock_path: Path, plock: dict[str, Any], trust_root: Pat
         if meanings_ok.get(meaning) == (signer, pk_fp):
             continue
         if any(mk != meaning and (ex_s == signer or ex_fp == pk_fp) for mk, (ex_s, ex_fp) in meanings_ok.items()):
-            if "pact.quorum_missing" not in reasons:
-                reasons.append("pact.quorum_missing")
+            _add_rsn("pact.quorum_missing")
             continue
         meanings_ok[meaning] = (signer, pk_fp)
     if not reasons and ("pact.producer" not in meanings_ok or "pact.consumer" not in meanings_ok):

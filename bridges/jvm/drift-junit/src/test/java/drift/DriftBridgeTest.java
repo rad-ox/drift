@@ -329,7 +329,7 @@ class DriftBridgeTest {
         assertEquals(snap, metadata.get("snapshot"));
         @SuppressWarnings("unchecked")
         Map<String, Object> env = (Map<String, Object>) metadata.get("env");
-        assertEquals("drift-junit@0.11.0", env.get("adapter"));
+        assertEquals("drift-junit@0.12.0", env.get("adapter"));
         assertEquals("junit-platform", env.get("runner"));
     }
 
@@ -457,19 +457,6 @@ class DriftBridgeTest {
                 Map.of(),
                 true);
         assertEquals(Map.of("a_grand", 20L, "m_sub", 15L, "x_price", 10L, "y_ship", 5L, "z_tax", 5L), d143Syn);
-        Map<String, Object> d150Raw = Map.of(
-                "a", Map.of("min", 0L, "max", 10L, "le_field", "b"),
-                "b", Map.of("min", 0L, "max", 10L),
-                "total", Map.of("min", 10L, "max", 10L, "sum_fields", List.of("a", "b")));
-        Map<String, Object> d150Tight = ExecutionContext.tightenThenMapBySumResiduals(Map.of(), d150Raw, Map.of(), Map.of());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> d150A = (Map<String, Object>) d150Tight.get("a");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> d150B = (Map<String, Object>) d150Tight.get("b");
-        assertEquals(0L, d150A.get("min"));
-        assertEquals(5L, d150A.get("max"));
-        assertEquals(5L, d150B.get("min"));
-        assertEquals(10L, d150B.get("max"));
         assertThrows(AssertionError.class, () -> extCase.checkProjection(
                 Map.of("sub", 100L, "tax", 22L, "total", 120L, "roles", List.of("admin"), "code", "INV-1-IT")));
         assertThrows(AssertionError.class, () -> extCase.checkProjection(

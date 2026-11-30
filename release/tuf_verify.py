@@ -34,6 +34,7 @@ MAX_META_BYTES = {
 }
 
 
+# Keep this local: the exported tuf_verify.py ships as a standalone script.
 def _ssh_keygen() -> str:
     return shutil.which("ssh-keygen") or "/usr/bin/ssh-keygen"
 

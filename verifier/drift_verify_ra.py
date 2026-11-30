@@ -8,7 +8,6 @@ from drift_verify_ra_io import (
     ARCH_KEYS,
     VC_KEYS,
     _arch_complete,
-    extract_contract_risks_and_controls,
     load_evaluation_receipts_core,
     load_ra_receipts_core,
     load_study_receipts_core,
@@ -94,104 +93,140 @@ def evaluate_contract_evaluations_core(contract: dict[str, Any], eval_receipts: 
    if not (se and se.get("enforce","release")=="release" and phase=="execution" and eff=="insufficient_evidence") and rsn not in reasons:reasons.append(rsn)
   eval_list.append(item)
  return reasons,eval_list
+def evaluate_contract_telemetry_core(contract: dict[str, Any], deployments: list[dict[str, Any]], signals: list[dict[str, Any]], expected_subject_ref: str, digest_matches_fn: Any) -> tuple[list[str], list[dict[str, Any]]]:
+ dep_by_id = {d["deployment_id"]: d for d in deployments}
+ cases, buds, decs = contract.get("cases") or {}, contract.get("budgets") or {}, set(contract.get("decisions") or ())
+ reasons, out = [], []
+ for sig in (s for s in signals if s["contract"] == contract["id"] and digest_matches_fn(s["digest"], contract["digest"])):
+  dep, rsn = dep_by_id.get(sig["deployment_id"]), ""
+  if not dep: rsn = "telemetry.unverified_deployment"
+  elif dep["subject_ref"] != sig["subject_ref"] or (expected_subject_ref and sig["subject_ref"] != expected_subject_ref): rsn = "telemetry.subject_mismatch"
+  elif any(dep["otel_resource"][k] != sig["otel_resource"][k] for k in ("service.name", "service.version", "deployment.environment")): rsn = "telemetry.otel_mismatch"
+  elif sig["kind"] == "aggregate_anomaly":
+   tk, tid = sig["target_kind"], sig["target_id"]
+   if not ((tk == "case" and tid in cases) or (tk == "budget" and tid in buds) or (tk == "decision" and tid in decs)): rsn = "telemetry.unknown_target"
+  elif sig["kind"] == "reproducible_violation":
+   cm = cases.get(sig["case"])
+   if not isinstance(cm, dict) or "status" in cm: rsn = "telemetry.unknown_target"
+  if rsn and rsn not in reasons: reasons.append(rsn)
+  out.append({"signal_id": sig["signal_id"], "effective_outcome": "inconclusive" if rsn else "supported", **({"reason": rsn} if rsn else {})})
+ return reasons, out
 def evaluate_contract_ra_bundle(contract: dict[str, Any], res: list[dict[str, Any]], s_checks: list[dict[str, Any]], f_checks: list[dict[str, Any]], m_checks: list[dict[str, Any]], ra_receipts: dict[str, list[dict[str, Any]]] | None, exp_sref: str, phase: str, mutations_ok: bool, digest_matches_fn: Any) -> tuple[list[str], dict[str, Any]]:
  ra=ra_receipts or {}
  st_rsn,st_checks=evaluate_contract_studies_core(contract,ra.get("studies") or [],exp_sref,digest_matches_fn)
  ev_rsn,ev_checks=evaluate_contract_evaluations_core(contract,ra.get("evaluations") or [],exp_sref,digest_matches_fn,phase)
- ctrl_rsn,pend_c,ctrl_checks=evaluate_contract_controls_core(contract,res,s_checks,f_checks,m_checks,st_checks,ev_checks,phase,mutations_ok)
+ tel_rsn,tel_checks=evaluate_contract_telemetry_core(contract,ra.get("deployments") or [],ra.get("signals") or [],exp_sref,digest_matches_fn)
+ ctrl_rsn,pend_c,ctrl_checks=evaluate_contract_controls_core(contract,res,s_checks,f_checks,m_checks,st_checks,ev_checks,phase,mutations_ok,tel_checks)
  extra:dict[str,Any]={}
  if pend_c:extra["pending_controls"]=pend_c
  if st_checks:extra["study_checks"]=st_checks
  if ev_checks:extra["evaluation_checks"]=ev_checks
  if ctrl_checks:extra["control_checks"]=ctrl_checks
- return [*st_rsn,*ev_rsn,*ctrl_rsn],extra
+ return [*st_rsn,*ev_rsn,*tel_rsn,*ctrl_rsn],extra
 _OUT_RANK={"violated":3,"insufficient_evidence":2,"inconclusive":1,"missing":1,"unverified":1}
 def _worst_rec(by_id: dict[str, Any], key: str, rec: dict[str, Any]) -> None:
  prev=by_id.get(key)
  if prev is None or _OUT_RANK.get(rec["effective_outcome"],0) > _OUT_RANK.get(prev["effective_outcome"],0):
   by_id[key] = rec
-def evaluate_contract_controls_core(contract: dict[str, Any], res: list[dict[str, Any]], sec_checks: list[dict[str, Any]], formal_checks: list[dict[str, Any]], mig_checks: list[dict[str, Any]], study_checks: list[dict[str, Any]], eval_checks: list[dict[str, Any]], phase: str, mutations_ok: bool) -> tuple[list[str], list[str], list[dict[str, Any]]]:
- ctrls=contract.get("controls") or {}
- if not ctrls:
-  return [],[],[]
- case_ver,case_red,case_seen={},{},set()
- for r in res:
-  c = r["case"]
-  if c not in case_seen:
-   case_seen.add(c); case_ver[c]=True
-  if r["state"]!="verified":case_ver[c] = False
-  if r["state"]=="red":case_red[c] = True
- sec_by_cat:dict[str,str]={}
- for r in sec_checks:
-  if _OUT_RANK.get(r["effective_outcome"],0) >= _OUT_RANK.get(sec_by_cat.get(r["category"],""),-1):sec_by_cat[r["category"]] = r["effective_outcome"]
- form_by_id:dict[str,str]={}
- for r in formal_checks:
-  if _OUT_RANK.get(r["effective_outcome"],0) >= _OUT_RANK.get(form_by_id.get(r["formal_id"],""),-1):form_by_id[r["formal_id"]] = r["effective_outcome"]
- mig_by_id:dict[str,str]={}
- for r in mig_checks:
-  if _OUT_RANK.get(r["effective_outcome"],0) >= _OUT_RANK.get(mig_by_id.get(r["migration_id"],""),-1):mig_by_id[r["migration_id"]] = r["effective_outcome"]
- study_by_id:dict[str,Any]={}
- for r in study_checks:_worst_rec(study_by_id,r["study_id"],r)
- eval_by_id:dict[str,Any]={}
- for r in eval_checks:_worst_rec(eval_by_id,r["evaluation_id"],r)
- reasons,pending,out_ctrls=[],[],[]
- for cid in sorted(ctrls):
-  cm = ctrls[cid]
-  if not isinstance(cm,dict):continue
-  kind,mitigates,cases = str(cm.get("kind","software")),list(cm.get("mitigates") or []),list(cm.get("cases") or [])
-  impl_ev,eff_ev,enforce = list(cm.get("implementation_evidence") or []),list(cm.get("effectiveness_evidence") or []),str(cm.get("enforce","release"))
-  enforced_now = phase=="release" or enforce=="execution"
-  impl_st,impl_rsn = ("not_applicable" if not impl_ev else "verified"),""
-  for tok in impl_ev:
-   if tok in ("case_verified","ui_observation","case_killed"):
-    if not cases:impl_st,impl_rsn = "missing","control.implementation_unverified"
-    for c_id in cases:
-     if case_red.get(c_id):impl_st,impl_rsn="violated","control.violated"
-     elif not case_ver.get(c_id) and impl_st!="violated":impl_st,impl_rsn="missing","control.implementation_unverified"
-    if tok=="case_killed" and not mutations_ok and impl_st!="violated":impl_st,impl_rsn = "missing","control.implementation_unverified"
-   else:
-    st_map = {"formal:":(form_by_id,("passed","reused_subject")),"security:":(sec_by_cat,("passed","reused")),"migration:":(mig_by_id,("passed",))}
-    for pfx,(lkp,ok_set) in st_map.items():
-     if tok.startswith(pfx):
-      vst = lkp.get(tok[len(pfx):],"missing")
-      if vst=="violated":impl_st,impl_rsn = "violated","control.violated"
-      elif vst not in ok_set and impl_st!="violated":impl_st,impl_rsn = ("missing" if vst in ("missing","pending") else "inconclusive"),"control.implementation_unverified"
-  eff_st,eff_rsn,eff_rsns = ("not_required" if not eff_ev else "supported"),"",[]
-  for tok in eff_ev:
-   srec=study_by_id.get(tok[6:]) if tok.startswith("study:") else (eval_by_id.get(tok[11:]) if tok.startswith("evaluation:") else None)
-   def_miss="study.missing" if tok.startswith("study:") else ("evaluation.missing" if tok.startswith("evaluation:") else "control.effectiveness_unverified")
-   def_viol="study.violated" if tok.startswith("study:") else "evaluation.subgroup_violated"
-   def_ins="study.insufficient_evidence" if tok.startswith("study:") else "evaluation.insufficient_evidence"
-   if srec:
-    eo = srec["effective_outcome"]
-    if eo=="violated":
-     r=srec.get("reason",def_viol); eff_st,eff_rsn="violated",r; eff_rsns.append(r)
-    elif eo=="insufficient_evidence" and eff_st!="violated":
-     r=srec.get("reason",def_ins); eff_st,eff_rsn="insufficient_evidence",(eff_rsn or r); eff_rsns.append(r)
-    elif eo!="supported" and eff_st not in ("violated","insufficient_evidence"):
-     r=srec.get("reason","control.effectiveness_unverified"); eff_st,eff_rsn="inconclusive",(eff_rsn or r); eff_rsns.append(r)
-   elif eff_st not in ("violated","insufficient_evidence"):
-    eff_st,eff_rsn = ("missing" if enforced_now else "pending_release"),(eff_rsn or def_miss); eff_rsns.append(def_miss)
-  impl_ok,eff_ok = impl_st in ("verified","not_applicable"),eff_st in ("supported","not_required")
-  overall,ctrl_rsn = "satisfied",""
-  if impl_st=="violated" or eff_st=="violated":overall,ctrl_rsn = "violated",(eff_rsn if eff_st=="violated" and eff_rsn else "control.violated")
-  elif not enforced_now and (not impl_ok or not eff_ok):overall = "pending_release"; pending.append(cid)
-  elif eff_st=="insufficient_evidence":overall,ctrl_rsn = "insufficient_evidence",(eff_rsn or "control.insufficient_evidence")
-  elif not impl_ok:overall,ctrl_rsn = ("missing" if impl_st=="missing" else "inconclusive"),(impl_rsn or "control.implementation_unverified")
-  elif not eff_ok:overall,ctrl_rsn = ("missing" if eff_st=="missing" else "inconclusive"),(eff_rsn or "control.effectiveness_unverified")
-  if overall not in ("satisfied","pending_release"):
-   for r in (ctrl_rsn,*eff_rsns):
-    if r and r not in reasons:reasons.append(r)
-   for tag,cond in (("control.violated",overall=="violated"),("control.insufficient_evidence",overall=="insufficient_evidence"),("control.implementation_unverified",not impl_ok and overall not in ("violated","insufficient_evidence")),("control.effectiveness_unverified",impl_ok and not eff_ok and overall not in ("violated","insufficient_evidence"))):
-    if cond and tag not in reasons:reasons.append(tag)
-  entry = {"cases":cases,"control_id":cid,"effectiveness_evidence":eff_ev,"effectiveness_status":eff_st,"enforce":enforce,"implementation_evidence":impl_ev,"implementation_status":impl_st,"kind":kind,"mitigates":mitigates,"requirement_ref":str(cm.get("requirement_ref","")),"status":overall}
-  for opt_k in ("context_ref","criteria_ref"):
-   if cm.get(opt_k):entry[opt_k]=str(cm[opt_k])
-  if ctrl_rsn:entry["reason"] = ctrl_rsn
-  out_ctrls.append(entry)
- return reasons,pending,out_ctrls
+def evaluate_contract_controls_core(contract: dict[str, Any], res: list[dict[str, Any]], sec_checks: list[dict[str, Any]], formal_checks: list[dict[str, Any]], mig_checks: list[dict[str, Any]], study_checks: list[dict[str, Any]], eval_checks: list[dict[str, Any]], phase: str, mutations_ok: bool, tel_checks: list[dict[str, Any]] | None = None) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+  ctrls = contract.get("controls") or {}
+  if not ctrls:
+    return [], [], []
+  case_ver, case_red, case_seen = {}, {}, set()
+  for r in res:
+    c = r["case"]
+    if c not in case_seen:
+      case_seen.add(c)
+      case_ver[c] = True
+    if r["state"] != "verified": case_ver[c] = False
+    if r["state"] == "red": case_red[c] = True
+
+  def _worst_out(items: list[dict[str, Any]], kf: str) -> dict[str, str]:
+    out_m: dict[str, str] = {}
+    for r in items:
+      if _OUT_RANK.get(r["effective_outcome"], 0) >= _OUT_RANK.get(out_m.get(r[kf], ""), -1):
+        out_m[r[kf]] = r["effective_outcome"]
+    return out_m
+
+  sec_by_cat = _worst_out(sec_checks, "category")
+  form_by_id = _worst_out(formal_checks, "formal_id")
+  mig_by_id = _worst_out(mig_checks, "migration_id")
+  study_by_id: dict[str, Any] = {}
+  eval_by_id: dict[str, Any] = {}
+  tel_by_id: dict[str, Any] = {}
+  for dst, items, kf in ((study_by_id, study_checks, "study_id"), (eval_by_id, eval_checks, "evaluation_id"), (tel_by_id, tel_checks or (), "signal_id")):
+    for r in items:
+      _worst_rec(dst, r[kf], r)
+  reasons, pending, out_ctrls = [], [], []
+  for cid in sorted(ctrls):
+    cm = ctrls[cid]
+    if not isinstance(cm, dict): continue
+    kind, mitigates, cases = str(cm.get("kind", "software")), list(cm.get("mitigates") or []), list(cm.get("cases") or [])
+    impl_ev, eff_ev, enforce = list(cm.get("implementation_evidence") or []), list(cm.get("effectiveness_evidence") or []), str(cm.get("enforce", "release"))
+    enforced_now = phase == "release" or enforce == "execution"
+    impl_st, impl_rsn = ("not_applicable" if not impl_ev else "verified"), ""
+    for tok in impl_ev:
+      if tok in ("case_verified", "ui_observation", "case_killed"):
+        if not cases: impl_st, impl_rsn = "missing", "control.implementation_unverified"
+        for c_id in cases:
+          if case_red.get(c_id): impl_st, impl_rsn = "violated", "control.violated"
+          elif not case_ver.get(c_id) and impl_st != "violated": impl_st, impl_rsn = "missing", "control.implementation_unverified"
+        if tok == "case_killed" and not mutations_ok and impl_st != "violated": impl_st, impl_rsn = "missing", "control.implementation_unverified"
+      else:
+        st_map = {"formal:": (form_by_id, ("passed", "reused_subject")), "security:": (sec_by_cat, ("passed", "reused")), "migration:": (mig_by_id, ("passed",))}
+        for pfx, (lkp, ok_set) in st_map.items():
+          if tok.startswith(pfx):
+            vst = lkp.get(tok[len(pfx):], "missing")
+            if vst == "violated": impl_st, impl_rsn = "violated", "control.violated"
+            elif vst not in ok_set and impl_st != "violated": impl_st, impl_rsn = ("missing" if vst in ("missing", "pending") else "inconclusive"), "control.implementation_unverified"
+    eff_st, eff_rsn, eff_rsns = ("not_required" if not eff_ev else "supported"), "", []
+    for tok in eff_ev:
+      srec = study_by_id.get(tok[6:]) if tok.startswith("study:") else (eval_by_id.get(tok[11:]) if tok.startswith("evaluation:") else (tel_by_id.get(tok[10:]) if tok.startswith("telemetry:") else None))
+      def_miss = "study.missing" if tok.startswith("study:") else ("evaluation.missing" if tok.startswith("evaluation:") else "control.effectiveness_unverified")
+      def_viol = "study.violated" if tok.startswith("study:") else "evaluation.subgroup_violated"
+      def_ins = "study.insufficient_evidence" if tok.startswith("study:") else "evaluation.insufficient_evidence"
+      if srec:
+        eo = srec["effective_outcome"]
+        if eo == "violated":
+          r = srec.get("reason", def_viol)
+          eff_st, eff_rsn = "violated", r
+          eff_rsns.append(r)
+        elif eo == "insufficient_evidence" and eff_st != "violated":
+          r = srec.get("reason", def_ins)
+          eff_st, eff_rsn = "insufficient_evidence", (eff_rsn or r)
+          eff_rsns.append(r)
+        elif eo != "supported" and eff_st not in ("violated", "insufficient_evidence"):
+          r = srec.get("reason", "control.effectiveness_unverified")
+          eff_st, eff_rsn = "inconclusive", (eff_rsn or r)
+          eff_rsns.append(r)
+      elif eff_st not in ("violated", "insufficient_evidence"):
+        eff_st, eff_rsn = ("missing" if enforced_now else "pending_release"), (eff_rsn or def_miss)
+        eff_rsns.append(def_miss)
+    impl_ok, eff_ok = impl_st in ("verified", "not_applicable"), eff_st in ("supported", "not_required")
+    overall, ctrl_rsn = "satisfied", ""
+    if impl_st == "violated" or eff_st == "violated": overall, ctrl_rsn = "violated", (eff_rsn if eff_st == "violated" and eff_rsn else "control.violated")
+    elif not enforced_now and (not impl_ok or not eff_ok):
+      overall = "pending_release"
+      pending.append(cid)
+    elif eff_st == "insufficient_evidence": overall, ctrl_rsn = "insufficient_evidence", (eff_rsn or "control.insufficient_evidence")
+    elif not impl_ok: overall, ctrl_rsn = ("missing" if impl_st == "missing" else "inconclusive"), (impl_rsn or "control.implementation_unverified")
+    elif not eff_ok: overall, ctrl_rsn = ("missing" if eff_st == "missing" else "inconclusive"), (eff_rsn or "control.effectiveness_unverified")
+    if overall not in ("satisfied", "pending_release"):
+      for r in (ctrl_rsn, *eff_rsns):
+        if r and r not in reasons: reasons.append(r)
+      for tag, cond in (("control.violated", overall == "violated"), ("control.insufficient_evidence", overall == "insufficient_evidence"), ("control.implementation_unverified", not impl_ok and overall not in ("violated", "insufficient_evidence")), ("control.effectiveness_unverified", impl_ok and not eff_ok and overall not in ("violated", "insufficient_evidence"))):
+        if cond and tag not in reasons: reasons.append(tag)
+    entry = {"cases": cases, "control_id": cid, "effectiveness_evidence": eff_ev, "effectiveness_status": eff_st, "enforce": enforce, "implementation_evidence": impl_ev, "implementation_status": impl_st, "kind": kind, "mitigates": mitigates, "requirement_ref": str(cm.get("requirement_ref", "")), "status": overall}
+    for opt_k in ("context_ref", "criteria_ref"):
+      if cm.get(opt_k): entry[opt_k] = str(cm[opt_k])
+    if ctrl_rsn: entry["reason"] = ctrl_rsn
+    out_ctrls.append(entry)
+  return reasons, pending, out_ctrls
+
+
 def evaluate_detached_signatures_core(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_dig: str, decode_fn: Any, canonical_json_fn: Any, digest_matches_fn: Any) -> list[dict[str, Any]]:
- return evaluate_detached_signatures_impl(verdicts,parsed_contracts,args,cfg_dig,decode_fn,canonical_json_fn,digest_matches_fn,_collect_files,_verify_ssh_sig_envelope,SIG_ENV_KEYS,SIG_PAYLOAD_KEYS)
+  return evaluate_detached_signatures_impl(verdicts, parsed_contracts, args, cfg_dig, decode_fn, canonical_json_fn, digest_matches_fn, _collect_files, _verify_ssh_sig_envelope, SIG_ENV_KEYS, SIG_PAYLOAD_KEYS)
+
 
 __all__ = [
     "ARCH_KEYS",
@@ -201,7 +236,6 @@ __all__ = [
     "evaluate_contract_ra_bundle",
     "evaluate_contract_studies_core",
     "evaluate_detached_signatures_core",
-    "extract_contract_risks_and_controls",
     "load_evaluation_receipts_core",
     "load_ra_receipts_core",
     "load_study_receipts_core",

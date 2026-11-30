@@ -12,31 +12,38 @@ from drift_verify_sim import parse_sim_opt_blocks
 CONF_METHODS = frozenset(("bootstrap_bca", "student_t", "wilcoxon", "binomial_exact", "direct_observed"))
 BUDGET_AGGS = frozenset(("p99", "rate", "max_observed"))
 
+
 def extract_contract_budgets(raw: dict[str, Any], use_tbl: dict[str, Any] | None, dr1_digest_fn: Callable[[Any], str]) -> tuple[dict[str, dict[str, Any]], bool]:
- raw_b = raw.get("budgets")
- if not isinstance(raw_b, dict) or not raw_b: return {}, False
- params = {k: v for k, v in use_tbl.items() if k not in ("profile", "waive", "vocabulary", "concepts")} if isinstance(use_tbl, dict) else {}
- digest_budgets: dict[str, Any] = {}
- resolved_budgets: dict[str, dict[str, Any]] = {}
- for bid, bval in raw_b.items():
-  if not isinstance(bval, dict): continue
-  trimmed = {k: v for k, v in bval.items() if k not in ("note", "warn_ratio", "requirement_ref")}
-  digest_budgets[bid] = trimmed
-  sub_b = {}
-  for k, v in trimmed.items():
-   if isinstance(v, str) and "${" in v and params:
-    s = v
-    for pk, pv in params.items():
-     if s == f"${{{pk}}}": s = pv; break
-     s = s.replace(f"${{{pk}}}", str(pv))
-    sub_b[k] = s
-   else: sub_b[k] = v
-  res_entry = dict(sub_b)
-  if "warn_ratio" in bval: res_entry["warn_ratio"] = bval["warn_ratio"]
-  res_entry["requirement_ref"] = dr1_digest_fn(sub_b)
-  resolved_budgets[bid] = res_entry
- raw["budgets"] = digest_budgets
- return resolved_budgets, bool(resolved_budgets)
+  raw_b = raw.get("budgets")
+  if not isinstance(raw_b, dict) or not raw_b:
+    return {}, False
+  params = {k: v for k, v in use_tbl.items() if k not in ("profile", "waive", "vocabulary", "concepts")} if isinstance(use_tbl, dict) else {}
+  digest_budgets: dict[str, Any] = {}
+  resolved_budgets: dict[str, dict[str, Any]] = {}
+  for bid, bval in raw_b.items():
+    if not isinstance(bval, dict):
+      continue
+    trimmed = {k: v for k, v in bval.items() if k not in ("note", "warn_ratio", "requirement_ref")}
+    digest_budgets[bid] = trimmed
+    sub_b = {}
+    for k, v in trimmed.items():
+      if isinstance(v, str) and "${" in v and params:
+        s = v
+        for pk, pv in params.items():
+          if s == f"${{{pk}}}":
+            s = pv
+            break
+          s = s.replace(f"${{{pk}}}", str(pv))
+        sub_b[k] = s
+      else:
+        sub_b[k] = v
+    res_entry = dict(sub_b)
+    if "warn_ratio" in bval:
+      res_entry["warn_ratio"] = bval["warn_ratio"]
+    res_entry["requirement_ref"] = dr1_digest_fn(sub_b)
+    resolved_budgets[bid] = res_entry
+  raw["budgets"] = digest_budgets
+  return resolved_budgets, bool(resolved_budgets)
 def _perf_int(m: dict[str, Any], k: str, lo: int = 0) -> int:
  v = m.get(k)
  if isinstance(v, bool) or not isinstance(v, int) or v < lo or v > (1 << 53) - 1: raise ValueError(k)
@@ -152,7 +159,8 @@ def load_measurement_bundle(manifest_path: Path | None, decode_fn: Callable[[str
    if not isinstance(rm, dict) or set(rm) != {"path", "digest"}: raise ValueError("rec_entry")
    rp, rd = _perf_str(rm, "path"), _perf_str(rm, "digest")
    if rp in seen_p or rd in seen_d or not ARTIFACT_REF_RE.match(rd): raise ValueError("rec_dup")
-   seen_p.add(rp); seen_d.add(rd)
+   seen_p.add(rp)
+   seen_d.add(rd)
    rtxt, s_dig, _ = _read_confined_file(bundle_dir, real_root, rp)
    if rd != s_dig: raise ValueError("rec_digest")
    rec = _parse_receipt(decode_fn(rtxt))
@@ -167,104 +175,115 @@ def load_measurement_bundle(manifest_path: Path | None, decode_fn: Callable[[str
 def _env_ok(keys: list[str], d_map: dict[str, str], o_map: dict[str, str]) -> bool:
  return bool(keys) and all(bool(d_map.get(k, "").strip()) and d_map.get(k) == o_map.get(k) for k in keys)
 def _eval_one_budget(bid: str, bm: dict[str, Any], cid: str, c_dig: str, bundle: dict[str, Any], exp_sub: dict[str, str], digest_matches_fn: Callable[[str, str], bool]) -> dict[str, Any]:
- case_id, metric, unit, agg, op, ev, enf, req_ref = str(bm.get("case", "")), str(bm.get("metric", "")), str(bm.get("unit", "")), str(bm.get("aggregation", "")), str(bm.get("op", "le")), str(bm.get("evidence", "")), str(bm.get("enforce", "release")), str(bm.get("requirement_ref", ""))
- w_ref, p_ref, e_ref, b_ref = str(bm.get("workload_ref", "")), str(bm.get("protocol_ref", "")), str(bm.get("environment_ref", "")), str(bm.get("baseline_ref", ""))
- lim, min_conf, max_reg = float(bm.get("limit", 0.0)), float(bm.get("min_confidence", 0.0)), float(bm.get("max_regression", 0.0))
- out: dict[str, Any] = {"aggregation": agg, "budget": bid, "case": case_id, "enforce": enf, "evidence": ev, "metric": metric, "requirement_ref": req_ref, "unit": unit}
- def done(st: str, rsn: str = "") -> dict[str, Any]:
-  out["state"] = st
-  if rsn:
-   out["reason"] = rsn
-  return out
- if bundle.get("invalid"):
-  return done("invalid", "measurements.invalid")
- cb, exp_req, rec = (cid, bid), bundle["expected_budgets"].get((cid, bid)), bundle["results_by_cb"].get((cid, bid))
- if exp_req is None: return done("missing", "performance.inventory_mismatch")
- if not digest_matches_fn(exp_req, req_ref): return done("stale", "performance.subject_changed")
- if rec is None: return done("missing", "performance.evidence_missing")
- if rec["metric"] not in BUDGET_METRICS: return done("unsupported", "performance.unsupported")
- if metric == "cpu_time_ns" and (unit, agg, op, ev) != ("ns", "max_observed", "le", "observed"): return done("invalid", "measurements.invalid")
- if (rec["unit"], rec["metric"], rec["aggregation"], rec["evidence"], rec["case"]) != (unit, metric, agg, ev, case_id): return done("invalid", "measurements.invalid")
- proto = bundle["protocols"].get(p_ref)
- if proto is None: return done("unsupported", "performance.unsupported")
- if (not digest_matches_fn(rec["contract_ref"], c_dig) or not digest_matches_fn(rec["requirement_ref"], req_ref) or (exp_sub.get("artifact_ref") and bundle["subject_artifact"] != exp_sub["artifact_ref"]) or (exp_sub.get("source_tree") and bundle["subject_tree"] != exp_sub["source_tree"]) or (exp_sub.get("run_id") and bundle["run_id"] != exp_sub["run_id"])): return done("stale", "performance.subject_changed")
- if (rec["workload_ref"] != w_ref or rec["protocol_ref"] != p_ref or proto["workload_ref"] != w_ref or proto["aggregation"] != agg or rec["adapter_ref"] != proto["adapter_ref"] or rec["environment_ref"] != e_ref): return done("stale", "performance.protocol_mismatch")
- env_def = bundle["environments"].get(e_ref)
- if env_def is None or not _env_ok(proto["environment_keys"], env_def, rec["environment_obs"]): return done("not_comparable", "performance.environment_mismatch")
- if rec["run_status"] == "incomplete": return done("inconclusive", "performance.run_incomplete")
- if rec["run_status"] == "failed" or rec["failed_requests"] > 0: return done("violated", "performance.benchmark_failed")
- out["estimate"] = rec["estimate"]
- if (rec["run_count"] < proto["min_runs"] or rec["sample_count"] < proto["min_samples"] or (ev == "statistical" and rec["interval"]["confidence"] < min_conf)): return done("inconclusive", "performance.insufficient_evidence")
- if ev == "statistical":
-  iv = rec["interval"]
-  abs_st, abs_r = (("passed", "") if iv["upper"] <= lim else (("violated", "performance.limit_exceeded") if iv["lower"] > lim else ("inconclusive", "performance.insufficient_evidence"))) if op == "le" else (("passed", "") if iv["lower"] >= lim else (("violated", "performance.limit_exceeded") if iv["upper"] < lim else ("inconclusive", "performance.insufficient_evidence")))
- else:
-  abs_st, abs_r = ("passed", "") if ((op == "le" and rec["estimate"] <= lim) or (op == "ge" and rec["estimate"] >= lim)) else ("violated", "performance.limit_exceeded")
- if not b_ref:
-  if rec["comparison"] is not None: out.pop("estimate", None); return done("invalid", "measurements.invalid")
-  return done(abs_st, abs_r)
- comp, base_rec = rec["comparison"], bundle["baselines"].get(b_ref)
- if comp is None or comp["baseline_ref"] != b_ref or base_rec is None or base_rec["run_status"] != "passed" or base_rec["workload_ref"] != w_ref or base_rec["protocol_ref"] != p_ref or base_rec["adapter_ref"] != rec["adapter_ref"]: return done("missing", "performance.baseline_missing")
- if not _env_ok(proto["environment_keys"], env_def, base_rec["environment_obs"]): return done("not_comparable", "performance.environment_mismatch")
- b_matches = [br for br in base_rec["results"] if (br["metric"], br["unit"], br["aggregation"], br["evidence"]) == (metric, unit, agg, ev)]
- b_item = next((br for br in b_matches if br["case"] == case_id and br["budget"] == bid), b_matches[0] if len(b_matches) == 1 else None)
- if b_item is None or b_item["failed_requests"] > 0: return done("missing", "performance.baseline_missing")
- if b_item["run_count"] < proto["min_runs"] or b_item["sample_count"] < proto["min_samples"] or (ev == "statistical" and b_item["interval"]["confidence"] < min_conf): return done("inconclusive", "performance.insufficient_evidence")
- if b_item["estimate"] <= 0.0: return done("unsupported", "performance.unsupported")
- r_pt = (rec["estimate"] / b_item["estimate"] - 1.0) if op == "le" else (1.0 - rec["estimate"] / b_item["estimate"])
- if abs(comp["regression"] - r_pt) > 1e-9: out.pop("estimate", None); return done("invalid", "measurements.invalid")
- out["regression"] = comp["regression"]
- if ev == "statistical":
-  civ = comp["interval"]
-  reg_st, reg_r = ("inconclusive", "performance.insufficient_evidence") if civ["confidence"] < min_conf else (("passed", "") if civ["upper"] <= max_reg + 1e-9 else (("violated", "performance.regression_exceeded") if civ["lower"] > max_reg + 1e-9 else ("inconclusive", "performance.insufficient_evidence")))
- else:
-  reg_st, reg_r = ("passed", "") if r_pt <= max_reg + 1e-9 else ("violated", "performance.regression_exceeded")
- if abs_st == "violated": return done(abs_st, abs_r)
- if reg_st == "violated": return done(reg_st, reg_r)
- return done(abs_st, abs_r) if abs_st != "passed" else done(reg_st, reg_r)
-def evaluate_contract_budgets(contract: dict[str, Any], phase: str = "", perf_bundle: dict[str, Any] | None = None, expected_subject: dict[str, str] | None = None, digest_matches_fn: Callable[[str, str], bool] | None = None, policy: dict[str, Any] | None = None) -> tuple[list[str], list[str], dict[str, Any] | None]:
- budgets = contract.get("budgets")
- if not isinstance(budgets, dict) or not budgets:
-  return (["measurements.invalid"], [], None) if (perf_bundle and perf_bundle.get("active") and perf_bundle.get("invalid")) else ([], [], None)
- reasons, pending, results, all_passed = [], [], [], True
- active_b, exp_sub, dm_fn = bool(perf_bundle and perf_bundle.get("active")), expected_subject or {}, digest_matches_fn or (lambda a, b: a == b)
- pol_wr = float((policy or {}).get("warn_ratio", 0.0)) if (policy or {}).get("pack") == "core@1" else 0.0
- for bid in sorted(budgets):
-  bm, enf = budgets[bid], str(budgets[bid].get("enforce", "release"))
-  if not active_b:
-   prov = "pending" if (enf == "release" and phase != "release") else "unverified"
-   res = {"aggregation": bm.get("aggregation", ""), "assurance": ("at_risk" if prov == "pending" else "unverifiable"), "budget": bid, "case": bm.get("case", ""), "enforce": enf, "evidence": bm.get("evidence", ""), "metric": bm.get("metric", ""), "provenance": prov, "reason": "performance.evidence_missing", "requirement_ref": bm.get("requirement_ref", ""), "state": "missing", "unit": bm.get("unit", "")}
-  elif phase == "release" and not exp_sub.get("artifact_ref") and not perf_bundle.get("invalid"):
-   res = {"aggregation": bm.get("aggregation", ""), "assurance": "unverifiable", "budget": bid, "case": bm.get("case", ""), "enforce": enf, "evidence": bm.get("evidence", ""), "metric": bm.get("metric", ""), "provenance": "unverified", "reason": "performance.subject_changed", "requirement_ref": bm.get("requirement_ref", ""), "state": "stale", "unit": bm.get("unit", "")}
+  case_id, metric, unit, agg, op, ev, enf, req_ref = str(bm.get("case", "")), str(bm.get("metric", "")), str(bm.get("unit", "")), str(bm.get("aggregation", "")), str(bm.get("op", "le")), str(bm.get("evidence", "")), str(bm.get("enforce", "release")), str(bm.get("requirement_ref", ""))
+  w_ref, p_ref, e_ref, b_ref = str(bm.get("workload_ref", "")), str(bm.get("protocol_ref", "")), str(bm.get("environment_ref", "")), str(bm.get("baseline_ref", ""))
+  lim, min_conf, max_reg = float(bm.get("limit", 0.0)), float(bm.get("min_confidence", 0.0)), float(bm.get("max_regression", 0.0))
+  out: dict[str, Any] = {"aggregation": agg, "budget": bid, "case": case_id, "enforce": enf, "evidence": ev, "metric": metric, "requirement_ref": req_ref, "unit": unit}
+  def done(st: str, rsn: str = "") -> dict[str, Any]:
+    out["state"] = st
+    if rsn:
+      out["reason"] = rsn
+    return out
+  if bundle.get("invalid"):
+    return done("invalid", "measurements.invalid")
+  exp_req, rec = bundle["expected_budgets"].get((cid, bid)), bundle["results_by_cb"].get((cid, bid))
+  if exp_req is None: return done("missing", "performance.inventory_mismatch")
+  if not digest_matches_fn(exp_req, req_ref): return done("stale", "performance.subject_changed")
+  if rec is None: return done("missing", "performance.evidence_missing")
+  if rec["metric"] not in BUDGET_METRICS: return done("unsupported", "performance.unsupported")
+  if metric == "cpu_time_ns" and (unit, agg, op, ev) != ("ns", "max_observed", "le", "observed"): return done("invalid", "measurements.invalid")
+  if (rec["unit"], rec["metric"], rec["aggregation"], rec["evidence"], rec["case"]) != (unit, metric, agg, ev, case_id): return done("invalid", "measurements.invalid")
+  proto = bundle["protocols"].get(p_ref)
+  if proto is None: return done("unsupported", "performance.unsupported")
+  if (not digest_matches_fn(rec["contract_ref"], c_dig) or not digest_matches_fn(rec["requirement_ref"], req_ref) or (exp_sub.get("artifact_ref") and bundle["subject_artifact"] != exp_sub["artifact_ref"]) or (exp_sub.get("source_tree") and bundle["subject_tree"] != exp_sub["source_tree"]) or (exp_sub.get("run_id") and bundle["run_id"] != exp_sub["run_id"])): return done("stale", "performance.subject_changed")
+  if (rec["workload_ref"] != w_ref or rec["protocol_ref"] != p_ref or proto["workload_ref"] != w_ref or proto["aggregation"] != agg or rec["adapter_ref"] != proto["adapter_ref"] or rec["environment_ref"] != e_ref): return done("stale", "performance.protocol_mismatch")
+  env_def = bundle["environments"].get(e_ref)
+  if env_def is None or not _env_ok(proto["environment_keys"], env_def, rec["environment_obs"]): return done("not_comparable", "performance.environment_mismatch")
+  if rec["run_status"] == "incomplete": return done("inconclusive", "performance.run_incomplete")
+  if rec["run_status"] == "failed" or rec["failed_requests"] > 0: return done("violated", "performance.benchmark_failed")
+  out["estimate"] = rec["estimate"]
+  if (rec["run_count"] < proto["min_runs"] or rec["sample_count"] < proto["min_samples"] or (ev == "statistical" and rec["interval"]["confidence"] < min_conf)): return done("inconclusive", "performance.insufficient_evidence")
+  if ev == "statistical":
+    iv = rec["interval"]
+    abs_st, abs_r = (("passed", "") if iv["upper"] <= lim else (("violated", "performance.limit_exceeded") if iv["lower"] > lim else ("inconclusive", "performance.insufficient_evidence"))) if op == "le" else (("passed", "") if iv["lower"] >= lim else (("violated", "performance.limit_exceeded") if iv["upper"] < lim else ("inconclusive", "performance.insufficient_evidence")))
   else:
-   res = _eval_one_budget(bid, bm, contract["id"], contract["digest"], perf_bundle, exp_sub, dm_fn)
-   if res["state"] == "passed":
-    res["provenance"] = res.get("provenance", "measured")
-    res["assurance"] = "at_risk" if res["provenance"] == "reused" else res.get("assurance", "verified")
-    b_wr = float(bm.get("warn_ratio", 0.0))
-    eff_wr = b_wr if 0.0 < b_wr < 1.0 else (pol_wr if 0.0 < pol_wr < 1.0 else 0.0)
-    rec = perf_bundle["results_by_cb"].get((contract["id"], bid)) if perf_bundle else None
-    if eff_wr > 0.0 and rec is not None:
-     op, lim, m_reg = str(bm.get("op", "le")), float(bm.get("limit", 0.0)), float(bm.get("max_regression", 0.0))
-     obs_v = (rec["interval"]["upper"] if op == "le" else rec["interval"]["lower"]) if res["evidence"] == "statistical" and rec.get("interval") else res["estimate"]
-     w_tok = "performance.near_limit" if lim > 0.0 and ((op == "le" and obs_v >= eff_wr * lim) or (op == "ge" and obs_v <= lim / eff_wr)) else ""
-     if not w_tok and m_reg > 0.0 and "regression" in res:
-      obs_r = rec["comparison"]["interval"]["upper"] if res["evidence"] == "statistical" and rec.get("comparison") and rec["comparison"].get("interval") else res["regression"]
-      if obs_r >= eff_wr * m_reg: w_tok = "performance.regression_drift"
-     if w_tok: res["assurance"], res["warning"] = "at_risk", w_tok
-   elif enf == "release" and phase != "release" and res["state"] == "missing": res["provenance"], res["assurance"] = "pending", "at_risk"
-   else: res["provenance"], res["assurance"] = ("measured" if "estimate" in res else "unverified"), "unverifiable"
-  results.append(res); st, rsn = res["state"], res.get("reason", "")
-  if st != "passed":
-   all_passed = False
-   if enf == "execution" or phase == "release" or st == "invalid":
-    if rsn and rsn not in reasons: reasons.append(rsn)
-   else: pending.append(bid)
- s_assur = "unverifiable" if any(r.get("assurance") == "unverifiable" for r in results) else ("at_risk" if any(r.get("assurance") == "at_risk" for r in results) else "verified")
- perf_summary: dict[str, Any] = {"assurance": s_assur, "ok": all_passed and not (perf_bundle and perf_bundle.get("invalid")), "results": results}
- if phase: perf_summary["phase"] = phase
- if pending: perf_summary["pending_budgets"] = pending
- return reasons, pending, perf_summary
+    abs_st, abs_r = ("passed", "") if ((op == "le" and rec["estimate"] <= lim) or (op == "ge" and rec["estimate"] >= lim)) else ("violated", "performance.limit_exceeded")
+  if not b_ref:
+    if rec["comparison"] is not None:
+      out.pop("estimate", None)
+      return done("invalid", "measurements.invalid")
+    return done(abs_st, abs_r)
+  comp, base_rec = rec["comparison"], bundle["baselines"].get(b_ref)
+  if comp is None or comp["baseline_ref"] != b_ref or base_rec is None or base_rec["run_status"] != "passed" or base_rec["workload_ref"] != w_ref or base_rec["protocol_ref"] != p_ref or base_rec["adapter_ref"] != rec["adapter_ref"]: return done("missing", "performance.baseline_missing")
+  if not _env_ok(proto["environment_keys"], env_def, base_rec["environment_obs"]): return done("not_comparable", "performance.environment_mismatch")
+  b_matches = [br for br in base_rec["results"] if (br["metric"], br["unit"], br["aggregation"], br["evidence"]) == (metric, unit, agg, ev)]
+  b_item = next((br for br in b_matches if br["case"] == case_id and br["budget"] == bid), b_matches[0] if len(b_matches) == 1 else None)
+  if b_item is None or b_item["failed_requests"] > 0: return done("missing", "performance.baseline_missing")
+  if b_item["run_count"] < proto["min_runs"] or b_item["sample_count"] < proto["min_samples"] or (ev == "statistical" and b_item["interval"]["confidence"] < min_conf): return done("inconclusive", "performance.insufficient_evidence")
+  if b_item["estimate"] <= 0.0: return done("unsupported", "performance.unsupported")
+  r_pt = (rec["estimate"] / b_item["estimate"] - 1.0) if op == "le" else (1.0 - rec["estimate"] / b_item["estimate"])
+  if abs(comp["regression"] - r_pt) > 1e-9:
+    out.pop("estimate", None)
+    return done("invalid", "measurements.invalid")
+  out["regression"] = comp["regression"]
+  if ev == "statistical":
+    civ = comp["interval"]
+    reg_st, reg_r = ("inconclusive", "performance.insufficient_evidence") if civ["confidence"] < min_conf else (("passed", "") if civ["upper"] <= max_reg + 1e-9 else (("violated", "performance.regression_exceeded") if civ["lower"] > max_reg + 1e-9 else ("inconclusive", "performance.insufficient_evidence")))
+  else:
+    reg_st, reg_r = ("passed", "") if r_pt <= max_reg + 1e-9 else ("violated", "performance.regression_exceeded")
+  if abs_st == "violated": return done(abs_st, abs_r)
+  if reg_st == "violated": return done(reg_st, reg_r)
+  return done(abs_st, abs_r) if abs_st != "passed" else done(reg_st, reg_r)
+
+
+def evaluate_contract_budgets(contract: dict[str, Any], phase: str = "", perf_bundle: dict[str, Any] | None = None, expected_subject: dict[str, str] | None = None, digest_matches_fn: Callable[[str, str], bool] | None = None, policy: dict[str, Any] | None = None) -> tuple[list[str], list[str], dict[str, Any] | None]:
+  budgets = contract.get("budgets")
+  if not isinstance(budgets, dict) or not budgets:
+    return (["measurements.invalid"], [], None) if (perf_bundle and perf_bundle.get("active") and perf_bundle.get("invalid")) else ([], [], None)
+  reasons, pending, results, all_passed = [], [], [], True
+  active_b, exp_sub, dm_fn = bool(perf_bundle and perf_bundle.get("active")), expected_subject or {}, digest_matches_fn or (lambda a, b: a == b)
+  pol_wr = float((policy or {}).get("warn_ratio", 0.0)) if (policy or {}).get("pack") == "core@1" else 0.0
+  for bid in sorted(budgets):
+    bm, enf = budgets[bid], str(budgets[bid].get("enforce", "release"))
+    base_res = {"aggregation": bm.get("aggregation", ""), "budget": bid, "case": bm.get("case", ""), "enforce": enf, "evidence": bm.get("evidence", ""), "metric": bm.get("metric", ""), "requirement_ref": bm.get("requirement_ref", ""), "unit": bm.get("unit", "")}
+    if not active_b:
+      prov = "pending" if (enf == "release" and phase != "release") else "unverified"
+      res = {**base_res, "assurance": ("at_risk" if prov == "pending" else "unverifiable"), "provenance": prov, "reason": "performance.evidence_missing", "state": "missing"}
+    elif phase == "release" and not exp_sub.get("artifact_ref") and not perf_bundle.get("invalid"):
+      res = {**base_res, "assurance": "unverifiable", "provenance": "unverified", "reason": "performance.subject_changed", "state": "stale"}
+    else:
+      res = _eval_one_budget(bid, bm, contract["id"], contract["digest"], perf_bundle, exp_sub, dm_fn)
+      if res["state"] == "passed":
+        res["provenance"] = res.get("provenance", "measured")
+        res["assurance"] = "at_risk" if res["provenance"] == "reused" else res.get("assurance", "verified")
+        b_wr = float(bm.get("warn_ratio", 0.0))
+        eff_wr = b_wr if 0.0 < b_wr < 1.0 else (pol_wr if 0.0 < pol_wr < 1.0 else 0.0)
+        rec = perf_bundle["results_by_cb"].get((contract["id"], bid)) if perf_bundle else None
+        if eff_wr > 0.0 and rec is not None:
+          op, lim, m_reg = str(bm.get("op", "le")), float(bm.get("limit", 0.0)), float(bm.get("max_regression", 0.0))
+          obs_v = (rec["interval"]["upper"] if op == "le" else rec["interval"]["lower"]) if res["evidence"] == "statistical" and rec.get("interval") else res["estimate"]
+          w_tok = "performance.near_limit" if lim > 0.0 and ((op == "le" and obs_v >= eff_wr * lim) or (op == "ge" and obs_v <= lim / eff_wr)) else ""
+          if not w_tok and m_reg > 0.0 and "regression" in res:
+            obs_r = rec["comparison"]["interval"]["upper"] if res["evidence"] == "statistical" and rec.get("comparison") and rec["comparison"].get("interval") else res["regression"]
+            if obs_r >= eff_wr * m_reg: w_tok = "performance.regression_drift"
+          if w_tok: res["assurance"], res["warning"] = "at_risk", w_tok
+      elif enf == "release" and phase != "release" and res["state"] == "missing":
+        res["provenance"], res["assurance"] = "pending", "at_risk"
+      else:
+        res["provenance"], res["assurance"] = ("measured" if "estimate" in res else "unverified"), "unverifiable"
+    results.append(res)
+    st, rsn = res["state"], res.get("reason", "")
+    if st != "passed":
+      all_passed = False
+      if enf == "execution" or phase == "release" or st == "invalid":
+        if rsn and rsn not in reasons: reasons.append(rsn)
+      else: pending.append(bid)
+  s_assur = "unverifiable" if any(r.get("assurance") == "unverifiable" for r in results) else ("at_risk" if any(r.get("assurance") == "at_risk" for r in results) else "verified")
+  perf_summary: dict[str, Any] = {"assurance": s_assur, "ok": all_passed and not (perf_bundle and perf_bundle.get("invalid")), "results": results}
+  if phase: perf_summary["phase"] = phase
+  if pending: perf_summary["pending_budgets"] = pending
+  return reasons, pending, perf_summary
+
 
 __all__ = ["_eval_one_budget", "evaluate_contract_budgets", "evaluate_contract_mutations_impl", "extract_contract_budgets", "load_measurement_bundle", "load_mutation_events_impl", "parse_sim_opt_blocks"]
 

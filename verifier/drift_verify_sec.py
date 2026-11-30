@@ -11,33 +11,30 @@ from drift_verify_base import (
     ID_RE,
     SHA256_REF_RE,
     SNAPSHOT_RE,
+    _check_receipt_scope_cases,
     _cov_matches,
+    _finite_json,
     _req_str as _sec_str,
     _valid_rel_scope,
     collect_receipt_files,
+    reduce_receipt_groups,
 )
 from drift_verify_formal import (
     evaluate_contract_formal_core,
-    extract_contract_formal,
     load_formal_receipts_impl,
     validate_formal_equivalence_core,
 )
 from drift_verify_mig import evaluate_contract_migration_core, load_migration_receipts_core
-from drift_verify_mutation import validate_mutation_manifest_impl
-from drift_verify_subject import (
-    SEC_CATEGORIES,
-    parse_security_lock_impl,
-    parse_subject_manifest_impl,
-    verify_tool_pin_cli_core,
-)
+from drift_verify_sim import _check_utf8, _lp, _lps, _norm_repro, _put_best
+from drift_verify_subject import SEC_CATEGORIES, verify_tool_pin_cli_core
 
 SEC_OUTCOMES = frozenset(("passed", "violated", "inconclusive"))
 SEC_REQ_KEYS = frozenset(("kind", "category", "tool", "tool_ref", "ruleset_ref", "contract", "digest", "code_snapshot", "covered_scope", "cases", "outcome"))
 SEC_KEYS = SEC_REQ_KEYS | frozenset(("subject_ref", "artifact_ref", "reproducer"))
 
 
-def _receipt_identity_key(r: dict[str, Any]) -> tuple[Any, ...]:
-    return (r["category"], r["tool"], r["tool_ref"], r["ruleset_ref"], r["code_snapshot"], r.get("subject_ref", ""), r.get("artifact_ref", ""), tuple(r["covered_scope"]), tuple(r["cases"]), r["outcome"])
+def _receipt_identity_key(r: dict[str, Any]) -> str:
+    return "".join((_lp(r["category"]), _lp(r["tool"]), _lp(r["tool_ref"]), _lp(r["ruleset_ref"]), _lp(r["code_snapshot"]), _lp(r.get("subject_ref", "")), _lp(r.get("artifact_ref", "")), _lps(r["covered_scope"]), _lps(r["cases"]), _lp(r["outcome"])))
 
 
 def load_security_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -45,7 +42,7 @@ def load_security_receipts_impl(events_paths: list[Path], decode_fn: Callable[[s
     for sf in collect_receipt_files(events_paths, ".security.json"):
         try:
             doc = decode_fn(sf.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict) or not SEC_REQ_KEYS.issubset(doc) or any(k not in SEC_KEYS for k in doc) or doc.get("kind") != "security_check":
+            if _check_utf8(doc) or not isinstance(doc, dict) or not SEC_REQ_KEYS.issubset(doc) or any(k not in SEC_KEYS for k in doc) or doc.get("kind") != "security_check":
                 raise ValueError("sec_keys")
             cat, tool, tref, rref = _sec_str(doc, "category"), _sec_str(doc, "tool"), _sec_str(doc, "tool_ref"), _sec_str(doc, "ruleset_ref")
             cid, dig, csnap, outc = _sec_str(doc, "contract"), _sec_str(doc, "digest"), _sec_str(doc, "code_snapshot"), _sec_str(doc, "outcome")
@@ -54,17 +51,14 @@ def load_security_receipts_impl(events_paths: list[Path], decode_fn: Callable[[s
             if cat not in SEC_CATEGORIES or not SHA256_REF_RE.match(tref) or not SHA256_REF_RE.match(rref) or not ID_RE.match(cid) or not DIGEST_RE.match(dig) or not SNAPSHOT_RE.match(csnap) or outc not in SEC_OUTCOMES or (sref and not SHA256_REF_RE.match(sref)) or (aref and not SHA256_REF_RE.match(aref)):
                 raise ValueError("sec_fields")
             cov, cs = doc.get("covered_scope"), doc.get("cases")
-            if not isinstance(cov, list) or not cov or len(set(cov)) != len(cov) or not all(_valid_rel_scope(x) for x in cov):
-                raise ValueError("covered_scope")
-            if not isinstance(cs, list) or not cs or not all(isinstance(x, str) and ID_RE.match(x) for x in cs):
-                raise ValueError("cases")
+            _check_receipt_scope_cases(cov, cs)
             rec: dict[str, Any] = {"category": cat, "tool": tool, "tool_ref": tref, "ruleset_ref": rref, "contract": cid, "digest": dig, "code_snapshot": csnap, "covered_scope": sorted(set(cov)), "cases": sorted(set(cs)), "outcome": outc}
             if sref:
                 rec["subject_ref"] = sref
             if aref:
                 rec["artifact_ref"] = aref
             if "reproducer" in doc:
-                rec["reproducer"] = doc["reproducer"]
+                rec["reproducer"] = _norm_repro(doc["reproducer"])
             out.append(rec)
         except Exception as exc:
             errs.append(f"{sf.name}: {exc}")
@@ -120,16 +114,16 @@ def evaluate_contract_security_impl(contract: dict[str, Any], sec_receipts: list
     scope_code, raw_cases = contract.get("scope_code") or [], contract.get("cases") or {}
     base_cases, base_dig = (base_contract or {}).get("cases") or {}, (base_contract or {}).get("digest", "")
     active_cases = {cid for cid, cm in raw_cases.items() if isinstance(cm, dict) and "status" not in cm}
-    current_by_key: dict[tuple[str, str], dict[tuple[Any, ...], dict[str, Any]]] = {}
-    base_by_key: dict[tuple[str, str], dict[tuple[Any, ...], dict[str, Any]]] = {}
+    current_by_key: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    base_by_key: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for r in sec_receipts:
         if r["contract"] != contract["id"]:
             continue
         tkey = (r["category"], r["tool"])
         if digest_matches_fn(r["digest"], contract["digest"]):
-            current_by_key.setdefault(tkey, {})[_receipt_identity_key(r)] = r
+            _put_best(current_by_key.setdefault(tkey, {}), _receipt_identity_key(r), r)
         elif allow_exec_reuse and base_dig and digest_matches_fn(r["digest"], base_dig) and all(cid in base_cases and {k: v for k, v in (raw_cases.get(cid) or {}).items() if k != "note"} == {k: v for k, v in (base_cases.get(cid) or {}).items() if k != "note"} for cid in r["cases"] if cid in active_cases):
-            base_by_key.setdefault(tkey, {})[_receipt_identity_key(r)] = r
+            _put_best(base_by_key.setdefault(tkey, {}), _receipt_identity_key(r), r)
     all_keys = sorted(set(current_by_key) | set(base_by_key))
     if not all_keys and not req_cats:
         return [], []
@@ -138,30 +132,21 @@ def evaluate_contract_security_impl(contract: dict[str, Any], sec_receipts: list
         is_cur = key in current_by_key
         src_map = current_by_key[key] if is_cur else base_by_key[key]
         prov = "measured" if is_cur else "reused"
-        group = [src_map[rk] for rk in sorted(src_map)]
-        s1_ok, s1_bad, bad_viol = [], [], False
-        for rec in group:
-            rdisp = classify_sec_reproducer_core(rec.get("reproducer"), raw_cases, active_cases)
+        s1_ok, s1_bad = {}, {}
+        for rk, rec in src_map.items():
             ok1, rsn1 = check_sec_stage1_core(rec, expected_snapshot, exp_sub)
-            if ok1:
-                s1_ok.append((rec, rdisp))
-            else:
-                keep_v = rec["outcome"] == "violated" and rsn1 not in ("security.subject_mismatch", "security.artifact_mismatch")
-                if keep_v:
-                    bad_viol = True
-                it = {**rec, "kind": "security_check", "effective_outcome": "violated" if keep_v else "inconclusive", "provenance": prov, "reason": rsn1}
-                if rdisp:
-                    it["reproducer_disposition"] = rdisp
-                s1_bad.append(it)
+            (s1_ok if ok1 else s1_bad)[rk] = rec if ok1 else (rec, rsn1)
+        def _mk_sec_base(rec: dict[str, Any]) -> dict[str, Any]:
+            rdisp = classify_sec_reproducer_core(rec.get("reproducer"), raw_cases, active_cases)
+            return {**rec, "kind": "security_check", "provenance": prov, **({"reproducer_disposition": rdisp} if rdisp else {})}
         if not s1_ok:
-            if len(s1_bad) > 1:
-                for it in s1_bad:
-                    it["effective_outcome"] = "violated" if (bad_viol and it["effective_outcome"] == "violated") else "inconclusive"
-                    it["reason"] = "security.conflicting_receipts"
-            grp_evals = s1_bad
+            def _eval_sec(entry: Any) -> tuple[str, str, dict[str, Any]]:
+                rec, rsn1 = entry
+                keep_v = rec["outcome"] == "violated" and rsn1 not in ("security.subject_mismatch", "security.artifact_mismatch")
+                return ("violated" if keep_v else "inconclusive"), rsn1, _mk_sec_base(rec)
+            _, grp_evals = reduce_receipt_groups({key: s1_bad}, _eval_sec, "security", downgrade=True)
         else:
-            grp_evals, grp_viol = [], False
-            for rec, rdisp in s1_ok:
+            def _eval_sec(rec: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
                 eff_out, rsn = rec["outcome"], ""
                 valid_cs = bool(active_cases) and all(c in active_cases for c in rec["cases"])
                 full_sc = bool(scope_code) and all(any(_cov_matches(c, sc) for c in rec["covered_scope"]) for sc in scope_code)
@@ -173,18 +158,8 @@ def evaluate_contract_security_impl(contract: dict[str, Any], sec_receipts: list
                         eff_out = "violated"
                     elif eff_out != "violated":
                         eff_out, rsn = "inconclusive", "security.incomplete_scope"
-                if eff_out == "violated":
-                    grp_viol = True
-                it = {**rec, "kind": "security_check", "effective_outcome": eff_out, "provenance": prov}
-                if rdisp:
-                    it["reproducer_disposition"] = rdisp
-                if rsn:
-                    it["reason"] = rsn
-                grp_evals.append(it)
-            if len(grp_evals) > 1:
-                for it in grp_evals:
-                    it["effective_outcome"] = "violated" if (grp_viol and it["effective_outcome"] == "violated") else "inconclusive"
-                    it["reason"] = "security.conflicting_receipts"
+                return eff_out, rsn, _mk_sec_base(rec)
+            _, grp_evals = reduce_receipt_groups({key: s1_ok}, _eval_sec, "security", downgrade=True)
         for item in grp_evals:
             eval_list.append(item)
             eff_out, rsn = item["effective_outcome"], item.get("reason", "")
@@ -223,16 +198,12 @@ validate_formal_equivalence = validate_formal_equivalence_core
 evaluate_contract_formal_impl = evaluate_contract_formal_core
 
 
-def load_migration_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    return load_migration_receipts_core(events_paths, decode_fn, _valid_rel_scope)
+load_migration_receipts_impl = load_migration_receipts_core
+verify_tool_pin_cli = verify_tool_pin_cli_core
 
 
 def evaluate_contract_migration_impl(contract: dict[str, Any], mig_receipts: list[dict[str, Any]], policy: dict[str, Any] | None, expected_snapshot: str, expected_subject_ref: str, digest_matches_fn: Callable[[str, str], bool]) -> tuple[list[str], list[dict[str, Any]]]:
     return evaluate_contract_migration_core(contract, mig_receipts, policy, expected_snapshot, expected_subject_ref, digest_matches_fn, _cov_matches)
-
-
-def verify_tool_pin_cli(argv: list[str]) -> int:
-    return verify_tool_pin_cli_core(argv, parse_security_lock_impl)
 
 
 if __name__ == "__main__":

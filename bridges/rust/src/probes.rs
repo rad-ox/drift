@@ -25,12 +25,41 @@ fn has_frame_metrics_entry(obs: &JsonValue) -> bool {
     obs.as_object().is_some_and(|m| m.contains_key("writes") || m.contains_key("operations") || m.contains_key("events") || (m.contains_key("before") && m.contains_key("after")))
 }
 
+fn is_frame_metadata_envelope(val: &JsonValue) -> bool {
+    val.as_object().is_some_and(|frame| frame.values().all(|entry| {
+        as_non_neg_int(entry).is_some() || entry.as_object().is_some_and(|fields| {
+            fields.keys().all(|k| matches!(k.as_str(), "writes" | "operations" | "events" | "before" | "after" | "observed"))
+        })
+    }))
+}
+
 pub fn has_key_recursive(val: &JsonValue, fk: &str, is_root: bool) -> bool {
-    match val {
-        JsonValue::Array(arr) => arr.iter().any(|item| has_key_recursive(item, fk, false)),
-        JsonValue::Object(map) => map.contains_key(fk) || map.iter().any(|(k, v)| !(is_root && (k == "_frame" || k == "_when_env") && fk != k && v.as_object().is_some()) && has_key_recursive(v, fk, false)),
-        _ => false,
+    scan_key(val, fk, is_root, 0).unwrap_or(true)
+}
+
+pub(crate) fn scan_key(val: &JsonValue, fk: &str, is_root: bool, depth: usize) -> Result<bool, String> {
+    if depth > 64 {
+        return Err("observation.incomplete: max_depth_exceeded (> 64)".into());
     }
+    match val {
+        JsonValue::Array(arr) => {
+            for item in arr {
+                if scan_key(item, fk, false, depth + 1)? { return Ok(true); }
+            }
+        }
+        JsonValue::Object(map) => {
+            if ["_truncated", "__truncated__"].iter().any(|k| map.get(*k).and_then(JsonValue::as_bool) == Some(true)) {
+                return Err("observation.incomplete: truncated_capture".into());
+            }
+            if map.contains_key(fk) { return Ok(true); }
+            for (k, v) in map {
+                if is_root && k == "_frame" && is_frame_metadata_envelope(v) { continue; }
+                if scan_key(v, fk, false, depth + 1)? { return Ok(true); }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 fn as_non_neg_int(v: &JsonValue) -> Option<i64> {
@@ -43,7 +72,7 @@ pub fn check_bola_variant_pair(pfx: &str, v_doc: &JsonValue) -> Result<bool, Tes
     if !b.contains_key("actor_owner") && !b.contains_key("resource_owner") { return Ok(false); }
     let a = b.get("actor_owner").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
     let o = b.get("resource_owner").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    if a.is_empty() || o.is_empty() || a == o { return Err(TestError::assertion(format!("{}: bola.invalid_fixture", pfx))); }
+    if a.is_empty() || o.is_empty() || a == o { return Err(TestError::assertion(format!("{pfx}: bola.invalid_fixture"))); }
     Ok(true)
 }
 
@@ -79,7 +108,7 @@ impl DriftContext {
     pub(crate) fn check_frame_with_mode(&mut self, case_id: &str, frame_json: &str, strict: bool) -> Result<(), TestError> {
         let _ = self.case_map(case_id)?;
         let forbidden = forbidden_writes_of(&self.view, case_id);
-        let doc = parse_json(frame_json).map_err(|e| TestError::assertion(format!("bad frame_json: {}", e)))?;
+        let doc = parse_json(frame_json).map_err(|e| TestError::assertion(format!("bad frame_json: {e}")))?;
         let fmap = doc.as_object().ok_or_else(|| TestError::assertion("frame_json must be object"))?;
         let mut checked = BTreeSet::new();
         let mut all_obs = true;
@@ -100,7 +129,7 @@ impl DriftContext {
                 continue;
             }
             if !has_frame_metrics_entry(obs) { verify_single_frame_obs(&self.contract_id, case_id, res, obs, false)?; }
-            self.mark_read(case_id, &format!("@frame:{}", res));
+            self.mark_read(case_id, &format!("@frame:{res}"));
         }
         let extra: Vec<(String, JsonValue)> = {
             let (al, ab, _) = allowed_write_sets_of(&self.view, case_id);
@@ -134,7 +163,7 @@ impl DriftContext {
 
     fn parse_probe_obs(&mut self, case_id: &str, obs_json: &str, code: &str, msg: &str) -> Result<Option<(BTreeMap<String, JsonValue>, bool)>, TestError> {
         let _ = self.case_map(case_id)?;
-        let doc = parse_json(obs_json).map_err(|e| TestError::assertion(format!("bad obs_json: {}", e)))?;
+        let doc = parse_json(obs_json).map_err(|e| TestError::assertion(format!("bad obs_json: {e}")))?;
         let Some(m) = doc.as_object() else { self.unverified_or_err(case_id, true, code, "object")?; return Ok(None); };
         let strict = m.get("strict").and_then(|v| v.as_bool()) != Some(false);
         if m.get("observed").and_then(|v| v.as_bool()) == Some(false) { self.unverified_or_err(case_id, strict, code, msg)?; return Ok(None); }
@@ -149,19 +178,19 @@ impl DriftContext {
         if !has_s && sw.is_none() { return self.unverified_or_err(case_id, strict, "idempotency.unobserved", "unobserved"); }
         if let Some(fv) = m.get("first").filter(|v| !matches!(v, JsonValue::Null)) { self.check_projection(case_id, &fv.to_json_string())?; }
         let pfx = format!("{}.{}", self.contract_id, case_id);
-        if let (Some(v1), Some(v2)) = (s1, s2) { if has_s && !values_equal(v1, v2) { return Err(TestError::assertion(format!("{}: idempotency.domain_state_mutated", pfx))); } }
+        if let (Some(v1), Some(v2)) = (s1, s2) { if has_s && !values_equal(v1, v2) { return Err(TestError::assertion(format!("{pfx}: idempotency.domain_state_mutated"))); } }
         if let Some(swm) = sw {
             let a2: BTreeSet<&str> = m.get("allowedSecondWrites").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_else(|| DEFAULT_ALLOWED_SECOND_WRITES.iter().copied().collect());
             for (res, wv) in swm {
                 if a2.contains(res.as_str()) || a2.contains(res.split('#').next().unwrap_or(res.as_str())) { continue; }
                 let cnt = wv.as_array().map(|a| a.len() as i64).or_else(|| as_non_neg_int(wv)).unwrap_or(-1);
-                if cnt != 0 { return Err(TestError::assertion(format!("{}: idempotency.duplicate_write '{}'", pfx, res))); }
+                if cnt != 0 { return Err(TestError::assertion(format!("{pfx}: idempotency.duplicate_write '{res}'"))); }
             }
         }
         if let (Some(fm), Some(sm)) = (m.get("first").and_then(|v| v.as_object()), m.get("second").and_then(|v| v.as_object())) {
             for (k, v1) in fm {
                 if !DEFAULT_VOLATILE_KEYS.contains(&k.as_str()) && k != "_frame" && sm.get(k).is_some_and(|v2| !values_equal(v1, v2)) {
-                    return Err(TestError::assertion(format!("{}: idempotency.response_diverged '{}'", pfx, k)));
+                    return Err(TestError::assertion(format!("{pfx}: idempotency.response_diverged '{k}'")));
                 }
             }
         }
@@ -178,23 +207,23 @@ impl DriftContext {
         if has_r {
             let att = m.get("attempts").and_then(as_non_neg_int).unwrap_or(-1);
             if att <= 0 { return self.unverified_or_err(case_id, strict, "seam.unobserved", "unobserved"); }
-            if m.get("retryable").and_then(|v| v.as_bool()) == Some(false) && att > 1 { return Err(TestError::assertion(format!("{}: seam.non_retryable_retried", pfx))); }
-            if m.get("retryable").and_then(|v| v.as_bool()) == Some(true) && att < 2 { return Err(TestError::assertion(format!("{}: seam.retry_missing", pfx))); }
+            if m.get("retryable").and_then(|v| v.as_bool()) == Some(false) && att > 1 { return Err(TestError::assertion(format!("{pfx}: seam.non_retryable_retried"))); }
+            if m.get("retryable").and_then(|v| v.as_bool()) == Some(true) && att < 2 { return Err(TestError::assertion(format!("{pfx}: seam.retry_missing"))); }
             if let Some(ma_v) = m.get("maxAttempts").or_else(|| m.get("max_attempts")) {
                 let ma = as_non_neg_int(ma_v).unwrap_or(-1);
-                if ma < 0 || att > ma { return Err(TestError::assertion(format!("{}: seam.max_attempts_exceeded", pfx))); }
+                if ma < 0 || att > ma { return Err(TestError::assertion(format!("{pfx}: seam.max_attempts_exceeded"))); }
             }
         }
         if has_t {
-            let lw = m.get("lateWrites").or_else(|| m.get("late_writes")).map_or(Some(0), as_non_neg_int).unwrap_or(-1);
+            let lw = m.get("lateWrites").or_else(|| m.get("late_writes")).and_then(as_non_neg_int).unwrap_or(-1);
             if lw < 0 { return self.unverified_or_err(case_id, strict, "seam.unobserved", "unobserved"); }
-            if lw > 0 { return Err(TestError::assertion(format!("{}: seam.timeout_late_write", pfx))); }
+            if lw > 0 { return Err(TestError::assertion(format!("{pfx}: seam.timeout_late_write"))); }
         }
         if has_q {
             let q = m.get("queries").and_then(as_non_neg_int).unwrap_or(-1);
             let mq = m.get("maxQueries").or_else(|| m.get("max_queries")).and_then(as_non_neg_int).unwrap_or(-1);
             if q < 0 || mq < 0 { return self.unverified_or_err(case_id, strict, "queries.unobserved", "unobserved"); }
-            if q > mq { return Err(TestError::assertion(format!("{}: seam.query_budget_exceeded", pfx, ))); }
+            if q > mq { return Err(TestError::assertion(format!("{pfx}: seam.query_budget_exceeded"))); }
         }
         Ok(true)
     }
@@ -228,9 +257,9 @@ impl DriftContext {
 
 pub fn canonical_rust_test_id(c: &str, m: &str, f: &str) -> String {
     let (cc, cm, cf) = (c.trim().replace('-', "_"), m.trim().trim_matches(':'), f.trim());
-    if cm.is_empty() || cm == cc { format!("{}#{}", cc, cf) }
-    else if cm.starts_with(&format!("{}::", cc)) { format!("{}#{}", cm, cf) }
-    else { format!("{}::{}#{}", cc, cm, cf) }
+    if cm.is_empty() || cm == cc { format!("{cc}#{cf}") }
+    else if cm.starts_with(&format!("{cc}::")) { format!("{cm}#{cf}") }
+    else { format!("{cc}::{cm}#{cf}") }
 }
 
 pub fn canonical_test_id(test: &str) -> Result<(String, String, String), TestError> {
@@ -244,9 +273,9 @@ pub fn canonical_test_id(test: &str) -> Result<(String, String, String), TestErr
     }
     let mth = mth.trim();
     if cls.is_empty() || mth.is_empty() || cls.contains('#') || mth.contains('#') {
-        return Err(TestError::harness(format!("invalid test id '{}'", test)));
+        return Err(TestError::harness(format!("invalid test id '{test}'")));
     }
-    Ok((cls.to_string(), mth.to_string(), format!("{}#{}", cls, mth)))
+    Ok((cls.to_string(), mth.to_string(), format!("{cls}#{mth}")))
 }
 
 pub fn parse_list_terse_output(crate_name: &str, list_stdout: &str) -> (Vec<String>, Vec<String>) {
@@ -273,9 +302,9 @@ pub fn parse_list_terse_output(crate_name: &str, list_stdout: &str) -> (Vec<Stri
         } else if clean_crate.is_empty() {
             mod_part.to_string()
         } else {
-            format!("{}::{}", clean_crate, mod_part)
+            format!("{clean_crate}::{mod_part}")
         };
-        let tid = format!("{}#{}", cls, fn_part);
+        let tid = format!("{cls}#{fn_part}");
         classes.insert(cls);
         tests.insert(tid);
     }

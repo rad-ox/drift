@@ -11,7 +11,6 @@ from drift_verify_base import (
     BUDGET_METRICS,
     _budget_metrics_closure_ok,
     _canon_pred_03,
-    _canon_ptr_03,
     _contains_todo,
     _has_approval_blocker,
     _is_unanchored_prose_source,
@@ -20,7 +19,6 @@ from drift_verify_base import (
     tok_str_03 as _tok_str_03,
     unesc_lit_03 as _unesc_lit_03,
 )
-from drift_verify_obs import obs03, red03
 
 
 def _norm_expr_03(raw, pred, side, units, params):
@@ -30,10 +28,14 @@ def _norm_expr_03(raw, pred, side, units, params):
   return {"eq": _norm_num_03(lit, p_typ)}, [], set()
  norm, prefs, caps, conv = {}, [], set(), 1.0
  if "convert_from" in raw:
-  cf = str(raw["convert_from"]); conv = float(units.get(f"{cf}->{p_unit}", 1.0)); norm["convert_from"] = cf; caps.add("unit-conversion/1")
+  cf = str(raw["convert_from"])
+  conv = float(units.get(f"{cf}->{p_unit}", 1.0))
+  norm["convert_from"] = cf
+  caps.add("unit-conversion/1")
  res_p = lambda v, wi=False: (int(rv) if wi else float(rv)) if isinstance(rv := (_tok_str_03(v, params, True) if isinstance(v, str) else v), (int, float)) and not isinstance(rv, bool) else rv
  if isinstance(raw.get("tol"), dict):
-  caps.add("rel-tol/1"); norm["tol"] = {tk: float(res_p(tv)) for tk, tv in raw["tol"].items() if tk in ("abs", "rel")}
+  caps.add("rel-tol/1")
+  norm["tol"] = {tk: float(res_p(tv)) for tk, tv in raw["tol"].items() if tk in ("abs", "rel")}
  if "eq" in raw:
   norm["eq"] = _norm_num_03(_tok_str_03(raw["eq"], params, True) if isinstance(raw["eq"], str) else _unesc_lit_03(raw["eq"]), p_typ)
  wi = bool(pred and p_typ == "int" and conv == 1.0)
@@ -46,18 +48,29 @@ def _norm_expr_03(raw, pred, side, units, params):
   if isinstance(raw.get(sk), list): norm[sk] = [_norm_num_03(_unesc_lit_03(it), p_typ) for it in raw[sk]]
  if isinstance(raw.get("contains"), (list, str)): norm["contains"] = _unesc_lit_03(raw["contains"])
  if isinstance(raw.get("keys"), dict):
-  caps.add("rel-keys-guard/1"); norm["keys"] = {kk: [str(x) for x in kv] for kk, kv in raw["keys"].items() if kk in ("allow", "forbid") and isinstance(kv, list)}
+  caps.add("rel-keys-guard/1")
+  norm["keys"] = {kk: [str(x) for x in kv] for kk, kv in raw["keys"].items() if kk in ("allow", "forbid") and isinstance(kv, list)}
  if isinstance(raw.get("peer"), dict):
   qual = lambda r: r.strip() if r.strip().startswith(("when.", "then.")) else f"{side}.{r.strip()}"
   np: dict[str, Any] = {}
   for pk in ("le", "ge", "eq"):
-   if pk in raw["peer"]: q = qual(str(raw["peer"][pk])); prefs.append(q); np[pk] = q
+   if pk in raw["peer"]:
+    q = qual(str(raw["peer"][pk]))
+    prefs.append(q)
+    np[pk] = q
   if isinstance(raw["peer"].get("sum"), list):
-   caps.add("rel-peer-sum/1"); qs = [qual(str(x)) for x in raw["peer"]["sum"]]; prefs.extend(qs); np["sum"] = qs
+   caps.add("rel-peer-sum/1")
+   qs = [qual(str(x)) for x in raw["peer"]["sum"]]
+   prefs.extend(qs)
+   np["sum"] = qs
   if isinstance(raw["peer"].get("balance"), dict):
-   caps.add("rel-linear-balance/1"); nb = {}
+   caps.add("rel-linear-balance/1")
+   nb = {}
    for bk in ("add", "sub"):
-    if isinstance(raw["peer"]["balance"].get(bk), list): qs = [qual(str(x)) for x in raw["peer"]["balance"][bk]]; prefs.extend(qs); nb[bk] = qs
+    if isinstance(raw["peer"]["balance"].get(bk), list):
+     qs = [qual(str(x)) for x in raw["peer"]["balance"][bk]]
+     prefs.extend(qs)
+     nb[bk] = qs
    np["balance"] = nb
   norm["peer"] = np
  if isinstance(raw.get("series"), dict):
@@ -84,7 +97,7 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
  if not prof_ref:
   return _empty_prof_03()
  st0, prof_doc = _read_p03_stat(profiles_dir / f"{prof_ref}.toml")
- if st0 is None:
+ if st0 is None or prof_doc.get("drift") != "0.3":
   return _empty_prof_03(prof_ref)
  exts = [str(x) for x in (prof_doc.get("extends") or []) if isinstance(x, str)] if isinstance(prof_doc.get("extends"), list) else []
  chain_docs: list[tuple[str, dict[str, Any]]] = []
@@ -93,6 +106,7 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
  for r in exts:
   st_r, doc_r = _read_p03_stat(profiles_dir / f"{r}.toml")
   if st_r is None and not ext_miss: ext_miss = r
+  if st_r is not None and doc_r.get("drift") != "0.3": return _empty_prof_03(r)
   chain_docs.append((r, doc_r))
   chain_stats.append((r, st_r[0] if st_r else None, st_r[1] if st_r else None))
  chain_docs.append((prof_ref, prof_doc))
@@ -111,12 +125,13 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
   for ik, iv in (bp.get("invariants") or {}).items():
    ne, _, _ = _norm_expr_03(iv, t_sch.get(ik), "then", units, {})
    m_inv[ik] = {**m_inv[ik], **ne} if ik in m_inv else ne
-  for bcid, bcm in (bp.get("cases") or {}).items():
-   if isinstance(bcm, dict): tc = dict(bcm); tc["from"] = r if r == prof_ref or "from" not in tc else tc["from"]; m_cases[bcid] = tc
-  for bdid, bdm in (bp.get("decisions") or {}).items():
-   if isinstance(bdm, dict): td = dict(bdm); td["from"] = r if r == prof_ref or "from" not in td else td["from"]; m_decs[bdid] = td
+  for src_k, dst_m in (("cases", m_cases), ("decisions", m_decs)):
+   for eid, em in (bp.get(src_k) or {}).items():
+    if isinstance(em, dict):
+     dst_m[eid] = {**em, "from": r if r == prof_ref or "from" not in em else em["from"]}
   b_ass = bp.get("assurance") if isinstance(bp.get("assurance"), dict) else {}
-  m_risks.update(b_ass.get("risks") or {}); m_ctrls.update(b_ass.get("controls") or {})
+  m_risks.update(b_ass.get("risks") or {})
+  m_ctrls.update(b_ass.get("controls") or {})
   req = bp.get("requires") if isinstance(bp.get("requires"), dict) else {}
   if req.get("proof") and proof_rank_fn(str(req["proof"])) > proof_rank_fn(p_proof): p_proof = str(req["proof"])
   for sc in (req.get("security") or ()):
@@ -130,16 +145,14 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
    else:
     for m in bms:
      if m not in p_bmetrics: p_bmetrics.append(m)
-    p_bmetrics.sort(); p_buds = True
+    p_bmetrics.sort()
+    p_buds = True
   if isinstance(rg := req.get("guards"), dict):
    has_g = True
    if isinstance(rg.get("max_lines"), int) and rg["max_lines"] > 0: g_max = rg["max_lines"] if g_max == 0 or rg["max_lines"] < g_max else g_max
-   for fi in (rg.get("forbid_imports") or ()):
-    if str(fi) not in g_forb: g_forb.append(str(fi))
-   for ft in (rg.get("forbid_touched") or ()):
-    if str(ft) not in g_forb_t: g_forb_t.append(str(ft))
-   for rc_m in (rg.get("require_containment") or ()):
-    if str(rc_m) not in g_cont: g_cont.append(str(rc_m))
+   for rk, dst in (("forbid_imports", g_forb), ("forbid_touched", g_forb_t), ("require_containment", g_cont)):
+    for item in (rg.get(rk) or ()):
+     if str(item) not in dst: dst.append(str(item))
  sch_w_canon = {wk: _canon_pred_03(wp) for wk, wp in w_sch.items()}
  sch_t_canon = {tk: _canon_pred_03(tp) for tk, tp in t_sch.items()}
  obs_proj = {k: _OBS_PTR_RE.sub("", p["ptr"]) for k, p in t_sch.items() if p.get("ptr")}
@@ -147,7 +160,9 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
  inv_0, deps_0, caps_0 = {}, {}, set()
  for ik, iv in m_inv.items():
   ne, pr, cp = _norm_expr_03(iv, t_sch.get(ik), "then", units, {})
-  inv_0[ik] = ne; deps_0.setdefault(f"then.{ik}", []).extend(pr); caps_0.update(cp)
+  inv_0[ik] = ne
+  deps_0.setdefault(f"then.{ik}", []).extend(pr)
+  caps_0.update(cp)
  merged = (units, w_sch, t_sch, sch_w_canon, sch_t_canon, m_inv, m_cases, m_decs, m_risks, m_ctrls, p_proof, p_sec, p_sim, p_buds, p_bmetrics, p_bm_bad, has_g, g_max, g_forb, g_forb_t, g_cont, obs_proj, obs_unit, (inv_0, deps_0, caps_0), ext_miss)
  _PROF_MERGED_03_CACHE[mkey] = merged
  return merged
@@ -341,5 +356,5 @@ def verify_contract_03_toml(raw, path, profiles_dir, canon_fn, ref_fn, proof_ran
  roots = resolve_roots_fn(path)
  reuse_env = canon_fn({"id": cid, "intent": raw.get("intent", ""), "scope": raw.get("scope"), "waived": sorted(waived), "open": clean_open, "profile": prof_clos})
  case_reuse_sigs = {k: canon_fn({"case": beh_cases[k], "cards": {did: {**dm, "cases": [rc for rc in (dm.get("cases") or ()) if rc in act_cids]} for did, dm in loc_decs.items() if k in (dm.get("cases") or ())}}) for k in act_cids}
- return {"drift": "0.3", "id": cid, "digest": "" if prof_missing else beh_dig, "ref": "" if prof_missing else ref_fn(beh_dig), "assurance_digest": "" if prof_missing else assur_dig, "assurance_ref": "" if prof_missing else ref_fn(assur_dig), "approval": st, "approver": str(appr.get("by", "")) if isinstance(appr, dict) and cur_ok else (str(appr.get("by", "")) if has_any_ref else ""), **({"profile_missing": prof_missing} if prof_missing else {}), "profile_proof": p_proof, "profile_security": list(p_sec), "profile_simulation": p_sim, "profile_budgets": p_buds, "profile_budget_metrics": sorted(p_bmetrics), "require_containment": eff_cont, "scope_code": sc_code, "scope_reads": sc_reads, "scope_writes": sc_writes, "invariants": sorted(norm_inv), "cases": {} if prof_missing else beh_cases, "reuse_env": reuse_env, "case_reuse_sigs": case_reuse_sigs, "budgets": res_budgets, "formal": res_formal, "cutover": res_cutover, "risks": res_risks, "controls": res_ctrls, "required_capabilities": sorted(all_caps), "obs": {"proj": dict(obs_proj), "units": dict(units), "unit": dict(obs_unit), "w": sc_writes, "ft": eff_forb_t}, "area_root": roots["source_root"], "shadow_area_root": roots["area_root"], "open_cnt": len(open_m) + sum(1 for d in own_d if d.get("pick", "") == ""), "exec_blk": blk("execution"), "rel_blk": blk("release") or any(isinstance(c, dict) and c.get("status") == "deferred" for c in beh_cases.values())}
+ return {"drift": "0.3", "id": cid, "digest": "" if prof_missing else beh_dig, "ref": "" if prof_missing else ref_fn(beh_dig), "assurance_digest": "" if prof_missing else assur_dig, "assurance_ref": "" if prof_missing else ref_fn(assur_dig), "approval": st, "approver": str(appr.get("by", "")) if isinstance(appr, dict) and cur_ok else (str(appr.get("by", "")) if has_any_ref else ""), **({"profile_missing": prof_missing} if prof_missing else {}), "profile_proof": p_proof, "profile_security": list(p_sec), "profile_simulation": p_sim, "profile_budgets": p_buds, "profile_budget_metrics": sorted(p_bmetrics), "require_containment": eff_cont, "scope_code": sc_code, "scope_reads": sc_reads, "scope_writes": sc_writes, "invariants": sorted(norm_inv), "cases": {} if prof_missing else beh_cases, "decisions": sorted(loc_decs), "reuse_env": reuse_env, "case_reuse_sigs": case_reuse_sigs, "budgets": res_budgets, "formal": res_formal, "cutover": res_cutover, "risks": res_risks, "controls": res_ctrls, "required_capabilities": sorted(all_caps), "obs": {"proj": dict(obs_proj), "units": dict(units), "unit": dict(obs_unit), "w": sc_writes, "ft": eff_forb_t}, "area_root": roots["source_root"], "shadow_area_root": roots["area_root"], "open_cnt": len(open_m) + sum(1 for d in own_d if d.get("pick", "") == ""), "exec_blk": blk("execution"), "rel_blk": blk("release") or any(isinstance(c, dict) and c.get("status") == "deferred" for c in beh_cases.values())}
 

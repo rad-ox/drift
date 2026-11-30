@@ -68,7 +68,7 @@ def _resolve_env():
     if not raw and pk not in ('1', 'true'): return None
     cache_key = f'{pk}\x00{raw}'
     if _env_cache is not None and _env_cache[0] == cache_key: return _env_cache[1]
-    base = _probes.build_env_dict('drift.py@0.11.0', raw, _strip_bom, _ENV_KEYS)
+    base = _probes.build_env_dict('drift.py@0.12.0', raw, _strip_bom, _ENV_KEYS)
     _env_cache = (cache_key, base)
     return base
 
@@ -287,7 +287,7 @@ class DriftContext:
     def __init__(self, contract_id, test_id, cases, level='unit', mutation_override=None):
         if not cases:
             raise ValueError(f'@DriftCase for "{test_id}" requires at least one case id')
-        self.contract_id, self.test_id, self.cases, self.level = contract_id, test_id, list(cases), level or 'unit'
+        self.contract_id, self.test_id, self.cases, self.level = contract_id, test_id, list(dict.fromkeys(cases)), level or 'unit'
         eff_mut = mutation_override if mutation_override is not None else _active_mutation_for(contract_id, self.cases)
         self.view, self.mutation_override = _load_view(contract_id), eff_mut
         self.reads, self._when_reads, self.unobserved_cases, self._input_files, self._obs, self._self_stub, self._mut_hit, self._then_hit = {}, {}, set(), {}, {}, False, False, False
@@ -459,7 +459,7 @@ class DriftContext:
         self._require_tagged(case_id)
         wt = self._when_table(case_id)
         self._when_reads[case_id].update(wt.keys())
-        return _checks.build_projected_input(self.view, wt, base)
+        return _checks.build_projected_input(self.view, wt, base, case_id)
 
     def build_output(self, case_id, base=None):
         self._require_tagged(case_id)

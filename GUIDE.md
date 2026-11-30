@@ -216,7 +216,7 @@ Add the dependency and plugin to `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.11.0</version>
+    <version>0.12.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -226,7 +226,7 @@ Add the dependency and plugin to `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.11.0</version>
+      <version>0.12.0</version>
       <executions>
         <execution>
           <goals>
@@ -253,7 +253,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (such as **MUnit** `FunSuite`), resolve `drift-junit` (`0.11.0`) from local Maven and call `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (such as **MUnit** `FunSuite`), resolve `drift-junit` (`0.12.0`) from local Maven and call `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -317,7 +317,7 @@ DRIFT_STRICT_WHEN=1 drift run --gate -- pytest
 
 ### Other Runtimes (Rust, V, C++20, C#, Godot GDScript, PHP, JUnit 4, COBOL)
 
-All 11 zero-dependency bridges—plus compiled `.plans/<id>.plan.json` zero-binary execution and `drift eval`—are documented in one place: **[docs/bridges.md](docs/bridges.md)**.
+All 11 zero-dependency bridges—plus compiled `drift.bridge-plan/2` (`.plans/<id>.plan.json`) zero-binary execution, `drift eval`, and Free black-box adapter certification (`drift bridge certify`)—are documented in one place: **[docs/bridges.md](docs/bridges.md)**.
 
 ---
 
@@ -325,8 +325,8 @@ All 11 zero-dependency bridges—plus compiled `.plans/<id>.plan.json` zero-bina
 
 Once Level 0–1 is green on your first slices, add only the workflow modules you need:
 
-- **Incremental CI & multi-agent waves (`Pro`):** run only affected tests (`drift select --plan/--cmd/--build-graph`), reuse untouched proofs (`gate --base HEAD`), orient agents with `@recall`, schedule parallel waves (`drift plan --pack ready --active --compile-edges`), and scaffold from OpenAPI/AsyncAPI → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)**.
-- **High-assurance policy & mutation proofs (`Enterprise`):** enforce `[policy]` `pack = "core@1"` with listed `approvers` and `proof = "killed"` (`drift mutants`), cross-contract flow audits (`sweep --flow --simplify`), and OpenSSH-signed release attestations (`gate --attest --ssh-sign --trust-root --as junit`) → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)** & **[docs/workflows/formal-and-regulated.md](docs/workflows/formal-and-regulated.md)**.
+- **Incremental CI & multi-agent waves (`Pro`):** run only affected tests (`drift select --plan/--cmd/--build-graph`), reuse untouched proofs (`gate --base HEAD`), orient agents with `@recall`, schedule parallel waves (`drift plan --pack ready --active --compile-edges`), verify slice boundaries before review (`drift plan --verify-slice`), emit replayable `drift.certificate/1` proofs (`--certificates`), and scaffold from OpenAPI/AsyncAPI → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)**.
+- **High-assurance policy & mutation proofs (`Enterprise`):** enforce `[policy]` `pack = "core@1"` with listed `approvers` and `proof = "killed"` (`drift mutants`), cross-contract flow audits (`sweep --flow --simplify`), conflict relief explanations (`review --base --explain-conflicts`), and OpenSSH-signed release attestations (`gate --attest --ssh-sign --trust-root --as junit`) → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)** & **[docs/workflows/formal-and-regulated.md](docs/workflows/formal-and-regulated.md)**.
 - **Specialized workflows:**
   - **[Shadow Mode & Brownfield Adoption](docs/adopt/existing-repo.md)** (`Free` / `Pro`)
   - **[AI Agents, Hooks & `drift-ask-ui`](docs/adopt/ai-agents.md)** (`Free` / `Pro` / `Enterprise`)

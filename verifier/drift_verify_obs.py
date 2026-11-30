@@ -105,12 +105,26 @@ def obs03(d: dict[str, Any], cs: list[str], sch: str) -> dict[str, Any]:
     return {"observations": d["observations"], "_obs_dec": {k: _env(e) for k, e in d["observations"].items()}}
 
 
-def _cmp(a: Any, b: Any, cv: D = D(1)) -> int | None:
-    a, b = _d(a), _d(b) * cv
-    return None if a.is_nan() or b.is_nan() or not (_nm(a) and _nm(b)) else (a > b) - (a < b)
+def _obs_float(x: Any) -> float:
+    if isinstance(x, D):
+        scale = _dec_scale(x)
+        return float(int(x.scaleb(scale))) / float(10**scale)
+    return float(x)
 
 
-def _eq(o: Any, l: Any, cv: D = D(1), tol: tuple[Any, Any] = (0, 0), exact_scale: bool = False) -> bool:
+def _cmp(a: Any, b: Any, cv: float = 1.0) -> int | None:
+    if cv == 1.0 and isinstance(a, D) and isinstance(b, str):
+        b = D(b)
+    if not (_nm(a) and _nm(b)) or _d(a).is_nan() or _d(b).is_nan():
+        return None
+    if cv != 1.0 or isinstance(a, float) or isinstance(b, float):
+        a, b = _obs_float(a), _obs_float(b) * cv
+        if math.isnan(b):
+            return None
+    return (a > b) - (a < b)
+
+
+def _eq(o: Any, l: Any, cv: float = 1.0, tol: tuple[Any, Any] = (0, 0), exact_scale: bool = False) -> bool:
     if l is None or isinstance(l, bool):
         return o is l
     if isinstance(l, str):
@@ -121,16 +135,18 @@ def _eq(o: Any, l: Any, cv: D = D(1), tol: tuple[Any, Any] = (0, 0), exact_scale
         td = D(l.strip())
         if exact_scale and _dec_scale(o) != _dec_scale(td):
             return False
-        return abs(o - td * cv) <= tol[0] + tol[1] * abs(td * cv)
+        return o == td
     if _nm(l):
-        if not _nm(o):
+        if not _nm(o) or _d(o).is_nan() or _d(l).is_nan():
             return False
-        do, dl = _d(o), _d(l)
-        if do.is_nan() or dl.is_nan():
-            return False
-        if exact_scale and isinstance(o, D) and isinstance(l, int) and not isinstance(l, bool) and _dec_scale(o) != 0:
-            return False
-        return abs(do - dl * cv) <= tol[0] + tol[1] * abs(dl * cv)
+        effective_tol = tol[0] > 0 or tol[1] > 0
+        if not effective_tol and cv == 1.0 and isinstance(l, int) and isinstance(o, (int, D)):
+            return o == l and (not exact_scale or not isinstance(o, D) or _dec_scale(o) == 0)
+        obs, target = _obs_float(o), float(l)
+        scaled = target * cv
+        if not effective_tol or math.isinf(obs) or math.isinf(target):
+            return not effective_tol and obs == scaled
+        return abs(obs - scaled) <= tol[0] + tol[1] * abs(scaled)
     if isinstance(l, list):
         return isinstance(o, list) and len(o) == len(l) and all(_eq(a, b, exact_scale=exact_scale) for a, b in zip(o, l))
     return isinstance(l, dict) and isinstance(o, dict) and o.keys() == l.keys() and all(_eq(o[k], x, exact_scale=exact_scale) for k, x in l.items())
@@ -161,15 +177,19 @@ def _linear_peer(o: Any, add_refs: list[str], sub_refs: list[str], g: Any, has_t
             if po is _ABS or not _nm(po) or _d(po).is_nan():
                 return False
             dst.append(po)
-    if not has_tol and type(o) is int and all(type(x) is int for x in (*adds, *subs)):
-        return o == sum(adds) - sum(subs)
-    if not has_tol and isinstance(o, D) and all(isinstance(x, D) for x in (*adds, *subs)):
-        return o == sum(adds, D(0)) - sum(subs, D(0))
+    if not has_tol and type(o) is int:
+        return all(type(x) is int for x in (*adds, *subs)) and o == sum(adds) - sum(subs)
+    if not has_tol and isinstance(o, D):
+        return all(isinstance(x, D) for x in (*adds, *subs)) and o == sum(adds, D(0)) - sum(subs, D(0))
     obs_n, s_tot, mag = float(o), 0.0, 0.0
     for x in adds:
-        pv = float(x); s_tot += pv; mag += abs(pv)
+        pv = float(x)
+        s_tot += pv
+        mag += abs(pv)
     for x in subs:
-        pv = float(x); s_tot -= pv; mag += abs(pv)
+        pv = float(x)
+        s_tot -= pv
+        mag += abs(pv)
     return abs(obs_n - s_tot) <= float(tol[0]) + float(tol[1]) * mag
 
 
@@ -177,7 +197,10 @@ def _peer(pm: dict[str, Any], o: Any, g: Any, has_tol: bool = False, tol: tuple[
     for k, s in (("le", 1), ("ge", -1)):
         if k in pm:
             po = g(pm[k])
-            if po is _ABS or not (_nm(o) and _nm(po)) or (c := _cmp(o, po)) is None or c * s > 0:
+            if not (_nm(o) and _nm(po)) or _d(o).is_nan() or _d(po).is_nan():
+                return False
+            c = _cmp(o, po) if type(o) is type(po) else _cmp(_obs_float(o), _obs_float(po))
+            if c is None or c * s > 0:
                 return False
     if "eq" in pm:
         po = g(pm["eq"])
@@ -186,7 +209,8 @@ def _peer(pm: dict[str, Any], o: Any, g: Any, has_tol: bool = False, tol: tuple[
         if has_tol:
             if not (_nm(o) and _nm(po)) or _d(o).is_nan() or _d(po).is_nan():
                 return False
-            if abs(_d(o) - _d(po)) > tol[0] + tol[1] * abs(_d(po)):
+            a, b = _obs_float(o), _obs_float(po)
+            if not abs(a - b) <= tol[0] + tol[1] * abs(b):
                 return False
         elif _nm(o) and _nm(po):
             if _d(o) != _d(po) or (exact_scale and isinstance(o, D) and isinstance(po, D) and _dec_scale(o) != _dec_scale(po)):
@@ -203,31 +227,29 @@ def _peer(pm: dict[str, Any], o: Any, g: Any, has_tol: bool = False, tol: tuple[
     return True
 
 
-def _series(sm: dict[str, Any], o: Any, cv: D, has_tol: bool, tol: tuple[Any, Any]) -> bool:
-    if not isinstance(o, list):
+def _series(sm: dict[str, Any], o: Any, cv: float, has_tol: bool, tol: tuple[Any, Any]) -> bool:
+    if not isinstance(o, list) or not all(_nm(x) and _d(x).is_finite() for x in o):
         return False
-    nums: list[D] = []
-    for x in o:
-        if not _nm(x):
-            return False
-        dx = _d(x)
-        if dx.is_nan() or dx.is_infinite():
-            return False
-        nums.append(dx)
+    nums = [_obs_float(x) for x in o]
     if "monotonic" in sm:
-        mono = sm["monotonic"]
-        for i in range(1, len(nums)):
-            a, b = nums[i - 1], nums[i]
-            ok = (a <= b) if mono == "non_decreasing" else (a < b) if mono == "increasing" else (a >= b) if mono == "non_increasing" else (a > b) if mono == "decreasing" else False
-            if not ok:
+        accepts = {"non_decreasing": (-1, 0), "increasing": (-1,), "non_increasing": (0, 1), "decreasing": (1,)}
+        allowed = accepts.get(sm["monotonic"], ())
+        for i, (a, b) in enumerate(zip(o, o[1:])):
+            if type(a) is not type(b):
+                a, b = nums[i], nums[i + 1]
+            if (a > b) - (a < b) not in allowed:
                 return False
     if "sum_total" in sm:
-        v_star = _d(sm["sum_total"]) * cv
-        if abs(sum(nums, D(0)) - v_star) > tol[0] + tol[1] * abs(v_star):
+        # Match V's sequential binary64 sum, not Python's compensated sum.
+        total = 0.0
+        for num in nums:
+            total += num
+        v_star = float(sm["sum_total"]) * cv
+        if not abs(total - v_star) <= tol[0] + tol[1] * abs(v_star):
             return False
     if "step_max_delta" in sm:
-        max_d = _d(sm["step_max_delta"]) * cv + (tol[0] if has_tol else D(0))
-        if any(abs(nums[i] - nums[i - 1]) > max_d for i in range(1, len(nums))):
+        max_d = float(sm["step_max_delta"]) * cv + (tol[0] if has_tol else 0.0)
+        if any(not abs(b - a) <= max_d for a, b in zip(nums, nums[1:])):
             return False
     return True
 
@@ -238,9 +260,9 @@ def _cl(n: dict[str, Any], o: Any, p: str, pres: dict[str, Any], un: dict[str, A
         return "inconclusive"
     if o is _ABS or (_nm(o) and _d(o).is_nan()):
         return "violated"
-    cv = _d(un.get(f"{n['convert_from']}->{pu}", 1)) if n.get("convert_from") and pu else D(1)
+    cv = float(un.get(f"{n['convert_from']}->{pu}", 1)) if n.get("convert_from") and pu else 1.0
     t = n.get("tol")
-    tol = (_d(t.get("abs", 0)) * cv, _d(t.get("rel", 0))) if isinstance(t, dict) else (D(0), D(0))
+    tol = (float(t.get("abs", 0)) * cv, float(t.get("rel", 0))) if isinstance(t, dict) else (0.0, 0.0)
     has_tol = isinstance(t, dict) and (tol[0] > 0 or tol[1] > 0)
     exact_scale = n.get("exact_scale") is True
     if "eq" in n and (n["eq"] is None or o is None) and m != "exact":
@@ -250,13 +272,22 @@ def _cl(n: dict[str, Any], o: Any, p: str, pres: dict[str, Any], un: dict[str, A
             return "violated"
     if ("eq" in n and not _eq(o, n["eq"], cv, tol, exact_scale)) or ("in" in n and not (isinstance(ki, list) and any(_eq(o, x, cv, exact_scale=exact_scale) for x in ki))) or ("not_in" in n and (not isinstance(n["not_in"], list) or any(_eq(o, x, cv, exact_scale=exact_scale) for x in n["not_in"]))):
         return "violated"
+    if "not_in" in n and o is None and m != "exact":
+        return "inconclusive"
     if "contains" in n and not _contains(n["contains"], o, exact_scale):
         return "violated"
-    if (isinstance(n.get("len"), dict) and (not isinstance(o, (str, bytes, list, dict)) or len(o) < n["len"].get("min", 0) or len(o) > n["len"].get("max", len(o)))) or ("prefix" in n and not (isinstance(o, str) and o.startswith(n["prefix"]))) or ("suffix" in n and not (isinstance(o, str) and o.endswith(n["suffix"]))):
+    if (isinstance(n.get("len"), dict) and (not isinstance(o, (str, bytes, list, dict)) or len(o) < n["len"].get("min", 0) or len(o) > n["len"].get("max", len(o)))) or ("prefix" in n and not (isinstance(o, str) and o.startswith(n["prefix"]))) or ("suffix" in n and not (isinstance(o, str) and o.endswith(n["suffix"]))) or (isinstance(k, dict) and not isinstance(o, dict)):
         return "violated"
-    if (isinstance(k, dict) and (not isinstance(o, dict) or ("allow" in k and m == "exact" and any(x not in k["allow"] and v is not _ABS for x, v in o.items())) or ("forbid" in k and _fk(o, k["forbid"])))) or (isinstance(pm, dict) and not _peer(pm, o, g, has_tol, tol, exact_scale)) or (isinstance(sm, dict) and not _series(sm, o, cv, has_tol, tol)):
+    if isinstance(k, dict):
+        if isinstance(k.get("allow"), list) and all(isinstance(x, str) for x in k["allow"]) and m != "exact":
+            return "inconclusive"
+        if (isinstance(k.get("allow"), list) and all(isinstance(x, str) for x in k["allow"]) and any(x not in k["allow"] and v is not _ABS for x, v in o.items())) or (isinstance(k.get("forbid"), list) and all(isinstance(x, str) for x in k["forbid"]) and _fk(o, k["forbid"])):
+            return "violated"
+        if isinstance(k.get("forbid"), list) and all(isinstance(x, str) for x in k["forbid"]) and m != "exact":
+            return "inconclusive"
+    if (isinstance(pm, dict) and not _peer(pm, o, g, has_tol, tol, exact_scale)) or (isinstance(sm, dict) and not _series(sm, o, cv, has_tol, tol)):
         return "violated"
-    return "inconclusive" if isinstance(k, dict) and m != "exact" else "passed"
+    return "passed"
 
 
 def _match_ft(sym: str, pat: str) -> bool:

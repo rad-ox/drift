@@ -8,7 +8,6 @@ import {
   splitResourcePointer,
   writePointer,
 } from './drift_checks.mjs';
-import { tightenThenMapBySumResiduals } from './drift_cli.mjs';
 import { clearUpstreamCache, findTomlInDir, findUpstreamContract, maxSourceMtime, runCaseMutants } from './drift_probes.mjs';
 import { attachBridgePlan } from './drift_ui_collector.mjs';
 import { desugar03Rel } from './drift_ui_recovery.mjs';
@@ -22,7 +21,7 @@ const desugarMap = (m) => Object.fromEntries(Object.entries(m || {}).map(([k, v]
 
 function buildPeerIndex(rawWhenMap, rawThenMap, whenProjections, thenProjections) {
   const whenMap = desugarMap(rawWhenMap);
-  const thenMap = tightenThenMapBySumResiduals(whenMap, desugarMap(rawThenMap), whenProjections, thenProjections);
+  const thenMap = desugarMap(rawThenMap);
   const idx = new Map();
   for (const [wk, wv] of Object.entries(whenMap)) {
     if (isRelationalMap(wv)) continue;
@@ -234,42 +233,73 @@ export function extractProjectionMap(view, side) {
   return out;
 }
 
-const HOMOLOGOUS_PAIRS = new Set([
-  '1:2', '2:1', 'a:b', 'b:a', 'x:y', 'y:x', 'left:right', 'right:left',
-  'src:dst', 'dst:src', 'source:target', 'target:source', 'from:to', 'to:from',
-  'primary:secondary', 'secondary:primary', 'first:second', 'second:first',
-]);
+const HOMOLOGOUS_PAIRS = new Set(['1:2', 'a:b', 'x:y', 'left:right', 'src:dst', 'source:target', 'from:to', 'primary:secondary', 'first:second']);
 
 function isHomologousKey(a, b) {
   if (a === b) return false;
-  const la = a.toLowerCase();
-  const lb = b.toLowerCase();
-  const ta = la.split('_');
-  const tb = lb.split('_');
+  const la = a.toLowerCase(), lb = b.toLowerCase(), ta = la.split('_'), tb = lb.split('_');
   if (ta.length === tb.length && ta.length >= 2) {
-    let diff = 0;
-    let ok = true;
-    for (let i = 0; i < ta.length; i++) {
-      if (ta[i] === tb[i]) continue;
-      diff++;
-      if (!HOMOLOGOUS_PAIRS.has(`${ta[i]}:${tb[i]}`)) ok = false;
-    }
+    let diff = 0, ok = true;
+    for (let i = 0; i < ta.length; i++) if (ta[i] !== tb[i] && (++diff > 1 || (!HOMOLOGOUS_PAIRS.has(`${ta[i]}:${tb[i]}`) && !HOMOLOGOUS_PAIRS.has(`${tb[i]}:${ta[i]}`)))) { ok = false; break; }
     if (ok && diff === 1) return true;
   }
-  return la.length === lb.length && la.length >= 2
-    && la.slice(0, -1) === lb.slice(0, -1)
-    && '12abxy'.includes(la.at(-1)) && '12abxy'.includes(lb.at(-1));
+  return la.length === lb.length && la.length >= 2 && la.slice(0, -1) === lb.slice(0, -1) && '12abxy'.includes(la.at(-1)) && '12abxy'.includes(lb.at(-1));
 }
 
-export function synthesizeViewOutput(view, caseId, base = {}, thenMap = null) {
+function applyBareWitnessAtPtr(dest, src, ptr) {
+  if (!isStr(ptr)) return { ok: false, val: dest };
+  if (ptr === '') return { ok: true, val: cloneJson(src) };
+  if (!ptr.startsWith('/')) return { ok: false, val: dest };
+  const sameKind = (a, b) => (isObj(a) && isObj(b)) || (Array.isArray(a) && Array.isArray(b));
+  if (!sameKind(dest, src)) return { ok: true, val: cloneJson(src) };
+  const segs = ptr.slice(1).split('/').map((s) => (s.includes('~') ? s.replace(/~1/gu, '/').replace(/~0/gu, '~') : s));
+  let curD = dest, curS = src;
+  const setOwn = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i], last = i === segs.length - 1;
+    if (isObj(curS)) {
+      if (!Object.hasOwn(curS, seg)) return { ok: false, val: dest };
+      const sn = curS[seg];
+      if (last || !Object.hasOwn(curD, seg) || !sameKind(curD[seg], sn)) { setOwn(curD, seg, cloneJson(sn)); return { ok: true, val: dest }; }
+      curD = curD[seg]; curS = sn;
+    } else if (Array.isArray(curS) && (seg === '0' || /^[1-9][0-9]*$/u.test(seg))) {
+      const idx = Number(seg);
+      if (idx >= curS.length) return { ok: false, val: dest };
+      const sn = curS[idx], added = curD.length <= idx;
+      while (curD.length <= idx) curD.push(cloneJson(curS[curD.length]));
+      if (added) return { ok: true, val: dest };
+      if (last || !sameKind(curD[idx], sn)) { curD[idx] = cloneJson(sn); return { ok: true, val: dest }; }
+      curD = curD[idx]; curS = sn;
+    } else return { ok: false, val: dest };
+  }
+  return { ok: true, val: dest };
+}
+
+function mergePlanStub(base, stub, pc) {
+  if (!isObj(base) || !Object.keys(base).length) return cloneJson(stub);
+  if ((pc.clauses || []).some((cl) => isObj(cl?.when_peers) && Object.keys(cl.when_peers).length)) return null;
+  const ptrs = isObj(pc.then_pointers) ? Object.values(pc.then_pointers) : [];
+  if (!ptrs.length) return null;
+  let out = cloneJson(base);
+  for (const p of [...new Set(ptrs)].sort((a, b) => a.length - b.length)) {
+    const r = applyBareWitnessAtPtr(out, stub, p);
+    if (!r.ok) return null;
+    out = r.val;
+  }
+  return out;
+}
+
+export function synthesizeViewOutput(view, caseId, base = {}, thenMap = null, allowPlan = null) {
   const pc = view?.__plan?.cases?.[caseId];
-  if (pc?.stub_output && (!isObj(base) || !Object.keys(base).length) && (!thenMap || thenMap === view?.cases?.[caseId]?.then)) {
-    return cloneJson(pc.stub_output);
+  const usePlan = allowPlan === null ? (!thenMap || thenMap === view?.cases?.[caseId]?.then) : Boolean(allowPlan);
+  if (usePlan && pc && 'stub_output' in pc) {
+    const merged = mergePlanStub(base, pc.stub_output, pc);
+    if (merged !== null) return merged;
   }
   const whenProjections = extractProjectionMap(view, 'when');
   const thenProjections = extractProjectionMap(view, 'then');
   const whenMap = desugarMap(view?.cases?.[caseId]?.when);
-  const tbl = tightenThenMapBySumResiduals(whenMap, desugarMap(thenMap || view?.cases?.[caseId]?.then), whenProjections, thenProjections);
+  const tbl = desugarMap(thenMap || view?.cases?.[caseId]?.then);
   let out = cloneJson(isObj(base) ? base : {});
   const peerIdx = buildPeerIndex(whenMap, tbl, whenProjections, thenProjections);
   const peerFn = (ref) => resolveStubPeer(ref, out, peerIdx, whenProjections, thenProjections);
@@ -352,11 +382,21 @@ export function resolveStubCaseId(view, idOrRes, caseIdOrWhen, base, errFn) {
   if (!bestCases.length) errFn(`contract "${idOrRes}" has no case matching when input`);
   if (bestCases.length >= 2) {
     const varsByCase = bestCases.map((c) => {
-      const cm = view.cases[c] || {};
-      const tTbl = cm.then || {};
+      const m = new Map(), pc = (!isObj(base) || !Object.keys(base).length) ? view?.__plan?.cases?.[c] : null;
+      if (Array.isArray(pc?.stub_variants) && pc.stub_variants.length && isObj(pc.then_pointers)) {
+        for (const [, ptr] of Object.entries(pc.then_pointers).sort(([a], [b]) => a.localeCompare(b))) {
+          const vals = [];
+          for (const sv of pc.stub_variants) {
+            const rd = readPointer(sv, ptr, true);
+            if (rd.found && !vals.some((x) => JSON.stringify(x) === JSON.stringify(rd.value))) vals.push(rd.value);
+          }
+          if (!m.has(ptr)) m.set(ptr, JSON.stringify(vals));
+        }
+        return m;
+      }
+      const cm = view.cases[c] || {}, tTbl = cm.then || {};
       const pIdx = buildPeerIndex(cm.when || {}, tTbl, whenProjections, thenProjections);
       const pFn = (ref) => resolveStubPeer(ref, base, pIdx, whenProjections, thenProjections);
-      const m = new Map();
       for (const tk of Object.keys(tTbl).sort()) {
         const ptr = stripRes(thenProjections[tk] || '') || tk;
         if (!m.has(ptr)) m.set(ptr, JSON.stringify(witnessVariants(tTbl[tk], pFn)));
@@ -378,13 +418,14 @@ export function resolveStubCaseId(view, idOrRes, caseIdOrWhen, base, errFn) {
 
 export function synthesizeViewVariants(view, caseId, base = {}) {
   const pc = view?.__plan?.cases?.[caseId];
-  if (Array.isArray(pc?.stub_variants) && pc.stub_variants.length && (!isObj(base) || !Object.keys(base).length)) {
-    return pc.stub_variants.map(cloneJson);
+  if (Array.isArray(pc?.stub_variants) && pc.stub_variants.length) {
+    const merged = pc.stub_variants.map((v) => mergePlanStub(base, v, pc));
+    if (merged.every((x) => x !== null)) return merged;
   }
   const whenProjections = extractProjectionMap(view, 'when');
   const thenProjections = extractProjectionMap(view, 'then');
   const whenMap = desugarMap(view?.cases?.[caseId]?.when);
-  const tbl = tightenThenMapBySumResiduals(whenMap, desugarMap(view?.cases?.[caseId]?.then), whenProjections, thenProjections);
+  const tbl = desugarMap(view?.cases?.[caseId]?.then);
   const peerIdx = buildPeerIndex(whenMap, tbl, whenProjections, thenProjections);
   const peerFn = (ref) => resolveStubPeer(ref, base, peerIdx, whenProjections, thenProjections);
   const keys = Object.keys(tbl).sort();

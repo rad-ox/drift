@@ -21,16 +21,16 @@ def escape_pointer(s: str) -> str: return s.replace('~', '~0').replace('/', '~1'
 def unescape_pointer(s: str) -> str: return s.replace('~1', '/').replace('~0', '~') if '~' in s else s
 def is_array_index(s: str) -> bool: return s == '0' or (s.isdigit() and not s.startswith('0'))
 def is_finite_num(v: Any) -> bool: return not isinstance(v, bool) and (isinstance(v, int) or (isinstance(v, float) and math.isfinite(v)))
-def values_mismatch(a: Any, b: Any) -> bool:
+def values_mismatch(a: Any, b: Any, *, exact: bool = False) -> bool:
     if isinstance(a, bool) or isinstance(b, bool): return type(a) is not type(b) or a != b
     if isinstance(a, (int, float)) or isinstance(b, (int, float)):
         if not (is_finite_num(a) and is_finite_num(b)): return True
-        if isinstance(a, int) and isinstance(b, int): return a != b
+        if exact or (isinstance(a, int) and isinstance(b, int)): return a != b
         if isinstance(a, int) and abs(a) >= (1 << 53): return not b.is_integer() or int(b) != a
         if isinstance(b, int) and abs(b) >= (1 << 53): return not a.is_integer() or int(a) != b
         return abs(float(a) - float(b)) > 1e-9
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) != len(b) or any(values_mismatch(x, y) for x, y in zip(a, b))
-    if isinstance(a, Mapping) and isinstance(b, Mapping): return len(a) != len(b) or any(k not in b or values_mismatch(v, b[k]) for k, v in a.items())
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) != len(b) or any(values_mismatch(x, y, exact=exact) for x, y in zip(a, b))
+    if isinstance(a, Mapping) and isinstance(b, Mapping): return len(a) != len(b) or any(k not in b or values_mismatch(v, b[k], exact=exact) for k, v in a.items())
     return a != b
 
 
@@ -141,7 +141,7 @@ def parse_mutation_manifest_doc(mf, out_t, manifest_id, manifest):
             is_w = isinstance(m.get('path'), str) and m['path'].startswith(f"/cases/{escape_pointer(m['case'])}/when/")
             by_case.setdefault(f"{cid}\x00{m['case']}", []).append({
                 'id': m['id'], 'contract': cid, 'digest': cdig, 'case': m['case'],
-                'path': m['path'], 'after': m['after'], 'is_when': is_w,
+                'path': m['path'], 'after': m['after'], 'rel': m['rel'] if isinstance(m.get('rel'), Mapping) else None, 'is_when': is_w,
                 'segments': parse_mutation_segments(cid, m['case'], m['path'], 'when' if is_w else 'then'),
             })
     return {'file': mf, 'out_t': out_t, 'manifest_id': manifest_id, 'by_case': by_case}

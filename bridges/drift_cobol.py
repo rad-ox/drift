@@ -27,7 +27,7 @@ try:
 except ImportError:
     _checks = _load_sibling("drift_cobol_checks", "drift_cobol_checks.py")
 
-VERSION = "drift_cobol.py@0.11.0"
+VERSION = "drift_cobol.py@0.12.0"
 BRIDGE_RUNTIME_BASELINE = "cobol-85-batch"
 CAPABILITIES = [
     "predicates", "projections", "forbid_keys", "not_in", "case_frames",
@@ -47,8 +47,6 @@ _resolve_peer = _checks._resolve_peer
 _has_key_recursive = _checks._has_key_recursive
 check_value = _checks.check_value
 _verify_cobol_single_frame = _checks._verify_cobol_single_frame
-_unwrap_or_desugar_03 = _checks._unwrap_or_desugar_03
-_scale_03_exp = _checks._scale_03_exp
 
 
 def bridge_capabilities() -> dict[str, Any]:
@@ -79,7 +77,9 @@ def verify_plan_case(
     read_k: list[str] = []
     for cl in pc.get("clauses", []):
         pred, ptr = str(cl.get("pred", "")), str(cl.get("pointer", ""))
-        exp = _scale_03_exp(_unwrap_or_desugar_03(cl.get("constraint", {})), float(cl.get("conv", 1.0)))
+        exp = cl.get("rel")
+        if not isinstance(exp, dict):
+            raise RuntimeError(f"missing precompiled rel in drift.bridge-plan/2 clause {pred}")
         raw_pp = cl.get("peer_pointers") or {}
         pp = {str(k[5:] if str(k).startswith("then.") else k): str(v) for k, v in raw_pp.items()} | {
             str(k): str(v) for k, v in raw_pp.items()
@@ -92,36 +92,23 @@ def verify_plan_case(
         check_value(pred, act, exp, ok_p, observed, pp, we)
         if str(cl.get("clause", "")).startswith("then.") and pred not in read_k:
             read_k.append(pred)
-    _checks.verify_case_write_frames([], list(pc.get("permitted_writes", [])), frames, [])
-    return {"verified": True, "read": read_k}
+    sw = [str(x) for x in plan_doc.get("scope_writes", [])]
+    cw = list(pc.get("permitted_writes", [])) if pc.get("enforces_frame") else None
+    _checks.verify_case_write_frames(sw, cw, frames, read_k)
+    verified = cw is None or all(f"@frame:{r}" in read_k for r in sw)
+    return {"verified": verified, "read": read_k}
 
 
 def verify_case_observation(
-    contract_view: dict[str, Any],
+    plan_doc: dict[str, Any],
     case_id: str,
     observed: dict[str, Any],
     frames: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    if contract_view.get("schema") == "drift.bridge-plan/1":
-        return verify_plan_case(contract_view, case_id, observed, frames)
-    case_def = contract_view.get("cases", {}).get(case_id)
-    if not isinstance(case_def, dict):
-        raise RuntimeError(f"unknown case {case_id}")
-    is_03 = contract_view.get("drift") == "0.3"
-    then_t = case_def.get("then", {})
-    proj_t = contract_view.get("projections", {}).get("then", {})
-    read_k: list[str] = []
-    we = {k: v.get("eq") if isinstance(v, dict) and "eq" in v else v for k, v in case_def.get("when", {}).items()}
-    for k, raw_e in then_t.items():
-        exp = _unwrap_or_desugar_03(raw_e) if is_03 else raw_e
-        ok_p, act = _checks.resolve_observed_field(observed, k, proj_t.get(k, f"/{k}"), exp)
-        check_value(k, act, exp, ok_p, observed, proj_t, we)
-        read_k.append(k)
-    sw = [str(x) for x in contract_view.get("scope", {}).get("writes", [])]
-    cw = case_def.get("writes") if isinstance(case_def.get("writes"), list) else None
-    _checks.verify_case_write_frames(sw, cw, frames, read_k)
-    verified = all(k in read_k for k in then_t) and (cw is None or all(f"@frame:{r}" in read_k for r in sw))
-    return {"verified": verified, "read": read_k}
+    schema = str(plan_doc.get("schema", ""))
+    if schema != "drift.bridge-plan/2":
+        raise RuntimeError(f"unsupported bridge-plan schema {schema!r} (expected drift.bridge-plan/2)")
+    return verify_plan_case(plan_doc, case_id, observed, frames)
 
 
 verify_case = verify_case_observation
@@ -179,7 +166,7 @@ def emit_cobol_proof_shard(
         "deps": "copybook-lock-1",
         "config": "cobc-batch-1",
         "runner": "drift-cobol",
-        "drift": "0.11.0",
+        "drift": "0.12.0",
         "adapter": VERSION,
         "policy": "core@1",
         **(env_meta or {}),

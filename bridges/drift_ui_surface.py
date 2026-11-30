@@ -211,17 +211,20 @@ def check_tuning_and_numeric_rel(pfx: str, key: str, exp: Mapping[str, Any], act
             raise AssertionError(f'{pfx}: invalid approx on then.{key}')
         if abs(float(act) - float(ap)) > at + rt * abs(float(ap)):
             raise AssertionError(f'{pfx}: exp then.{key} approx {ap} (+/- {at + rt * abs(float(ap))}), got {act!r}')
-    if 'balance_fields' in exp:
-        bf = exp['balance_fields']
-        if not isinstance(bf, Mapping): raise AssertionError(f'{pfx}: invalid balance_fields on then.{key}')
-        tot = 0.0
-        for sgn, k_side in ((1.0, 'add'), (-1.0, 'sub')):
-            for ref in (bf.get(k_side) or ()):
+    for op in ('balance_fields', 'sum_fields'):
+        if op not in exp: continue
+        is_sum, ex = op == 'sum_fields', exp[op]
+        if (not isinstance(ex, (list, tuple)) or len(ex) < 2) if is_sum else not isinstance(ex, Mapping):
+            raise AssertionError(f'{pfx}: invalid {op} on then.{key}')
+        tot, mag = 0.0, 0.0
+        for sgn, refs in (((1.0, ex),) if is_sum else ((1.0, ex.get('add') or ()), (-1.0, ex.get('sub') or ()))):
+            for ref in refs:
                 found, pv = peer_of(ref)
-                if not found or not is_num(pv): raise AssertionError(f'{pfx}: missing numeric peer "{ref}" for then.{key}.balance_fields')
-                tot += sgn * float(pv)
-        if not is_num(act) or abs(float(act) - tot) > tol:
-            raise AssertionError(f'{pfx}: exp then.{key} == balance ({tot}), got {act!r}')
+                if not found or not is_num(pv): raise AssertionError(f'{pfx}: missing numeric peer "{ref}" for then.{key}.{op}')
+                tot += sgn * float(pv); mag += abs(float(pv))
+        ptol = ((float(exp['abs_tol']) if 'abs_tol' in exp and is_num(exp['abs_tol']) else 0.0) + (float(exp['rel_tol']) if 'rel_tol' in exp and is_num(exp['rel_tol']) else 0.0) * mag) if ('abs_tol' in exp or 'rel_tol' in exp) else 1e-9
+        if not is_num(act) or abs(float(act) - tot) > ptol:
+            raise AssertionError(f'{pfx}: exp then.{key} == {op} ({tot}), got {act!r}')
     if 'monotonic' in exp or 'step_max_delta' in exp or 'sum_total' in exp:
         if isinstance(act, (list, tuple)) and ('min' in exp or 'max' in exp):
             for v in act:

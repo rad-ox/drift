@@ -8,7 +8,7 @@ import {
   observeUiSequence,
 } from './drift_ui.mjs';
 import { attachBridgePlan, collectPlaywrightSequence, collectUiSequence } from './drift_ui_collector.mjs';
-import { buildWhenEnv, CAPS_03, desugar03Rel, evaluateScenarioMatrix, evaluateTaskRecovery, expandDomain, resolvePeerValue, unwrap03Eq } from './drift_ui_recovery.mjs';
+import { buildWhenEnv, CAPS_03, cloneJson, desugar03Rel, evaluateScenarioMatrix, evaluateTaskRecovery, expandDomain, isFinNum, isObj, isStr, LEAF_KEYS, resolvePeerValue, splitResourcePointer, unwrap03Eq } from './drift_ui_recovery.mjs';
 import { captureSurfaceDom, checkSurfaceKey } from './drift_ui_surface.mjs';
 export {
   adaptComposeSemantics,
@@ -18,26 +18,63 @@ export {
   bindUiEnvironment,
   buildWhenEnv,
   CAPS_03,
+  cloneJson,
   collectPlaywrightSequence,
   collectUiSequence,
   evaluateScenarioMatrix,
   evaluateTaskRecovery,
   expandDomain,
+  isFinNum,
+  isObj,
+  isStr,
   mergePriorInventory,
   observeUiSequence,
   resolvePeerValue,
   resolveSelectedFiles,
   runDriftCli,
+  splitResourcePointer,
   unwrap03Eq,
 };
 
 // Projection, relational domain, and UI view checks for the DRIFT JS bridge.
-export const REL_KEYS = new Set(['min', 'max', 'min_len', 'max_len', 'non_empty', 'le_field', 'ge_field', 'eq_field', 'in', 'not_in', 'sum_fields', 'contains', 'prefix', 'suffix', 'allowed_keys', 'forbid_keys', 'monotonic', 'sum_total', 'step_max_delta', 'approx', 'abs_tol', 'rel_tol', 'balance_fields', 'unit', 'unit_conversion', 'eq', 'len', 'keys', 'peer', 'series', 'tol', 'convert_from']);
+export const REL_KEYS = new Set([...LEAF_KEYS, 'eq', 'len', 'keys', 'peer', 'series', 'tol', 'convert_from']);
+const FRAME_ENTRY_KEYS = new Set(['writes', 'operations', 'events', 'before', 'after', 'observed']);
+
+export function isFrameMetadataEnvelope(v) {
+  if (!isObj(v)) return false;
+  const entries = Object.values(v);
+  if (!entries.length) return true;
+  return entries.every((e) => (typeof e === 'number' && Number.isSafeInteger(e) && e >= 0)
+    || (isObj(e) && Object.keys(e).every((k) => FRAME_ENTRY_KEYS.has(k))));
+}
+
+export function hasKeyRecursive(val, fk, isRoot = true, depth = 0) {
+  if (depth > 64) {
+    throwAssertionError('observation.incomplete: max_depth_exceeded (> 64)');
+  }
+  if (Array.isArray(val)) {
+    return val.some((item) => hasKeyRecursive(item, fk, false, depth + 1));
+  }
+  if (val !== null && typeof val === 'object') {
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== null && proto !== Object.prototype) {
+      throwAssertionError('observation.incomplete: non_traversable_object');
+    }
+    if (val._truncated === true || val.__truncated__ === true) {
+      throwAssertionError('observation.incomplete: truncated_capture');
+    }
+  }
+  if (!isObj(val)) return false;
+  if (Object.hasOwn(val, fk)) return true;
+  for (const [k, v] of Object.entries(val)) {
+    if (isRoot && k === '_frame' && isFrameMetadataEnvelope(v)) continue;
+    if (hasKeyRecursive(v, fk, false, depth + 1)) return true;
+  }
+  return false;
+}
 export const NON_VERIFIED_OP_STATES = new Set(['prepared', 'accepted', 'queued', 'running', 'in_progress', 'partial_failure', 'cancellation_requested', 'unknown']);
 export const TERMINAL_UI_CLAIMS = new Set(['completed', 'complete', 'verified', 'done', 'fulfilled', 'available', 'sent', 'paid', 'approved']);
 
-export const isStr = (v) => typeof v === 'string';
-export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const lowStr = (x) => String(x ?? '').trim().toLowerCase();
 export const escapePointer = (s) => s.replace(/~/gu, '~0').replace(/\//gu, '~1');
 export const unescapePointer = (s) => (s.includes('~') ? s.replace(/~1/gu, '/').replace(/~0/gu, '~') : s);
@@ -54,19 +91,9 @@ export function throwAssertionError(msg) {
 }
 const fail = throwAssertionError;
 
-export function splitResourcePointer(ptr) {
-  if (!isStr(ptr) || !ptr) return ['', ptr];
-  const start = ptr[0] === '/' ? 1 : 0;
-  const col = ptr.indexOf(':/', start);
-  if (col > start && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(ptr.slice(start, col))) {
-    return [ptr.slice(start, col), ptr.slice(col + 1)];
-  }
-  return ['', ptr];
-}
-
-export function readPointer(target, rawPtr) {
+export function readPointer(target, rawPtr, bare = false) {
   if (!isStr(rawPtr)) return { found: false, value: undefined };
-  const [res, ptr] = splitResourcePointer(rawPtr);
+  const [res, ptr] = bare ? ['', rawPtr] : splitResourcePointer(rawPtr);
   let cur = res && isObj(target) && res in target ? target[res] : target;
   if (ptr === '') return { found: true, value: cur };
   if (!ptr.startsWith('/')) return { found: false, value: undefined };
@@ -95,13 +122,6 @@ export function readPointer(target, rawPtr) {
   return { found: true, value: cur };
 }
 
-export function cloneJson(val) {
-  if (Array.isArray(val)) return val.map(cloneJson);
-  return isObj(val) ? Object.fromEntries(Object.entries(val).map(([k, v]) => [k, cloneJson(v)])) : val;
-}
-
-export const isFinNum = (v) => typeof v === 'number' && Number.isFinite(v);
-
 function valuesEqualMode(a, b, exact) {
   if (exact && (typeof a === 'bigint' || typeof b === 'bigint')) {
     if (typeof a === 'bigint' && typeof b === 'bigint') return a === b;
@@ -127,8 +147,8 @@ function valuesEqualMode(a, b, exact) {
 export function valuesEqual(a, b) { return valuesEqualMode(a, b, false); }
 export function valuesEqualExact(a, b) { return valuesEqualMode(a, b, true); }
 
-export function writePointer(target, rawPtr, value) {
-  const [, ptr] = splitResourcePointer(rawPtr);
+export function writePointer(target, rawPtr, value, bare = false) {
+  const [, ptr] = bare ? ['', rawPtr] : splitResourcePointer(rawPtr);
   if (ptr === '') return cloneJson(value);
   if (!isStr(ptr) || !ptr.startsWith('/')) throwError(`invalid RFC 6901 JSON Pointer "${rawPtr}"`);
   const segs = ptr.slice(1).split('/').map(unescapePointer);
@@ -176,12 +196,12 @@ export function applyMutation(tbl, contractId, caseId, ptr, after, sec = 'then',
   return replace(tbl, 0);
 }
 
-export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payload, proj, mutationOverride, whenEnv = null, contract = null) {
+export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payload, proj, mutationOverride, whenEnv = null, contract = null, planConv = null, preDesugared = false) {
   if (!isObj(rawExp)) return false;
   const ks = Object.keys(rawExp);
   if (!ks.length || !ks.every((rk) => REL_KEYS.has(rk))) return false;
   const context = contract ?? payload;
-  const exp = desugar03Rel(rawExp, context?.units ?? {}, context?.schema?.then?.[key]?.unit);
+  const exp = preDesugared ? rawExp : (planConv != null ? desugar03Rel(rawExp, null, null, planConv) : desugar03Rel(rawExp, context?.units ?? {}, context?.schema?.then?.[key]?.unit));
   const pfx = `${contractId}.${caseId}`;
   if ('eq' in exp) {
     const eqFn = ('abs_tol' in exp || 'rel_tol' in exp) ? valuesEqual : valuesEqualExact;
@@ -191,43 +211,37 @@ export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payloa
     }
     if (Object.keys(exp).length === 1) return true;
   }
-  const peerOf = (ref) => resolvePeerValue(ref, payload, proj, whenEnv, readPointer);
+  const rdPeer = (preDesugared || planConv != null) ? ((t, p) => readPointer(t, p, true)) : readPointer;
+  const peerOf = (ref) => resolvePeerValue(ref, payload, proj, whenEnv, rdPeer);
   const actLen = isStr(act) ? Array.from(act).length : (Array.isArray(act) ? act.length : (isObj(act) ? Object.keys(act).length : -1));
   const isSeqTuning = 'monotonic' in exp || 'step_max_delta' in exp || 'sum_total' in exp;
-  const tol = ('abs_tol' in exp && isFinNum(Number(exp.abs_tol)) && Number(exp.abs_tol) >= 0) ? Number(exp.abs_tol) : 1e-9;
+  const hasTol = 'abs_tol' in exp || 'rel_tol' in exp;
+  const at = 'abs_tol' in exp ? Number(exp.abs_tol) : 0, rt = 'rel_tol' in exp ? Number(exp.rel_tol) : 0;
+  const tol = ('abs_tol' in exp && isFinNum(at) && at >= 0) ? at : 1e-9;
   if (!isSeqTuning) {
-    if ('min' in exp && (!isFinNum(act) || !isFinNum(Number(exp.min)) || act + 1e-9 < Number(exp.min))) {
-      fail(`${pfx}: expected then.${key}>=${exp.min}, got ${JSON.stringify(act)}`);
-    }
-    if ('max' in exp && (!isFinNum(act) || !isFinNum(Number(exp.max)) || act - 1e-9 > Number(exp.max))) {
-      fail(`${pfx}: expected then.${key}<=${exp.max}, got ${JSON.stringify(act)}`);
-    }
+    if ('min' in exp && (!isFinNum(act) || !isFinNum(Number(exp.min)) || act + 1e-9 < Number(exp.min))) fail(`${pfx}: then.${key}<${exp.min}`);
+    if ('max' in exp && (!isFinNum(act) || !isFinNum(Number(exp.max)) || act - 1e-9 > Number(exp.max))) fail(`${pfx}: then.${key}>${exp.max}`);
   }
   if ('approx' in exp) {
     const ap = Number(exp.approx);
-    const at = 'abs_tol' in exp ? Number(exp.abs_tol) : 0;
-    const rt = 'rel_tol' in exp ? Number(exp.rel_tol) : 0;
-    if (!isFinNum(act) || !isFinNum(ap) || (!('abs_tol' in exp) && !('rel_tol' in exp)) || !isFinNum(at) || at < 0 || !isFinNum(rt) || rt < 0) {
-      fail(`${pfx}: invalid approx on then.${key}`);
-    }
+    if (!isFinNum(act) || !isFinNum(ap) || !hasTol || !isFinNum(at) || at < 0 || !isFinNum(rt) || rt < 0) fail(`${pfx}: invalid approx on then.${key}`);
     const rad = at + rt * Math.abs(ap);
-    if (!isFinNum(rad) || Math.abs(act - ap) > rad) {
-      fail(`${pfx}: expected then.${key} approx ${ap} (+/- ${rad}), got ${JSON.stringify(act)}`);
-    }
+    if (!isFinNum(rad) || Math.abs(act - ap) > rad) fail(`${pfx}: then.${key} outside approx ${ap} (+/- ${rad})`);
   }
-  if ('balance_fields' in exp) {
-    if (!isObj(exp.balance_fields)) fail(`${pfx}: invalid balance_fields on then.${key}`);
-    let bal = 0;
-    for (const [sgn, side] of [[1, 'add'], [-1, 'sub']]) {
-      for (const ref of (exp.balance_fields[side] || [])) {
+  for (const op of ['balance_fields', 'sum_fields']) {
+    if (!(op in exp)) continue;
+    const isSum = op === 'sum_fields', expr = exp[op];
+    if (isSum ? (!Array.isArray(expr) || expr.length < 2) : !isObj(expr)) fail(`${pfx}: invalid ${op} on then.${key}`);
+    let bal = 0, mag = 0;
+    for (const [sgn, side] of (isSum ? [[1, expr]] : [[1, expr.add || []], [-1, expr.sub || []]])) {
+      for (const ref of side) {
         const pr = peerOf(ref);
-        if (!pr.found || !isFinNum(pr.value)) fail(`${pfx}: missing numeric peer "${ref}" for then.${key}.balance_fields`);
-        bal += sgn * pr.value;
+        if (!pr.found || !isFinNum(pr.value)) fail(`${pfx}: missing numeric peer "${ref}" for then.${key}.${op}`);
+        bal += sgn * pr.value; mag += Math.abs(pr.value);
       }
     }
-    if (!isFinNum(act) || !isFinNum(bal) || Math.abs(act - bal) > tol) {
-      fail(`${pfx}: expected then.${key} == balance (${bal}), got ${JSON.stringify(act)}`);
-    }
+    const pTol = hasTol ? ((isFinNum(at) ? at : 0) + (isFinNum(rt) ? rt : 0) * mag) : 1e-9;
+    if (!isFinNum(act) || !isFinNum(bal) || Math.abs(act - bal) > pTol) fail(`${pfx}: then.${key} != ${op} (${bal})`);
   }
   if ('min_len' in exp && (actLen < 0 || actLen < Number(exp.min_len))) {
     fail(`${pfx}: expected len(then.${key})>=${exp.min_len}, got ${actLen}`);
@@ -261,37 +275,18 @@ export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payloa
   if ('allowed_keys' in exp) {
     if (!isObj(act) || !Array.isArray(exp.allowed_keys)) fail(`${pfx}: expected object and allowed_keys list for then.${key}`);
     for (const k of Object.keys(act)) {
-      if (act === payload && k === '_frame' && isObj(act[k])) continue;
+      if (act === payload && k === '_frame' && isFrameMetadataEnvelope(act[k])) continue;
       if (!exp.allowed_keys.includes(k)) fail(`${pfx}: unexpected key "${k}" on then.${key}`);
     }
   }
   if ('forbid_keys' in exp) {
     if (!isObj(act)) fail(`${pfx}: expected object for then.${key}.forbid_keys`);
-    const hasKeyRec = (v, fk, root = true) => Array.isArray(v)
-      ? v.some((x) => hasKeyRec(x, fk, false))
-      : (isObj(v) && (Object.hasOwn(v, fk) || Object.entries(v).some(([ck, cv]) => !(root && ck === '_frame' && fk !== '_frame' && isObj(cv)) && hasKeyRec(cv, fk, false))));
     if (Array.isArray(exp.forbid_keys)) {
       for (const fk of exp.forbid_keys.map(String)) {
-        if (hasKeyRec(act, fk, act === payload)) fail(`${pfx}: forbidden key "${fk}" present on then.${key}`);
+        if (hasKeyRecursive(act, fk, act === payload)) fail(`${pfx}: forbidden key "${fk}" present on then.${key}`);
       }
-    } else if (!hasKeyRec(act, String(exp.forbid_keys), act === payload)) {
+    } else if (!hasKeyRecursive(act, String(exp.forbid_keys), act === payload)) {
       fail(`${pfx}: drop-forbid-key mutant killed on then.${key}.forbid_keys`);
-    }
-  }
-  if ('sum_fields' in exp) {
-    if (!Array.isArray(exp.sum_fields) || exp.sum_fields.length < 2) {
-      fail(`${pfx}: invalid sum_fields on then.${key}`);
-    }
-    let sum = 0;
-    for (const ref of exp.sum_fields) {
-      const pr = peerOf(ref);
-      if (!pr.found || !isFinNum(pr.value)) {
-        fail(`${pfx}: missing numeric peer "${ref}" for then.${key}.sum_fields`);
-      }
-      sum += pr.value;
-    }
-    if (!isFinNum(act) || !isFinNum(sum) || Math.abs(act - sum) > 1e-9) {
-      fail(`${pfx}: expected then.${key} == sum(${exp.sum_fields.join('+')}) (${sum}), got ${JSON.stringify(act)}`);
     }
   }
   if ('contains' in exp) {
@@ -315,20 +310,13 @@ export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payloa
       }
     }
   }
-  if ('monotonic' in exp) {
-    const mode = String(exp.monotonic);
-    if (!Array.isArray(act) || !act.length || !act.every(isFinNum)) fail(`${pfx}: expected non-empty numeric array for then.${key}.monotonic`);
+  if ('monotonic' in exp || 'step_max_delta' in exp) {
+    const mode = 'monotonic' in exp ? String(exp.monotonic) : null, d = 'step_max_delta' in exp ? Number(exp.step_max_delta) : null;
+    if (!Array.isArray(act) || !act.length || !act.every(isFinNum) || (d !== null && (!isFinNum(d) || d <= 0))) fail(`${pfx}: invalid numeric sequence for then.${key}`);
     for (let i = 1; i < act.length; i++) {
       const p = act[i - 1], c = act[i];
-      const ok = mode === 'non_decreasing' ? p - tol <= c : mode === 'strictly_increasing' ? p + tol < c : mode === 'non_increasing' ? p + tol >= c : mode === 'strictly_decreasing' ? p - tol > c : false;
-      if (!ok) fail(`${pfx}: expected then.${key}.monotonic=${mode}, violated at index ${i} (${p} -> ${c})`);
-    }
-  }
-  if ('step_max_delta' in exp) {
-    const d = Number(exp.step_max_delta);
-    if (!isFinNum(d) || d <= 0 || !Array.isArray(act) || !act.length || !act.every(isFinNum)) fail(`${pfx}: invalid or non-numeric sequence for then.${key}.step_max_delta=${exp.step_max_delta}`);
-    for (let i = 1; i < act.length; i++) {
-      if (Math.abs(act[i] - act[i - 1]) > d + tol) fail(`${pfx}: expected then.${key}.step_max_delta<=${d}, observed step ${Math.abs(act[i] - act[i - 1])} at index ${i}`);
+      if (mode !== null && !(mode === 'non_decreasing' ? p - tol <= c : mode === 'strictly_increasing' ? p + tol < c : mode === 'non_increasing' ? p + tol >= c : mode === 'strictly_decreasing' ? p - tol > c : false)) fail(`${pfx}: monotonic=${mode} violated at ${i}`);
+      if (d !== null && Math.abs(c - p) > d + tol) fail(`${pfx}: step_max_delta<=${d} violated at ${i}`);
     }
   }
   if ('sum_total' in exp) {
@@ -347,8 +335,8 @@ export function checkRelationalLeaf(contractId, caseId, key, rawExp, act, payloa
   return true;
 }
 
-export function evalCompiledPlanCase(contractId, caseId, planCase, payload, seen = null) {
-  return evalPlanCaseImpl(contractId, caseId, planCase, payload, seen, escapePointer, readPointer, checkRelationalLeaf, throwAssertionError);
+export function evalCompiledPlanCase(contractId, caseId, planCase, payload, seen = null, whenObs = null, mutRel = null, skipPreds = null) {
+  return evalPlanCaseImpl(contractId, caseId, planCase, payload, seen, escapePointer, readPointer, checkRelationalLeaf, throwAssertionError, whenObs, mutRel, skipPreds);
 }
 
 export function checkProjectedLeaf(contractId, caseId, key, exp, payload, proj, mutationOverride, withAt, missMsg, whenEnv = null, contract = null) {
@@ -363,37 +351,28 @@ export function checkProjectedLeaf(contractId, caseId, key, exp, payload, proj, 
       }
     }
   };
-  if (key in proj) {
-    const ptr = proj[key];
+  const ptr = key in proj ? proj[key] : null;
+  const isKeyGuard = isObj(exp) && (Array.isArray(exp.allowed_keys) || 'forbid_keys' in exp || isObj(exp.keys));
+  let act;
+  if (ptr !== null) {
     let res = readPointer(tPay, ptr);
     if (!res.found && tPay !== payload) res = readPointer(payload, ptr);
-    if (!res.found) {
-      bumpUnverifiable();
-      fail(`${pfx}: missing projected path "${ptr}" for then.${key}`);
-    }
-    if (isUiObs && exp !== null && (res.value === null || res.value === undefined || (res.value === '' && typeof exp === 'string' && exp !== ''))) {
-      bumpUnverifiable();
-      fail(`${pfx}: unverifiable then.${key}: unmeasured value at "${ptr}"`);
-    }
-    if (checkRelationalLeaf(contractId, caseId, key, exp, res.value, payload, proj, mutationOverride, whenEnv, contract)) return;
-    if (!valuesEqual(res.value, exp)) {
-      fail(`${pfx}: expected then.${key}=${JSON.stringify(exp)}${withAt ? ` at "${ptr}"` : ''}, got ${JSON.stringify(res.value)}`);
-    }
-    return;
+    if (!res.found) { bumpUnverifiable(); fail(`${pfx}: missing projected path "${ptr}" for then.${key}`); }
+    act = res.value;
+  } else if (isKeyGuard) {
+    act = isObj(payload) && Object.hasOwn(payload, key) ? payload[key] : payload;
+  } else if (isObj(tPay) && key in tPay) {
+    act = tPay[key];
+  } else {
+    bumpUnverifiable();
+    fail(`${pfx}: ${missMsg} then.${key}`);
   }
-  if (isObj(tPay) && key in tPay) {
-    if (isUiObs && exp !== null && (tPay[key] === null || tPay[key] === undefined)) {
-      bumpUnverifiable();
-      fail(`${pfx}: unverifiable then.${key}: unmeasured value`);
-    }
-    if (checkRelationalLeaf(contractId, caseId, key, exp, tPay[key], payload, proj, mutationOverride, whenEnv, contract)) return;
-    if (!valuesEqual(tPay[key], exp)) {
-      fail(`${pfx}: expected then.${key}=${JSON.stringify(exp)}, got ${JSON.stringify(tPay[key])}`);
-    }
-    return;
+  if (isUiObs && exp !== null && (act == null || (ptr !== null && act === '' && typeof exp === 'string' && exp !== ''))) {
+    bumpUnverifiable();
+    fail(`${pfx}: unverifiable then.${key}: unmeasured value${ptr !== null ? ` at "${ptr}"` : ''}`);
   }
-  bumpUnverifiable();
-  fail(`${pfx}: ${missMsg} then.${key}`);
+  if (checkRelationalLeaf(contractId, caseId, key, exp, act, payload, proj, mutationOverride, whenEnv, contract)) return;
+  if (!valuesEqual(act, exp)) fail(`${pfx}: expected then.${key}=${JSON.stringify(exp)}${ptr !== null && withAt ? ` at "${ptr}"` : ''}, got ${JSON.stringify(act)}`);
 }
 
 function computeUnobservedControls(controls, thenTable, proj) {

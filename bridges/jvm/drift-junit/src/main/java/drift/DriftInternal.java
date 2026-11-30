@@ -5,20 +5,18 @@ import static java.nio.file.Files.*;
 import static drift.DriftViewChecks.badArg;
 import static drift.DriftViewChecks.badState;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 final class DriftInternal {
     private static final Map<Path, Map<String, Path>> TOML_DIR_CACHE = new ConcurrentHashMap<>();
     private static final Map<Path, Long> PROFILE_MTIME_CACHE = new ConcurrentHashMap<>();
     private static final Set<Path> BATCH_WARMED_DIRS = ConcurrentHashMap.newKeySet();
-    private static final Map<String, Map<String, Object>> AUTO_BATCH_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, Optional<Map<String, Object>>> PLAN_CACHE = new ConcurrentHashMap<>();
+    static final Map<String, Map<String, Object>> AUTO_BATCH_CACHE = new ConcurrentHashMap<>();
+    static final Map<String, Optional<Map<String, Object>>> PLAN_CACHE = new ConcurrentHashMap<>();
     private static final Map<Path, Map<String, UpstreamMatch>> UPSTREAM_CACHE = new ConcurrentHashMap<>();
     private static volatile String cachedCliKey;
     private static volatile String cachedCli;
@@ -52,143 +50,120 @@ final class DriftInternal {
         return false;
     }
 
-    static Map<String, Object> loadPlan(String contract) {
-        if (Drift.mutationRun()) return null;
-        String dir = Drift.resolvedDir();
-        if (dir == null || dir.isBlank()) return null;
-        return PLAN_CACHE.computeIfAbsent(dir + "\u0000" + contract, ignored -> {
-            Path p = Path.of(dir, ".plans", contract + ".plan.json");
-            if (isRegularFile(p)) {
+    private static boolean validPlan(Map<?, ?> pm, Map<String, Object> v) {
+        return pm != null && v != null && "drift.bridge-plan/2".equals(pm.get("schema"))
+                && pm.get("digest") instanceof String d && !d.isBlank()
+                && (d.equals(v.get("digest")) || d.equals(v.get("ref")));
+    }
+
+    static void cacheBatchPlans(Path plansDir) {
+        if (!isDirectory(plansDir)) return;
+        try (Stream<Path> ps = list(plansDir)) {
+            ps.filter(p -> p.getFileName().toString().endsWith(".plan.json")).forEach(p -> {
+                String fn = p.getFileName().toString(), cid = fn.substring(0, fn.length() - 10);
                 try {
-                    if (Json.read(p) instanceof Map<?, ?> m && "drift.bridge-plan/1".equals(m.get("schema"))) {
-                        return Optional.of(map(m, p.toString()));
+                    if (Json.read(p) instanceof Map<?, ?> pm && validPlan(pm, AUTO_BATCH_CACHE.get(cid))) {
+                        PLAN_CACHE.put("\u0000" + cid, Optional.of(map(pm, p.toString())));
                     }
-                } catch (IOException | RuntimeException ignored2) {
-                }
-            }
-            return Optional.empty();
-        }).orElse(null);
+                } catch (IOException | RuntimeException ignored) {}
+            });
+        } catch (IOException ignored) {}
+    }
+
+    static Map<String, Object> loadPlan(String contract) {
+        String d = Drift.resolvedDir();
+        try {
+            return loadPlan(contract, d == null || d.isBlank() ? AUTO_BATCH_CACHE.get(contract) : Drift.view(contract));
+        } catch (RuntimeException ignored) { return null; }
+    }
+
+    static Map<String, Object> loadPlan(String contract, Map<String, Object> view) {
+        if (view == null) return null;
+        String d = Drift.resolvedDir();
+        Map<String, Object> plan = d == null || d.isBlank()
+                ? PLAN_CACHE.getOrDefault("\u0000" + contract, Optional.empty()).orElse(null)
+                : PLAN_CACHE.computeIfAbsent(d + "\u0000" + contract, k -> {
+                    Path p = Path.of(d, ".plans", contract + ".plan.json");
+                    try {
+                        if (isRegularFile(p) && Json.read(p) instanceof Map<?, ?> m && "drift.bridge-plan/2".equals(m.get("schema")))
+                            return Optional.of(map(m, p.toString()));
+                    } catch (IOException | RuntimeException ignored) {}
+                    return Optional.empty();
+                }).orElse(null);
+        return validPlan(plan, view) ? plan : null;
     }
 
     static String fileSignature(Path abs) {
         try {
-            long size = size(abs);
-            long mtime = getLastModifiedTime(abs).toMillis();
-            return (size > 65536 ? "L:" : "S:") + mtime + ":" + size;
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot stat input file " + abs, e);
-        }
+            long sz = size(abs);
+            return (sz > 65536 ? "L:" : "S:") + getLastModifiedTime(abs).toMillis() + ":" + sz;
+        } catch (IOException e) { throw new UncheckedIOException("cannot stat input file " + abs, e); }
     }
 
     static String sha256File(Path abs) {
         try {
-            byte[] raw = readAllBytes(abs);
-            byte[] norm = normalizeBytes(raw);
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return "sha256:" + HexFormat.of().formatHex(md.digest(norm));
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot hash input file " + abs, e);
-        } catch (NoSuchAlgorithmException e) {
-            throw badState(e);
-        }
+            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(normalizeBytes(readAllBytes(abs))));
+        } catch (IOException e) { throw new UncheckedIOException("cannot hash input file " + abs, e);
+        } catch (NoSuchAlgorithmException e) { throw badState(e); }
     }
 
     private static byte[] normalizeBytes(byte[] raw) {
-        boolean hasCrlf = false;
+        boolean crlf = false;
         for (int i = 0; i < raw.length; i++) {
-            if (raw[i] == 0) {
-                return raw;
-            }
-            if (raw[i] == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') {
-                hasCrlf = true;
-            }
+            if (raw[i] == 0) return raw;
+            if (raw[i] == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') crlf = true;
         }
-        if (!hasCrlf) {
-            return raw;
-        }
+        if (!crlf) return raw;
         byte[] tmp = new byte[raw.length];
         int pos = 0;
         for (int i = 0; i < raw.length; i++) {
-            if (raw[i] == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') {
-                tmp[pos++] = '\n';
-                i++;
-            } else {
-                tmp[pos++] = raw[i];
-            }
+            if (raw[i] == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') { tmp[pos++] = '\n'; i++; }
+            else tmp[pos++] = raw[i];
         }
-        byte[] out = new byte[pos];
-        System.arraycopy(tmp, 0, out, 0, pos);
-        return out;
+        return Arrays.copyOf(tmp, pos);
     }
 
     record MutationOverride(
-            String contract, String caseId, String path, Object value, boolean isWhen, String[] segments) {
+            String contract, String caseId, String path, Object value, boolean isWhen, String[] segments, Map<String, Object> rel) {
         static MutationOverride of(String contract, String caseId, String path, Object value) {
-            String escaped = escape(caseId);
-            String whenPrefix = "/cases/" + escaped + "/when/";
-            boolean isWhen = path.startsWith(whenPrefix);
-            String section = isWhen ? "when" : "then";
-            String prefix = isWhen ? whenPrefix : "/cases/" + escaped + "/then/";
-            if (!path.startsWith(prefix)) {
-                throw badArg("mutation path " + path + " is outside "
-                        + contract + "." + caseId + "." + section);
-            }
-            String[] rawSegments = path.substring(prefix.length()).split("/", -1);
-            if (rawSegments.length == 0 || rawSegments[0].isEmpty()) {
-                throw badArg("mutation path " + path + " has no " + section + " leaf");
-            }
-            String[] unescaped = new String[rawSegments.length];
-            for (int i = 0; i < rawSegments.length; i++) {
-                unescaped[i] = unescape(rawSegments[i]);
-            }
-            return new MutationOverride(contract, caseId, path, value, isWhen, unescaped);
+            return of(contract, caseId, path, value, null);
         }
 
-        Map<String, Object> apply(Map<String, Object> then) {
-            return replace(then, segments, 0);
+        static MutationOverride of(String contract, String caseId, String path, Object value, Map<String, Object> rel) {
+            String esc = caseId.replace("~", "~0").replace("/", "~1");
+            String wp = "/cases/" + esc + "/when/";
+            boolean isWhen = path.startsWith(wp);
+            String sec = isWhen ? "when" : "then", pfx = isWhen ? wp : "/cases/" + esc + "/then/";
+            if (!path.startsWith(pfx)) throw badArg("mutation path " + path + " is outside " + contract + "." + caseId + "." + sec);
+            String[] segs = path.substring(pfx.length()).split("/", -1);
+            if (segs.length == 0 || segs[0].isEmpty()) throw badArg("mutation path " + path + " has no " + sec + " leaf");
+            for (int i = 0; i < segs.length; i++) segs[i] = segs[i].replace("~1", "/").replace("~0", "~");
+            return new MutationOverride(contract, caseId, path, value, isWhen, segs, rel);
         }
 
-        Map<String, Object> applyWhen(Map<String, Object> when) {
-            return replace(when, segments, 0);
-        }
+        Map<String, Object> apply(Map<String, Object> then) { return replace(then, segments, 0); }
+
+        Map<String, Object> applyWhen(Map<String, Object> when) { return replace(when, segments, 0); }
 
         private Map<String, Object> replace(Map<String, Object> table, String[] segs, int index) {
             String key = segs[index];
-            if (!table.containsKey(key)) {
-                throw badArg("mutation path has no predicate " + key);
-            }
+            if (!table.containsKey(key)) throw badArg("mutation path has no predicate " + key);
             Map<String, Object> copy = new HashMap<>(table);
-            if (index == segs.length - 1) {
-                copy.put(key, value);
+            if (index == segs.length - 1) { copy.put(key, value); return copy; }
+            if (index == 0 && segs.length == 2 && value instanceof Map<?, ?> sw
+                    && table.containsKey(segs[1]) && sw.containsKey(key) && sw.containsKey(segs[1])) {
+                copy.put(key, sw.get(key));
+                copy.put(segs[1], sw.get(segs[1]));
                 return copy;
             }
-            if (index == 0 && segs.length == 2 && value instanceof Map<?, ?> swapMap
-                    && table.containsKey(segs[1]) && swapMap.containsKey(key) && swapMap.containsKey(segs[1])) {
-                copy.put(key, swapMap.get(key));
-                copy.put(segs[1], swapMap.get(segs[1]));
-                return copy;
-            }
-            Object nested = table.get(key);
-            if (!(nested instanceof Map<?, ?> raw)) {
-                throw badArg("mutation path crosses a non-table value at " + key);
-            }
+            if (!(table.get(key) instanceof Map<?, ?> raw)) throw badArg("mutation path crosses a non-table value at " + key);
             Map<String, Object> child = new HashMap<>();
-            for (Map.Entry<?, ?> entry : raw.entrySet()) {
-                if (!(entry.getKey() instanceof String childKey)) {
-                    throw badArg("mutation path crosses a table with a non-string key");
-                }
-                child.put(childKey, entry.getValue());
+            for (Map.Entry<?, ?> e : raw.entrySet()) {
+                if (!(e.getKey() instanceof String ck)) throw badArg("mutation path crosses a table with a non-string key");
+                child.put(ck, e.getValue());
             }
             copy.put(key, replace(child, segs, index + 1));
             return copy;
-        }
-
-        private static String escape(String value) {
-            return value.replace("~", "~0").replace("/", "~1");
-        }
-
-        private static String unescape(String value) {
-            return value.replace("~1", "/").replace("~0", "~");
         }
     }
 
@@ -205,30 +180,19 @@ final class DriftInternal {
     private static long maxSourceMtime(Path cur, Path tomlFile) {
         long max = 0L;
         try {
-            if (tomlFile != null && isRegularFile(tomlFile)) {
-                max = getLastModifiedTime(tomlFile).toMillis();
-            }
-            Path pDir = cur.resolve(".drift").resolve("profiles");
-            long profMax = PROFILE_MTIME_CACHE.computeIfAbsent(pDir, dir -> {
-                long pmMax = 0L;
+            if (tomlFile != null && isRegularFile(tomlFile)) max = getLastModifiedTime(tomlFile).toMillis();
+            long profMax = PROFILE_MTIME_CACHE.computeIfAbsent(cur.resolve(".drift").resolve("profiles"), dir -> {
+                long m = 0L;
                 if (isDirectory(dir)) {
                     try (Stream<Path> s = list(dir)) {
-                        for (Path pf : s.filter(p -> p.getFileName().toString().endsWith(".toml")).toList()) {
-                            long pm = getLastModifiedTime(pf).toMillis();
-                            if (pm > pmMax) {
-                                pmMax = pm;
-                            }
-                        }
-                    } catch (IOException ignored) {
-                    }
+                        for (Path pf : s.filter(p -> p.getFileName().toString().endsWith(".toml")).toList())
+                            m = Math.max(m, getLastModifiedTime(pf).toMillis());
+                    } catch (IOException ignored) {}
                 }
-                return pmMax;
+                return m;
             });
-            if (profMax > max) {
-                max = profMax;
-            }
-        } catch (IOException ignored) {
-        }
+            max = Math.max(max, profMax);
+        } catch (IOException ignored) {}
         return max;
     }
 
@@ -243,214 +207,104 @@ final class DriftInternal {
                 return batchHit;
             }
         }
-        Path cur = targetJson != null
-                ? targetJson.toAbsolutePath().normalize().getParent()
-                : Path.of("").toAbsolutePath().normalize();
-        String userHome = System.getProperty("user.home", "");
-        String localBinCli = userHome.isBlank()
-                ? ""
-                : Path.of(userHome, ".local", "bin", "drift").toString();
-        String localAppData = System.getenv("LOCALAPPDATA");
-        if ((localAppData == null || localAppData.isBlank()) && !userHome.isBlank()) {
-            localAppData = Path.of(userHome, "AppData", "Local").toString();
-        }
-        String winBinCli = (localAppData == null || localAppData.isBlank())
-                ? ""
-                : Path.of(localAppData, "Programs", "drift", "bin", "drift.exe").toString();
+        Path cur = (targetJson != null ? targetJson.toAbsolutePath().normalize().getParent() : Path.of("").toAbsolutePath().normalize());
+        String home = System.getProperty("user.home", ""), localBin = home.isBlank() ? "" : Path.of(home, ".local", "bin", "drift").toString();
+        String app = System.getenv("LOCALAPPDATA");
+        if ((app == null || app.isBlank()) && !home.isBlank()) app = Path.of(home, "AppData", "Local").toString();
+        String winBin = app == null || app.isBlank() ? "" : Path.of(app, "Programs", "drift", "bin", "drift.exe").toString();
         while (cur != null) {
-            Path resolvedCandidate = null;
+            Path rc = null;
             if (targetJson != null) {
-                if (isRegularFile(targetJson)) {
-                    resolvedCandidate = targetJson;
-                }
+                if (isRegularFile(targetJson)) rc = targetJson;
             } else {
-                for (Path rel : List.of(
-                        Path.of(".drift", "resolved", contract + ".json"),
-                        Path.of(".drift", "views", contract + ".json"),
-                        Path.of(".drift-work", "resolved", contract + ".json"),
-                        Path.of("target", "drift", "resolved", contract + ".json"))) {
-                    Path candidate = cur.resolve(rel);
-                    if (isRegularFile(candidate)) {
-                        resolvedCandidate = candidate;
-                        break;
-                    }
+                for (Path rel : List.of(Path.of(".drift", "resolved", contract + ".json"), Path.of(".drift", "views", contract + ".json"),
+                        Path.of(".drift-work", "resolved", contract + ".json"), Path.of("target", "drift", "resolved", contract + ".json"))) {
+                    Path c = cur.resolve(rel);
+                    if (isRegularFile(c)) { rc = c; break; }
                 }
             }
-            Path tomlFile = null;
-            Path contractsDir = cur.resolve(".drift").resolve("contracts");
-            if (isDirectory(contractsDir)) {
-                Path direct = contractsDir.resolve(contract + ".toml");
-                if (isRegularFile(direct)) {
-                    tomlFile = direct;
-                } else {
-                    Map<String, Path> idx = TOML_DIR_CACHE.computeIfAbsent(contractsDir, dir -> {
+            Path tf = null, cd = cur.resolve(".drift").resolve("contracts");
+            if (isDirectory(cd)) {
+                Path direct = cd.resolve(contract + ".toml");
+                if (isRegularFile(direct)) tf = direct;
+                else {
+                    Path m = TOML_DIR_CACHE.computeIfAbsent(cd, dir -> {
                         Map<String, Path> map = new HashMap<>();
-                        try (Stream<Path> walk = walk(dir)) {
-                            walk.filter(Files::isRegularFile)
-                                    .filter(p -> p.getFileName().toString().endsWith(".toml"))
-                                    .sorted()
-                                    .forEach(p -> {
-                                        String fn = p.getFileName().toString();
-                                        map.putIfAbsent(fn.substring(0, fn.length() - 5), p);
-                                    });
-                        } catch (IOException ignored) {
-                                                    }
+                        try (Stream<Path> w = walk(dir)) {
+                            w.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().endsWith(".toml")).sorted().forEach(p -> {
+                                String fn = p.getFileName().toString();
+                                map.putIfAbsent(fn.substring(0, fn.length() - 5), p);
+                            });
+                        } catch (IOException ignored) {}
                         return Collections.unmodifiableMap(map);
-                    });
-                    Path match = idx.get(contract);
-                    if (match != null && isRegularFile(match)) {
-                        tomlFile = match;
-                    }
+                    }).get(contract);
+                    if (m != null && isRegularFile(m)) tf = m;
                 }
             }
-            if (targetJson != null && tomlFile == null) {
-                if (exists(cur.resolve(".drift")) || exists(cur.resolve(".git"))) {
-                    return null;
-                }
+            if (targetJson != null && tf == null) {
+                if (exists(cur.resolve(".drift")) || exists(cur.resolve(".git"))) return null;
                 cur = cur.getParent();
                 continue;
             }
-            boolean resolvedFresh = false;
-            if (resolvedCandidate != null) {
-                if (tomlFile == null) {
-                    resolvedFresh = true;
-                } else {
-                    try {
-                        long rcMtime = getLastModifiedTime(resolvedCandidate).toMillis();
-                        long srcMtime = maxSourceMtime(cur, tomlFile);
-                        resolvedFresh = rcMtime >= srcMtime;
-                    } catch (IOException ignored) {
-                        resolvedFresh = true;
-                    }
-                }
+            boolean fresh = false;
+            if (rc != null) {
+                if (tf == null) fresh = true;
+                else try { fresh = getLastModifiedTime(rc).toMillis() >= maxSourceMtime(cur, tf); } catch (IOException ignored) { fresh = true; }
             }
-            if (resolvedFresh) {
-                try {
-                    return map(Json.read(resolvedCandidate), resolvedCandidate.toString());
-                } catch (IOException e) {
-                    throw new UncheckedIOException("cannot read the resolved view " + resolvedCandidate, e);
-                }
-            }
-            if (tomlFile != null) {
-                String envCli = System.getenv("DRIFT_CLI");
-                String envTrimmed = envCli == null ? "" : envCli.trim();
-                String cliKey = envTrimmed + "\u0000" + cur;
-                List<String> clis = new ArrayList<>(5);
-                if (cliKey.equals(cachedCliKey) && cachedCli != null) {
-                    clis.add(cachedCli);
-                }
-                if (!envTrimmed.isEmpty() && !clis.contains(envTrimmed)) {
-                    clis.add(envTrimmed);
-                }
-                Path buildCli = cur.resolve(".build").resolve("drift");
-                if (isRegularFile(buildCli)) {
-                    String s = buildCli.toString();
-                    if (!clis.contains(s)) {
-                        clis.add(s);
-                    }
-                }
-                if (!clis.contains("drift")) {
-                    clis.add("drift");
-                }
-                for (String pathCand : List.of(localBinCli, winBinCli)) {
-                    if (!pathCand.isBlank() && !clis.contains(pathCand) && isRegularFile(Path.of(pathCand))) {
-                        clis.add(pathCand);
-                    }
-                }
-                boolean batchWarm = targetJson == null && !BATCH_WARMED_DIRS.add(contractsDir);
+            if (fresh) return readView(rc);
+            if (tf != null) {
+                String env = System.getenv("DRIFT_CLI"), et = env == null ? "" : env.trim(), ck = et + "\u0000" + cur;
+                Set<String> clis = new LinkedHashSet<>();
+                if (ck.equals(cachedCliKey) && cachedCli != null) clis.add(cachedCli);
+                if (!et.isEmpty()) clis.add(et);
+                Path bc = cur.resolve(".build").resolve("drift");
+                if (isRegularFile(bc)) clis.add(bc.toString());
+                clis.add("drift");
+                for (String pc : List.of(localBin, winBin)) if (!pc.isBlank() && isRegularFile(Path.of(pc))) clis.add(pc);
+                boolean batch = targetJson == null && !BATCH_WARMED_DIRS.add(cd);
                 for (String cli : clis) {
-                    if (batchWarm) {
-                        Path tmpOut = null;
+                    if (batch) {
+                        Path tmp = null;
                         try {
-                            tmpOut = createTempDirectory("drift-resolved-");
-                            Process bp = new ProcessBuilder(
-                                            cli, "show", contractsDir.toString(), "--out", tmpOut.toString())
-                                    .directory(cur.toFile())
-                                    .start();
+                            tmp = createTempDirectory("drift-resolved-");
+                            Process bp = new ProcessBuilder(cli, "show", cd.toString(), "--out", tmp.toString()).directory(cur.toFile()).start();
                             bp.getInputStream().readAllBytes();
                             bp.waitFor();
-                            try (Stream<Path> stream = list(tmpOut)) {
-                                stream.filter(p -> p.getFileName().toString().endsWith(".json")).forEach(p -> {
+                            try (Stream<Path> s = list(tmp)) {
+                                s.filter(p -> p.getFileName().toString().endsWith(".json")).forEach(p -> {
                                     String fn = p.getFileName().toString();
-                                    String cid = fn.substring(0, fn.length() - 5);
-                                    try { AUTO_BATCH_CACHE.put(cid, map(Json.read(p), p.toString())); } catch (IOException ignored) {}
+                                    try { AUTO_BATCH_CACHE.put(fn.substring(0, fn.length() - 5), map(Json.read(p), p.toString())); } catch (IOException ignored) {}
                                 });
                             }
-                            Path plansDir = tmpOut.resolve(".plans");
-                            if (isDirectory(plansDir)) {
-                                try (Stream<Path> ps = list(plansDir)) {
-                                    ps.filter(p -> p.getFileName().toString().endsWith(".plan.json")).forEach(p -> {
-                                        String fn = p.getFileName().toString();
-                                        String cid = fn.substring(0, fn.length() - 10);
-                                        try { PLAN_CACHE.put("\u0000" + cid, Optional.of(map(Json.read(p), p.toString()))); } catch (IOException ignored) {}
-                                    });
-                                }
-                            }
-                            Map<String, Object> warmed = AUTO_BATCH_CACHE.get(contract);
-                            if (warmed != null) {
-                                cachedCliKey = cliKey;
-                                cachedCli = cli;
-                                return warmed;
-                            }
+                            cacheBatchPlans(tmp.resolve(".plans"));
+                            Map<String, Object> w = AUTO_BATCH_CACHE.get(contract);
+                            if (w != null) { cachedCliKey = ck; cachedCli = cli; return w; }
                         } catch (IOException | InterruptedException ignored) {
                         } finally {
-                            if (tmpOut != null) {
-                                try (Stream<Path> s = walk(tmpOut)) {
-                                    s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> { try { deleteIfExists(p); } catch (IOException ignored) {} });
-                                } catch (IOException ignored) {}
-                            }
+                            if (tmp != null) try (Stream<Path> s = walk(tmp)) { s.sorted(Comparator.reverseOrder()).forEach(p -> { try { deleteIfExists(p); } catch (IOException ignored) {} }); } catch (IOException ignored) {}
                         }
                     }
                     try {
-                        Process p = new ProcessBuilder(cli, "show", tomlFile.toString(), "--as", "json")
-                                .directory(cur.toFile())
-                                .start();
+                        Process p = new ProcessBuilder(cli, "show", tf.toString(), "--as", "json").directory(cur.toFile()).start();
                         String out = new String(p.getInputStream().readAllBytes(), UTF_8);
                         if (p.waitFor() == 0 && !out.isBlank()) {
-                            cachedCliKey = cliKey;
-                            cachedCli = cli;
-                            Map<String, Object> parsed = map(Json.parse(out), tomlFile.toString());
-                            Path resolvedDir = cur.resolve(".drift").resolve("resolved");
-                            Path viewsDir = cur.resolve(".drift").resolve("views");
-                            Path cacheTarget = targetJson != null
-                                    ? targetJson
-                                    : (resolvedCandidate != null
-                                            ? resolvedCandidate
-                                            : (isDirectory(resolvedDir)
-                                                    ? resolvedDir.resolve(contract + ".json")
-                                                    : (isDirectory(viewsDir) ? viewsDir.resolve(contract + ".json") : null)));
-                            if (cacheTarget != null) {
-                                try {
-                                    createDirectories(cacheTarget.getParent());
-                                    writeString(cacheTarget, out, UTF_8);
-                                } catch (IOException ignored) {
-                                                                    }
-                            }
+                            cachedCliKey = ck; cachedCli = cli;
+                            Map<String, Object> parsed = map(Json.parse(out), tf.toString());
+                            Path rDir = cur.resolve(".drift").resolve("resolved"), vDir = cur.resolve(".drift").resolve("views");
+                            Path ct = targetJson != null ? targetJson : (rc != null ? rc : (isDirectory(rDir) ? rDir.resolve(contract + ".json") : (isDirectory(vDir) ? vDir.resolve(contract + ".json") : null)));
+                            if (ct != null) try { createDirectories(ct.getParent()); writeString(ct, out, UTF_8); } catch (IOException ignored) {}
                             return parsed;
                         }
-                    } catch (IOException | InterruptedException ignored) {
-                                            }
+                    } catch (IOException | InterruptedException ignored) {}
                 }
             }
-            if (resolvedCandidate != null) {
-                try {
-                    return map(Json.read(resolvedCandidate), resolvedCandidate.toString());
-                } catch (IOException e) {
-                    throw new UncheckedIOException("cannot read the resolved view " + resolvedCandidate, e);
-                }
-            }
-            if (targetJson != null && (exists(cur.resolve(".drift")) || exists(cur.resolve(".git")))) {
-                return null;
-            }
+            if (rc != null) return readView(rc);
+            if (targetJson != null && (exists(cur.resolve(".drift")) || exists(cur.resolve(".git")))) return null;
             cur = cur.getParent();
         }
-        if (targetJson != null) {
-            return null;
-        }
-        UpstreamMatch upstream = findUpstreamContract(contract);
-        if (upstream != null) {
-            return upstream.view();
-        }
+        if (targetJson != null) return null;
+        UpstreamMatch up = findUpstreamContract(contract);
+        if (up != null) return up.view();
         throw badState("system property " + Drift.RESOLVED + " is not set");
     }
 
@@ -467,51 +321,37 @@ final class DriftInternal {
             }
             cur = cur.getParent();
         }
-        if (foundDir == null) {
-            return null;
-        }
+        if (foundDir == null) return null;
         Map<String, UpstreamMatch> idx = UPSTREAM_CACHE.computeIfAbsent(foundDir, upDir -> {
             Map<String, UpstreamMatch> map = new HashMap<>();
             try (Stream<Path> list = list(upDir)) {
                 for (Path fp : list.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                     try {
-                        Object raw = Json.read(fp);
-                        if (!(raw instanceof Map<?, ?> doc)) {
-                            continue;
-                        }
+                        if (!(Json.read(fp) instanceof Map<?, ?> doc)) continue;
                         String area = doc.get("area") instanceof String a ? a : "";
                         List<?> cts = "boundary".equals(doc.get("kind")) && doc.get("contracts") instanceof List<?> l
-                                ? l
-                                : (doc.get("id") instanceof String ? List.of(doc) : List.of());
+                                ? l : (doc.get("id") instanceof String ? List.of(doc) : List.of());
                         for (Object item : cts) {
-                            if (!(item instanceof Map<?, ?> cm)) {
-                                continue;
-                            }
+                            if (!(item instanceof Map<?, ?> cm)) continue;
                             UpstreamMatch hit = new UpstreamMatch(map(cm, fp.toString()), fp);
                             String cid = cm.get("id") instanceof String s ? s : "";
                             if (!cid.isEmpty()) {
                                 map.putIfAbsent(cid, hit);
-                                if (!area.isEmpty()) {
-                                    map.putIfAbsent(area + ":" + cid, hit);
-                                }
+                                if (!area.isEmpty()) map.putIfAbsent(area + ":" + cid, hit);
                             }
                             if (cm.get("scope") instanceof Map<?, ?> sc) {
-                                List<Object> resList = new ArrayList<>();
-                                if (sc.get("out") instanceof List<?> o) resList.addAll(o);
-                                if (sc.get("writes") instanceof List<?> w) resList.addAll(w);
-                                if (sc.get("reads") instanceof List<?> rd) resList.addAll(rd);
-                                for (Object r : resList) {
-                                    String rs = String.valueOf(r);
-                                    String base = rs.split("#", 2)[0];
-                                    map.putIfAbsent(rs, hit);
-                                    if (!base.isEmpty()) {
-                                        map.putIfAbsent(base, hit);
+                                for (String sk : List.of("out", "writes", "reads")) {
+                                    if (sc.get(sk) instanceof List<?> sl) {
+                                        for (Object r : sl) {
+                                            String rs = String.valueOf(r), base = rs.split("#", 2)[0];
+                                            map.putIfAbsent(rs, hit);
+                                            if (!base.isEmpty()) map.putIfAbsent(base, hit);
+                                        }
                                     }
                                 }
                             }
                         }
-                    } catch (IOException | RuntimeException ignored) {
-                    }
+                    } catch (IOException | RuntimeException ignored) {}
                 }
             } catch (IOException ignored) {
             }
@@ -521,17 +361,18 @@ final class DriftInternal {
         return direct != null ? direct : idx.get(idOrRes.split("#", 2)[0]);
     }
 
-    static Map<String, Object> load(String contract, String dir) {
-        Path file = Path.of(dir, contract + ".json");
-        Map<String, Object> synced = autoResolveTarget(contract, file.toAbsolutePath().normalize());
-        if (synced != null && contract.equals(synced.get("id"))) {
-            return synced;
-        }
+    private static Map<String, Object> readView(Path file) {
         try {
             return map(Json.read(file), file.toString());
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read the resolved view " + file, e);
         }
+    }
+
+    static Map<String, Object> load(String contract, String dir) {
+        Path file = Path.of(dir, contract + ".json");
+        Map<String, Object> synced = autoResolveTarget(contract, file.toAbsolutePath().normalize());
+        return synced != null && contract.equals(synced.get("id")) ? synced : readView(file);
     }
 
     @SuppressWarnings("unchecked")
@@ -540,6 +381,40 @@ final class DriftInternal {
             return (Map<String, Object>) m;
         }
         throw badState(where + " is not a JSON object");
+    }
+
+    private static boolean sameKind(Object a, Object b) {
+        return (a instanceof Map<?, ?> && b instanceof Map<?, ?>) || (a instanceof List<?> && b instanceof List<?>);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Object applyWitnessAtPtr(Object dest, Object src, String ptr) {
+        if (ptr == null || !ptr.startsWith("/")) return ptr != null && ptr.isEmpty() ? Json.cloneJsonValue(src) : dest;
+        if (!sameKind(dest, src)) return Json.cloneJsonValue(src);
+        String[] segs = ptr.substring(1).split("/", -1);
+        Object curD = dest, curS = src;
+        for (int i = 0; i < segs.length; i++) {
+            String seg = Json.unescapePointer(segs[i]);
+            boolean last = i == segs.length - 1;
+            if (curS instanceof Map<?, ?> sm) {
+                if (!sm.containsKey(seg)) return dest;
+                Object sn = sm.get(seg);
+                Map<String, Object> dm = (Map<String, Object>) curD;
+                if (last || !dm.containsKey(seg) || !sameKind(dm.get(seg), sn)) { dm.put(seg, Json.cloneJsonValue(sn)); return dest; }
+                curD = dm.get(seg); curS = sn;
+            } else if (curS instanceof List<?> sl && Json.isArrayIndexSegment(seg)) {
+                int idx = Integer.parseInt(seg);
+                if (idx < 0 || idx >= sl.size()) return dest;
+                Object sn = sl.get(idx);
+                List<Object> dl = (List<Object>) curD;
+                boolean added = dl.size() <= idx;
+                while (dl.size() <= idx) dl.add(Json.cloneJsonValue(sl.get(dl.size())));
+                if (added) return dest;
+                if (last || !sameKind(dl.get(idx), sn)) { dl.set(idx, Json.cloneJsonValue(sn)); return dest; }
+                curD = dl.get(idx); curS = sn;
+            } else return dest;
+        }
+        return dest;
     }
 
     static List<Map<String, Object>> cartesianDomain(Map<String, ? extends List<?>> domains) {

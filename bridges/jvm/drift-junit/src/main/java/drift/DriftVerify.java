@@ -351,35 +351,20 @@ final class DriftVerify {
         return val;
     }
 
-    private static Object normalizeIterator(Iterator<?> it) {
-        return normalizeIterator(it, false);
-    }
-
     private static Object normalizeIterator(Iterator<?> it, boolean asMap) {
         List<Object> items = new ArrayList<>();
-        while (it.hasNext()) {
-            items.add(it.next());
-        }
+        it.forEachRemaining(items::add);
         return normalizeItems(items, asMap);
     }
 
     private static Object normalizeItems(List<Object> items, boolean asMap) {
-        if (items.isEmpty()) {
-            return asMap ? Map.of() : List.of();
-        }
+        if (items.isEmpty()) return asMap ? Map.of() : List.of();
         if (asMap || items.stream().allMatch(DriftVerify::isPairLike)) {
             Map<String, Object> map = new LinkedHashMap<>();
-            for (Object item : items) {
-                Object[] kv = extractPair(item);
-                map.put(String.valueOf(kv[0]), normalizeValue(kv[1]));
-            }
+            for (Object item : items) { Object[] kv = extractPair(item); map.put(String.valueOf(kv[0]), normalizeValue(kv[1])); }
             return map;
         }
-        List<Object> out = new ArrayList<>(items.size());
-        for (Object item : items) {
-            out.add(normalizeValue(item));
-        }
-        return out;
+        return items.stream().map(DriftVerify::normalizeValue).toList();
     }
 
     static Map<String, String> projectionMap(String contract, String side) {
@@ -387,23 +372,31 @@ final class DriftVerify {
         return view.get("projections") instanceof Map<?, ?> ? DriftStubs.extractProjectionMap(view, side) : Map.of();
     }
 
-    @SuppressWarnings("unchecked")
+    static Map<String, String> planWhenPointers(Drift.Case c, Map<String, Object> effThen) {
+        if (Drift.mutationRun() || !matchesStoredCase(c, effThen)) return null;
+        Map<String, Object> p = DriftInternal.loadPlan(c.contract());
+        if (p == null || !(p.get("cases") instanceof Map<?, ?> cs) || !(cs.get(c.id()) instanceof Map<?, ?> pc)
+                || !(pc.get("when_pointers") instanceof Map<?, ?> wp) || wp.isEmpty()) return null;
+        Map<String, String> out = new LinkedHashMap<>();
+        wp.forEach((k, v) -> { if (k instanceof String ks && v instanceof String vs) out.put(ks, vs); });
+        return out;
+    }
+
+    static boolean matchesStoredCase(Drift.Case c, Map<String, Object> effThen) {
+        try {
+            Map<String, Object> v = Drift.view(c.contract());
+            if (!(v.get("cases") instanceof Map<?, ?> cs) || !(cs.get(c.id()) instanceof Map<?, ?> cm)) return false;
+            Object st = cm.containsKey("then") ? cm.get("then") : Map.of(), sw = cm.containsKey("when") ? cm.get("when") : Map.of();
+            return Objects.equals(effThen, st) && Objects.equals(c.whenRaw(), sw);
+        } catch (RuntimeException ex) { return false; }
+    }
+
     static Map<String, Object> buildOutput(Drift.Case c, Map<String, Object> base) {
         Drift.recordSelfStub(c.contract());
-        Map<String, String> whenProj = c.projectionMap("when");
-        Map<String, String> thenProj = c.projectionMap("then");
-        Map<String, Object> peerIdx = ExecutionContext.buildPeerIndex(c.whenRaw(), c.thenRaw(), whenProj, thenProj);
-        Object out = cloneJsonValue(base == null ? Map.of() : base);
-        for (Map.Entry<String, Object> e : c.thenRaw().entrySet()) {
-            String key = e.getKey();
-            Object w = DriftStubs.witnessVariants(e.getValue(), out, peerIdx, whenProj, thenProj).get(0);
-            if (thenProj.containsKey(key)) {
-                out = writeJsonPointer(out, thenProj.get(key), w);
-            } else if (out instanceof Map<?, ?> m) {
-                ((Map<String, Object>) m).put(key, w);
-            }
-        }
-        return out instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        if (!Drift.mutationRun() && matchesStoredCase(c, c.thenRaw()))
+            return DriftStubs.buildStubForView(Drift.view(c.contract()), c.contract(), c.id(), base);
+        Map<String, String> wp = c.projectionMap("when"), tp = c.projectionMap("then");
+        return DriftStubs.synthesizeMap(c.thenRaw(), ExecutionContext.buildPeerIndex(c.whenRaw(), c.thenRaw(), wp, tp), wp, tp, base, true);
     }
 
     static <V> void checkAdverse(
@@ -416,7 +409,8 @@ final class DriftVerify {
                     "checkAdverse for " + c.contract() + "." + c.id()
                             + " requires non-empty variants and an execute callback");
         }
-        Map<String, String> whenProj = c.projectionMap("when");
+        Map<String, String> pwp = planWhenPointers(c, c.thenRaw());
+        Map<String, String> whenProj = pwp != null ? pwp : c.projectionMap("when");
         String pfx = c.contract() + "." + c.id();
         IN_ADVERSE.set(Boolean.TRUE);
         try {
@@ -426,7 +420,7 @@ final class DriftVerify {
                     for (Map.Entry<String, Object> we : c.whenRaw().entrySet()) {
                         String wk = we.getKey();
                         String ptr = whenProj.getOrDefault(wk, "/" + wk.replace("~", "~0").replace("/", "~1"));
-                        PointerLookup rd = readJsonPointer(variant, ptr);
+                        PointerLookup rd = readJsonPointer(variant, ptr, pwp != null);
                         if (rd.found() && !valuesEqual(rd.value(), we.getValue())) {
                             throw fail(c.contract() + "." + c.id() + ".when." + wk
                                     + " fixture mismatch: expected " + we.getValue() + ", got " + rd.value());
@@ -490,17 +484,10 @@ final class DriftVerify {
             }
         }
         if (exp.containsKey("not_in")) {
-            if (actual == null) {
-                throw fail(pfx + ": expected non-null value for then." + key + ".not_in");
-            }
-            Object niObj = exp.get("not_in");
-            if (niObj instanceof List<?> forbiddenList) {
-                if (forbiddenList.stream().anyMatch(item -> valuesEqual(actual, item))) {
-                    throw fail(pfx + ": forbidden value " + actual + " in then." + key + ".not_in " + forbiddenList);
-                }
-            } else if (!valuesEqual(actual, niObj)) {
-                throw fail(pfx + ": pick-forbidden-value mutant on then." + key + ".not_in killed");
-            }
+            if (actual == null) throw fail(pfx + ": expected non-null value for then." + key + ".not_in");
+            Object ni = exp.get("not_in");
+            if (ni instanceof List<?> fl ? fl.stream().anyMatch(x -> valuesEqual(actual, x)) : !valuesEqual(actual, ni))
+                throw fail(pfx + ": forbidden value " + actual + " in then." + key + ".not_in");
         }
         return false;
     }
@@ -524,7 +511,7 @@ final class DriftVerify {
         out.put("capabilities", new ArrayList<>(new TreeSet<>(CAPABILITIES)));
         out.put("runtime_baseline", "java-25-lts");
         out.put("schema", "drift.bridge-capabilities/1");
-        out.put("version", "0.11.0");
+        out.put("version", "0.12.0");
         return out;
     }
 

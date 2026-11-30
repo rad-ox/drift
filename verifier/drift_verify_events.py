@@ -65,16 +65,16 @@ def validate_event_line_impl(line: str) -> dict[str, Any]:
         and bool(ID_RE.match(doc["contract"]))
         and isinstance(cases, list)
         and bool(cases)
-        and len(set(cases)) == len(cases)
         and all(isinstance(c, str) and bool(ID_RE.match(c)) for c in cases)
+        and (schema != "0.3" or len(set(cases)) == len(cases))
         and isinstance(doc["level"], str)
-        and bool(WORD_RE.match(doc["level"]))
+        and bool(WORD_RE.fullmatch(doc["level"]))
         and doc["outcome"] in OUTCOMES
         and isinstance(read_cases, list)
-        and len(set(read_cases)) == len(read_cases)
         and all(isinstance(r, str) and r in cases for r in read_cases)
-        and (digest == "" or (isinstance(digest, str) and bool(DIGEST_RE.match(digest))))
-        and (schema == "" or schema == "0.3")
+        and (schema != "0.3" or len(set(read_cases)) == len(read_cases))
+        and ("digest" not in doc or (isinstance(digest, str) and bool(DIGEST_RE.fullmatch(digest))))
+        and ("schema" not in doc or schema == "0.3")
         and isinstance(capabilities, list)
         and all(isinstance(cp, str) and bool(cp.strip()) for cp in capabilities)
     )
@@ -158,6 +158,7 @@ def load_proof_events_impl(
     events_paths: list[Path],
     area_root: Path | None = None,
     target_run_id: str = "",
+    include_sim: bool = False,
 ) -> tuple[Any, ...]:
     shards = _discover_jsonl_shards(events_paths)
     events: list[dict[str, Any]] = []
@@ -261,7 +262,7 @@ def load_proof_events_impl(
     form_recs, form_errs = load_formal_receipts_impl(events_paths, _decode_no_dup_keys)
     par_recs, par_errs = load_parity_receipts_impl(events_paths, _decode_no_dup_keys)
     mig_recs, mig_errs = load_migration_receipts_impl(events_paths, _decode_no_dup_keys)
-    _, sim_errs = load_simulation_receipts_impl(events_paths, _decode_no_dup_keys)
+    sim_recs, sim_errs = load_simulation_receipts_impl(events_paths, _decode_no_dup_keys)
     errors.extend(sec_errs + form_errs + par_errs + mig_errs + sim_errs)
 
     single_snapshot = (
@@ -269,7 +270,7 @@ def load_proof_events_impl(
         if all_have_snapshot and incomplete_shards == 0 and events and len(snapshots) == 1
         else ""
     )
-    return (
+    result = (
         events,
         gone,
         incomplete_shards,
@@ -284,3 +285,4 @@ def load_proof_events_impl(
         sorted(snapshots),
         bool(all_have_snapshot and shards),
     )
+    return (*result, sim_recs) if include_sim else result

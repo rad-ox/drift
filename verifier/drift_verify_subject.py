@@ -20,6 +20,8 @@ from drift_verify_base import (
     _req_str,
     _valid_rel_scope,
     canonical_json,
+    dr1_digest,
+    dr1_ref,
     validate_config_ext_py,
 )
 
@@ -34,7 +36,10 @@ _SREG: dict[Any, Any] = {}
 _SROOT: dict[Any, Any] = {}
 
 
-def parse_subject_manifest_core(text: str, decode_fn: Any, canon_fn: Any, sec_str_fn: Any, valid_rel_scope_fn: Any, sha256_re: Any) -> dict[str, Any]:
+def parse_subject_manifest_core(
+    text: str, decode_fn: Any, canon_fn: Any, sec_str_fn: Any = _req_str,
+    valid_rel_scope_fn: Any = _valid_rel_scope, sha256_re: Any = SHA256_REF_RE,
+) -> dict[str, Any]:
     doc = decode_fn(text)
     if not isinstance(doc, dict) or any(k not in ("schema", "subject_ref", "artifact_ref", "sources", "lockfile_ref", "toolchain", "target", "features", "flags", "harness", "verifier_ref") for k in doc) or doc.get("schema") != "drift.subject-manifest/1":
         raise ValueError("subject_manifest")
@@ -54,11 +59,12 @@ def parse_subject_manifest_core(text: str, decode_fn: Any, canon_fn: Any, sec_st
     return {**c_obj, "subject_ref": comp_ref, **({"artifact_ref": aref} if aref else {})}
 
 
-def parse_subject_manifest_impl(text: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str]) -> dict[str, Any]:
-    return parse_subject_manifest_core(text, decode_fn, canon_fn, _req_str, _valid_rel_scope, SHA256_REF_RE)
+parse_subject_manifest_impl = parse_subject_manifest_core
 
 
-def parse_security_lock_core(text: str, decode_fn: Any, canon_fn: Any, sec_str_fn: Any, sec_cats: Any) -> dict[str, Any]:
+def parse_security_lock_core(
+    text: str, decode_fn: Any, canon_fn: Any, sec_str_fn: Any = _req_str, sec_cats: Any = SEC_CATEGORIES,
+) -> dict[str, Any]:
     doc = decode_fn(text)
     if not isinstance(doc, dict) or any(k not in ("schema", "lock_ref", "tools") for k in doc) or doc.get("schema") != "drift.security-lock/1" or not isinstance(raw_tools := doc.get("tools"), dict) or not raw_tools:
         raise ValueError("security_lock")
@@ -77,8 +83,7 @@ def parse_security_lock_core(text: str, decode_fn: Any, canon_fn: Any, sec_str_f
     return {"active": True, "lock_ref": comp_ref, "tools": tools}
 
 
-def parse_security_lock_impl(text: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str]) -> dict[str, Any]:
-    return parse_security_lock_core(text, decode_fn, canon_fn, _req_str, SEC_CATEGORIES)
+parse_security_lock_impl = parse_security_lock_core
 
 
 def resolve_verifier_subject_cli(args: Any, decode_fn: Any, canon_fn: Any, parse_sub_fn: Any, parse_lock_fn: Any) -> tuple[dict[str, Any], Any]:
@@ -100,7 +105,7 @@ def resolve_verifier_subject_cli(args: Any, decode_fn: Any, canon_fn: Any, parse
     return {"subject_ref": sub_ref, "artifact_ref": sub_ref or bin_ref, "binary_ref": bin_ref, "has_manifest": has_man, "artifact_mismatch": art_mismatch, "source_tree": args.subject_tree, "run_id": args.run_id, "security_lock": sec_lock}, man_srcs
 
 
-def verify_tool_pin_cli_core(argv: list[str], parse_lock_fn: Any) -> int:
+def verify_tool_pin_cli_core(argv: list[str], parse_lock_fn: Any = parse_security_lock_core) -> int:
     ap = argparse.ArgumentParser(prog="drift_verify_sec.py")
     ap.add_argument("--verify-tool", required=True)
     ap.add_argument("--tool-bin", type=Path, required=True)
@@ -122,7 +127,9 @@ def verify_tool_pin_cli_core(argv: list[str], parse_lock_fn: Any) -> int:
     return 0
 
 
-def verify_config_toml_impl(path: Path, dr1_digest_fn: Callable[[Any], str], dr1_ref_fn: Callable[[str], str]) -> tuple[str, str, dict[str, Any]]:
+def verify_config_toml_impl(
+    path: Path, dr1_digest_fn: Callable[[Any], str] = dr1_digest, dr1_ref_fn: Callable[[str], str] = dr1_ref,
+) -> tuple[str, str, dict[str, Any]]:
     if not path.is_file():
         return "missing", "", {}
     raw = tomllib.loads(path.read_text("utf-8"))
@@ -131,13 +138,13 @@ def verify_config_toml_impl(path: Path, dr1_digest_fn: Callable[[Any], str], dr1
     appr = raw.pop("approval", None)
     dig = dr1_digest_fn(raw)
     pol = raw.get("policy") if isinstance(raw.get("policy"), dict) else {}
-    if pol.get("pack") == "core@1" and "patch_scope" in pol and pol.get("patch_scope") not in ("optional", "required"):
-        return "invalid", "", {}
-    if pol.get("pack") == "core@1" and "require_signed_approval" in pol and not isinstance(pol.get("require_signed_approval"), bool):
-        return "invalid", "", {}
-    if pol.get("pack") == "core@1" and "require_observations" in pol and not isinstance(pol.get("require_observations"), bool):
-        return "invalid", "", {}
-    if pol.get("pack") == "core@1" and "block_redundancy_erosion" in pol and not isinstance(pol.get("block_redundancy_erosion"), bool):
+    if pol.get("pack") == "core@1" and (
+        ("patch_scope" in pol and pol["patch_scope"] not in ("optional", "required"))
+        or any(
+            k in pol and not isinstance(pol[k], bool)
+            for k in ("require_signed_approval", "require_observations", "block_redundancy_erosion")
+        )
+    ):
         return "invalid", "", {}
     if not validate_config_ext_py(raw, pol):
         return "invalid", "", {}
@@ -177,21 +184,21 @@ def validate_shadow_run_dict(sr: Any) -> None:
         raise ValueError("shadow_run.supersedes")
 
 
-def validate_inventory_text_impl(text: str, decode_fn: Callable[[str], Any]) -> dict[str, Any]:
+def validate_inventory_text_impl(text: str, decode_fn: Callable[[str], Any] = _decode_no_dup_keys) -> dict[str, Any]:
     doc = decode_fn(text)
     if not isinstance(doc, dict) or any(k not in _META_KEYS for k in doc) or doc.get("version") not in (1, 2) or isinstance(doc.get("version"), bool):
         raise ValueError("inv")
     ex_ref, s_ref = doc.get("execution_ref", ""), doc.get("subject_ref", "")
-    if (doc["version"] == 2 and not SHA256_REF_RE.match(str(ex_ref))) or (doc["version"] == 1 and "execution_ref" in doc) or ("subject_ref" in doc and not SHA256_REF_RE.match(str(s_ref))):
+    if (doc["version"] == 2 and not SHA256_REF_RE.fullmatch(str(ex_ref))) or (doc["version"] == 1 and "execution_ref" in doc) or ("subject_ref" in doc and not SHA256_REF_RE.fullmatch(str(s_ref))):
         raise ValueError("ref")
     cls, tsts = doc.get("classes"), doc.get("tests")
-    if not isinstance(cls, list) or not all(isinstance(x, str) and _CLS_RE.match(x) for x in cls) or cls != sorted(set(cls)):
+    if not isinstance(cls, list) or not all(isinstance(x, str) and _CLS_RE.fullmatch(x) for x in cls) or cls != sorted(set(cls)):
         raise ValueError("cls")
     c_set = set(cls)
-    if not isinstance(tsts, list) or not all(isinstance(x, str) and "#" in x for x in tsts) or tsts != sorted(set(tsts)) or any((p := t.split("#", 1))[0] not in c_set or not _MTH_RE.match(p[1]) for t in tsts):
+    if not isinstance(tsts, list) or not all(isinstance(x, str) and "#" in x for x in tsts) or tsts != sorted(set(tsts)) or any((p := t.split("#", 1))[0] not in c_set or not _MTH_RE.fullmatch(p[1]) for t in tsts):
         raise ValueError("tst")
     t_set, snap, pref = set(tsts), doc.get("snapshot", ""), doc.get("pack_ref", "")
-    if ("snapshot" in doc and (not isinstance(snap, str) or not SNAPSHOT_RE.match(snap))) or ("pack_ref" in doc and (not isinstance(pref, str) or not _PREF_RE.match(pref))) or ("touched" in doc and (not isinstance(tc := doc["touched"], list) or not all(isinstance(x, str) and x.strip() for x in tc) or tc != sorted(set(tc)) or any(tp.startswith("/") or "\\" in tp or any(s in ("", ".", "..") for s in tp.split("/")) for tp in tc))) or ("self_stubbed" in doc and (not isinstance(doc["self_stubbed"], list) or any(not isinstance(x, str) or x not in t_set for x in doc["self_stubbed"]))) or ("inputs" in doc and (not isinstance(ri := doc["inputs"], dict) or any(tid not in t_set or not isinstance(fm, dict) or any(not isinstance(fp, str) or not fp.strip() or not isinstance(ov, str) or not ov.strip() for fp, ov in fm.items()) for tid, fm in ri.items()))) or ("env" in doc and (not isinstance(re_e := doc["env"], dict) or set(re_e) != ENV_KEYS or any(not isinstance(ev, str) or not ev.strip() for ev in re_e.values()))):
+    if ("snapshot" in doc and (not isinstance(snap, str) or not SNAPSHOT_RE.fullmatch(snap))) or ("pack_ref" in doc and (not isinstance(pref, str) or not _PREF_RE.fullmatch(pref))) or ("touched" in doc and (not isinstance(tc := doc["touched"], list) or not all(isinstance(x, str) and x.strip() for x in tc) or tc != sorted(set(tc)) or any(tp.startswith("/") or "\\" in tp or any(s in ("", ".", "..") for s in tp.split("/")) for tp in tc))) or ("self_stubbed" in doc and (not isinstance(doc["self_stubbed"], list) or any(not isinstance(x, str) or x not in t_set for x in doc["self_stubbed"]))) or ("inputs" in doc and (not isinstance(ri := doc["inputs"], dict) or any(tid not in t_set or not isinstance(fm, dict) or any(not isinstance(fp, str) or not fp.strip() or not isinstance(ov, str) or not ov.strip() for fp, ov in fm.items()) for tid, fm in ri.items()))) or ("env" in doc and (not isinstance(re_e := doc["env"], dict) or set(re_e) != ENV_KEYS or any(not isinstance(ev, str) or not ev.strip() for ev in re_e.values()))):
         raise ValueError("inv")
     if "shadow_run" in doc:
         validate_shadow_run_dict(doc["shadow_run"])

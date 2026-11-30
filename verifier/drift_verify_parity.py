@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from drift_verify_base import ARTIFACT_REF_RE, ID_RE, collect_receipt_files, sub_use_text_params
+from drift_verify_base import ARTIFACT_REF_RE, ID_RE, collect_receipt_files
 
 PARITY_KEYS = frozenset((
     "schema", "contract", "digest", "requirement_ref", "legacy_target", "candidate_target",
@@ -15,23 +15,6 @@ PARITY_KEYS = frozenset((
     "legacy_cases", "candidate_cases", "diverged_observations", "effect_violations",
     "frame_verified", "rollback_readback", "outcome",
 ))
-
-
-def extract_contract_cutover(raw: dict[str, Any], use_tbl: Any, dr1_digest_fn: Callable[[Any], str]) -> tuple[dict[str, Any], bool]:
-    c_raw = raw.get("cutover")
-    if not isinstance(c_raw, dict) or not c_raw:
-        return {}, False
-    no_note = {k: v for k, v in c_raw.items() if k not in ("note", "requirement_ref")}
-    raw["cutover"] = no_note
-    sub_m = sub_use_text_params(dict(c_raw), use_tbl)
-    sw = (raw.get("scope") or {}).get("writes") or []
-    if "rollback_readback" not in sub_m:
-        sub_m["rollback_readback"] = "required" if sw else "not_applicable"
-    if "enforce" not in sub_m:
-        sub_m["enforce"] = "release"
-    sub_no_note = {k: v for k, v in sub_m.items() if k not in ("note", "requirement_ref")}
-    sub_m["requirement_ref"] = dr1_digest_fn(sub_no_note)
-    return sub_m, True
 
 
 def load_parity_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:

@@ -14,12 +14,15 @@ from drift_verify_base import (
     ID_RE,
     SHA256_REF_RE,
     SNAPSHOT_RE,
+    _check_receipt_scope_cases,
     _cov_matches,
+    _finite_json,
     _req_str,
     _valid_rel_scope,
     collect_receipt_files,
-    sub_use_text_params,
+    reduce_receipt_groups,
 )
+from drift_verify_sim import _check_utf8, _lp, _lpf, _lpm, _lps, _norm_repro, _put_best
 
 SEC_OUTCOMES = frozenset(("passed", "violated", "inconclusive"))
 FORMAL_VERIFIERS = frozenset(("kani", "loom", "tlc", "cbmc", "alloy", "spin", "shuttle", "stateright", "dafny", "qcec", "gappa"))
@@ -36,25 +39,18 @@ FORMAL_KEYS = frozenset((
 ))
 
 
-def _formal_identity_key(r: dict[str, Any]) -> tuple[Any, ...]:
-    db = tuple(sorted((r.get("domain_bounds") or {}).items()))
-    cc = tuple(sorted((r.get("cover_checks") or {}).items()))
-    return (r["formal_id"], r["requirement_ref"], r["verifier"], r["verifier_ref"], r["subject_ref"], r["code_snapshot"], tuple(r["covered_scope"]), tuple(r["cases"]), tuple(r["verified_properties"]), r["evidence_kind"], r["completion"], r["linkage"], r.get("harness", ""), db, cc, r.get("fairness", ""), r["outcome"])
+_norm_eq = lambda eq: {"compiled_artifact_ref": eq["compiled_artifact_ref"], "method": eq["method"], "numerical_tolerance": float(eq["numerical_tolerance"]), "reference_artifact_ref": eq["reference_artifact_ref"], "relation": eq["relation"], **({"max_allowed_tolerance": float(eq.get("max_allowed_tolerance", 0.0))} if (float(eq.get("max_allowed_tolerance", 0.0)) > 0.0 or eq["relation"] == "unitary_within_tolerance") else {})}
 
 
-def extract_contract_formal(raw: dict[str, Any], use_tbl: Any, dr1_digest_fn: Callable[[Any], str]) -> tuple[dict[str, Any], bool]:
-    f_raw = raw.get("formal")
-    if not isinstance(f_raw, dict) or not f_raw:
-        return {}, False
-    trimmed, resolved = {}, {}
-    for fid, fm in f_raw.items():
-        if isinstance(fm, dict):
-            trimmed[fid] = {k: v for k, v in fm.items() if k not in ("note", "requirement_ref")}
-            sub_m = sub_use_text_params(dict(fm), use_tbl)
-            sub_m["requirement_ref"] = dr1_digest_fn({k: v for k, v in sub_m.items() if k not in ("note", "requirement_ref")})
-            resolved[fid] = sub_m
-    raw["formal"] = trimmed
-    return resolved, True
+def _formal_identity_key(r: dict[str, Any]) -> str:
+    eq = r.get("equivalence")
+    return "".join((
+        _lp(r["formal_id"]), _lp(r["requirement_ref"]), _lp(r["verifier"]), _lp(r["verifier_ref"]), _lp(r["subject_ref"]), _lp(r["subject_identity"]), _lp(r["execution_determinism"]), _lp(r["code_snapshot"]),
+        _lps(r["covered_scope"]), _lps(r["cases"]), _lps(r["verified_properties"]), _lp(r["evidence_kind"]), _lp(r["completion"]), _lp(r["linkage"]), _lp(r.get("harness", "")),
+        _lpm(r.get("domain_bounds") or {}), _lpm(r.get("cover_checks") or {}), _lp(r.get("fairness", "")), _lps(r.get("assumptions") or ()), _lpm(r.get("source_digests") or {}), _lp(r.get("arithmetic_model", "")),
+        ("1" + _lp(eq["reference_artifact_ref"]) + _lp(eq["compiled_artifact_ref"]) + _lp(eq["relation"]) + _lp(eq["method"]) + _lpf(eq["numerical_tolerance"]) + _lpf(eq.get("max_allowed_tolerance", 0.0))) if isinstance(eq, dict) else "0",
+        _lp(r["outcome"]),
+    ))
 
 
 def load_formal_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -62,7 +58,7 @@ def load_formal_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str
     for ff in collect_receipt_files(events_paths, ".formal.json"):
         try:
             doc = decode_fn(ff.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict) or any(k not in FORMAL_KEYS for k in doc) or doc.get("schema") != "drift.formal-receipt/1":
+            if _check_utf8(doc) or not isinstance(doc, dict) or any(k not in FORMAL_KEYS for k in doc) or doc.get("schema") != "drift.formal-receipt/1":
                 raise ValueError("formal_keys")
             cid, dig, fid, rref = _req_str(doc, "contract"), _req_str(doc, "digest"), _req_str(doc, "formal_id"), _req_str(doc, "requirement_ref")
             ver, vref, sref = _req_str(doc, "verifier"), _req_str(doc, "verifier_ref"), _req_str(doc, "subject_ref")
@@ -71,10 +67,7 @@ def load_formal_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str
             if not ID_RE.match(cid) or not DIGEST_RE.match(dig) or not ID_RE.match(fid) or not re.fullmatch(r"(?:dr1|dr2r):sha256:[0-9a-f]{64}", rref) or ver not in FORMAL_VERIFIERS or not SHA256_REF_RE.match(vref) or not SHA256_REF_RE.match(sref) or sid not in ("pinned", "opaque_external") or edet not in ("bitwise", "statistical") or not SNAPSHOT_RE.match(csnap) or evk not in FORMAL_EVIDENCES or comp not in FORMAL_COMPLETIONS or lnk not in FORMAL_LINKAGES or outc not in SEC_OUTCOMES:
                 raise ValueError("formal_fields")
             cov, cs, vps = doc.get("covered_scope"), doc.get("cases"), doc.get("verified_properties")
-            if not isinstance(cov, list) or not cov or len(set(cov)) != len(cov) or not all(_valid_rel_scope(x) for x in cov):
-                raise ValueError("covered_scope")
-            if not isinstance(cs, list) or not cs or not all(isinstance(x, str) and ID_RE.match(x) for x in cs):
-                raise ValueError("cases")
+            _check_receipt_scope_cases(cov, cs)
             if not isinstance(vps, list) or not vps or not all(isinstance(x, str) and bool(re.fullmatch(r"[a-z][a-z0-9_-]*", x)) for x in vps):
                 raise ValueError("verified_properties")
             harn = _req_str(doc, "harness") if "harness" in doc else ""
@@ -100,11 +93,10 @@ def load_formal_receipts_impl(events_paths: list[Path], decode_fn: Callable[[str
             if "equivalence" in doc:
                 if not isinstance(eq_m, dict) or any(k not in ("reference_artifact_ref", "compiled_artifact_ref", "relation", "method", "numerical_tolerance", "max_allowed_tolerance") for k in eq_m) or not SHA256_REF_RE.match(str(eq_m.get("reference_artifact_ref", ""))) or not SHA256_REF_RE.match(str(eq_m.get("compiled_artifact_ref", ""))) or eq_m.get("relation") not in ("unitary_exact", "unitary_up_to_global_phase", "unitary_within_tolerance") or eq_m.get("method") not in ("decision_diagram", "zx_calculus", "stabilizer", "random_simulation") or isinstance(eq_m.get("numerical_tolerance"), bool) or not isinstance(eq_m.get("numerical_tolerance"), (int, float)) or not math.isfinite(float(eq_m["numerical_tolerance"])) or float(eq_m["numerical_tolerance"]) < 0.0 or ("max_allowed_tolerance" in eq_m and (isinstance(eq_m.get("max_allowed_tolerance"), bool) or not isinstance(eq_m.get("max_allowed_tolerance"), (int, float)) or not math.isfinite(float(eq_m["max_allowed_tolerance"])) or float(eq_m["max_allowed_tolerance"]) < 0.0)):
                     raise ValueError("equivalence")
-            repro = doc.get("reproducer")
-            if repro is not None:
-                if not isinstance(repro, dict) or any(k not in ("kind", "command", "witness", "artifact_path") for k in repro) or repro.get("kind") != "counterexample_witness" or not isinstance(repro.get("command"), str) or not repro["command"].strip() or not isinstance(w := repro.get("witness"), dict) or set(w) != {"when", "then"} or not isinstance(w.get("when"), dict) or not isinstance(w.get("then"), dict):
-                    raise ValueError("reproducer")
-            out.append({"schema": "drift.formal-receipt/1", "contract": cid, "digest": dig, "formal_id": fid, "requirement_ref": rref, "verifier": ver, "verifier_ref": vref, "subject_ref": sref, "subject_identity": sid, "execution_determinism": edet, "code_snapshot": csnap, "covered_scope": sorted(set(cov)), "cases": sorted(set(cs)), "verified_properties": sorted(set(vps)), "evidence_kind": evk, "completion": comp, "linkage": lnk, "harness": harn, "domain_bounds": dict(db), "cover_checks": dict(cc), "fairness": fair, "assumptions": sorted(set(assump)), "source_digests": dict(sdigs), **({"arithmetic_model": amod} if amod else {}), **({"equivalence": dict(eq_m)} if eq_m else {}), "reproducer": repro, "outcome": outc})
+            if "reproducer" in doc and (not isinstance(raw_r := doc["reproducer"], dict) or any(k not in ("kind", "command", "witness", "artifact_path") for k in raw_r) or raw_r.get("kind") != "counterexample_witness" or not isinstance(raw_r.get("command"), str) or not raw_r["command"].strip() or not isinstance(w := raw_r.get("witness"), dict) or set(w) != {"when", "then"} or not isinstance(w.get("when"), dict) or not isinstance(w.get("then"), dict)):
+                raise ValueError("reproducer")
+            repro = _norm_repro(doc["reproducer"]) if "reproducer" in doc else None
+            out.append({"schema": "drift.formal-receipt/1", "contract": cid, "digest": dig, "formal_id": fid, "requirement_ref": rref, "verifier": ver, "verifier_ref": vref, "subject_ref": sref, "subject_identity": sid, "execution_determinism": edet, "code_snapshot": csnap, "covered_scope": sorted(set(cov)), "cases": sorted(set(cs)), "verified_properties": sorted(set(vps)), "evidence_kind": evk, "completion": comp, "linkage": lnk, "harness": harn, "domain_bounds": dict(db), "cover_checks": dict(cc), "fairness": fair, "assumptions": sorted(set(assump)), "source_digests": dict(sdigs), **({"arithmetic_model": amod} if amod else {}), **({"equivalence": _norm_eq(eq_m)} if eq_m else {}), "reproducer": repro, "outcome": outc})
         except Exception as exc:
             errs.append(f"{ff.name}: {exc}")
     return out, errs
@@ -153,10 +145,10 @@ def evaluate_contract_formal_core(
     scope_code = contract.get("scope_code") or []
     raw_cases = contract.get("cases") or {}
     active_cases = {cid for cid, cm in raw_cases.items() if isinstance(cm, dict) and "status" not in cm}
-    by_fid: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
+    by_fid: dict[str, dict[str, dict[str, Any]]] = {}
     for r in formal_receipts:
         if r["contract"] == contract["id"] and digest_matches_fn(r["digest"], contract["digest"]):
-            by_fid.setdefault(r["formal_id"], {})[_formal_identity_key(r)] = r
+            _put_best(by_fid.setdefault(r["formal_id"], {}), _formal_identity_key(r), r)
     if not formal_tbl and not by_fid:
         return [], [], []
     man_dirty = False
@@ -178,26 +170,22 @@ def evaluate_contract_formal_core(
         ob_rref, ob_bnds = str(fm.get("requirement_ref", "")), (fm.get("domain_bounds") or {})
         enforced_now = ob_enf == "execution" or phase == "release"
         bucket = by_fid.get(fid, {})
-        group = [bucket[k] for k in sorted(bucket)]
-        if not group:
+        if not bucket:
             if enforced_now:
                 has_missing = True
             else:
                 pending.append(fid)
             continue
-        rec_eff, rec_rsn, rec_prov = [], [], []
-        any_viol = False
-        for rec in group:
+        def _eval_rec(rec: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+            nonlocal has_cand_mismatch
             eff, rsn, prov = rec["outcome"], "", "measured"
             c_dirty = man_dirty or bool(area_root and any((area_root / sp).is_file() and ("sha256:" + hashlib.sha256((area_root / sp).read_bytes()).hexdigest()) != sh for sp, sh in (rec.get("source_digests") or {}).items()))
             sh_agrees = rec["subject_ref"] in shard_subject_refs
             if c_dirty or (expected_subject_ref and rec["subject_ref"] != expected_subject_ref and sh_agrees):
                 eff, rsn, has_cand_mismatch = "inconclusive", "subject.candidate_mismatch", True
-            elif expected_subject_ref and rec["subject_ref"] != expected_subject_ref:
+            elif (expected_subject_ref and rec["subject_ref"] != expected_subject_ref) or (not expected_subject_ref and expected_snapshot and rec["code_snapshot"] != expected_snapshot) or (rec["subject_identity"] == "opaque_external" and (not expected_snapshot or rec["code_snapshot"] != expected_snapshot)):
                 eff, rsn = "inconclusive", "subject.mismatch"
-            elif not expected_subject_ref and expected_snapshot and rec["code_snapshot"] != expected_snapshot:
-                eff, rsn = "inconclusive", "subject.mismatch"
-            elif rec["requirement_ref"] != ob_rref or rec["verifier"] != ob_ver or ob_prop not in rec["verified_properties"] or rec["linkage"] != ob_lnk or (ob_harn and rec["harness"] != ob_harn):
+            elif rec["requirement_ref"] != ob_rref or rec["verifier"] != ob_ver or ob_prop not in rec["verified_properties"] or rec["linkage"] != ob_lnk or (ob_harn and rec.get("harness", "") != ob_harn):
                 eff, rsn = "inconclusive", "formal.property_mismatch"
             elif not scope_code or not all(any(_cov_matches(c, sc) for c in rec["covered_scope"]) for sc in scope_code) or not rec["cases"] or not all(c in active_cases for c in rec["cases"]) or not all(c not in active_cases or c in rec["cases"] for c in ob_cases):
                 eff, rsn = "inconclusive", "formal.incomplete_scope"
@@ -205,7 +193,7 @@ def evaluate_contract_formal_core(
                 if expected_snapshot and rec["code_snapshot"] != expected_snapshot and rec["subject_identity"] == "pinned" and expected_subject_ref and rec["subject_ref"] == expected_subject_ref:
                     prov = "reused_subject"
                 if rec["outcome"] == "violated":
-                    eff, rsn, any_viol = "violated", "formal.violated", True
+                    eff, rsn = "violated", "formal.violated"
                 elif rec["outcome"] == "inconclusive":
                     eff, rsn = "inconclusive", ("formal.exploration_incomplete" if rec["completion"].startswith("truncated_") else "formal.inconclusive")
                 else:
@@ -222,25 +210,15 @@ def evaluate_contract_formal_core(
                         eff, rsn = "inconclusive", "formal.missing_fairness_assumption"
                     elif eq_r := validate_formal_equivalence_core(rec, ob_ver, ob_pkind, ob_minev, raw_cases):
                         eff, rsn = "inconclusive", eq_r
-            rec_eff.append(eff)
-            rec_rsn.append(rsn)
-            rec_prov.append(prov)
-        has_conf = len(group) > 1
-        for idx, rec in enumerate(group):
-            eff, rsn, prov = rec_eff[idx], rec_rsn[idx], rec_prov[idx]
-            if has_conf:
-                if any_viol and eff == "violated":
-                    rsn = "formal.conflicting_receipts"
-                else:
-                    eff, rsn = "inconclusive", "formal.conflicting_receipts"
-            item = {k: v for k, v in rec.items() if k not in ("harness", "domain_bounds", "cover_checks", "fairness", "assumptions", "source_digests", "reproducer") or (k in ("harness", "fairness") and v) or (k in ("domain_bounds", "cover_checks", "assumptions") and v) or (k == "reproducer" and v is not None)}
-            item.update({"effective_outcome": eff, "provenance": prov})
-            if rsn:
-                item["reason"] = rsn
-            eval_list.append(item)
-        if any_viol and enforced_now:
-            has_violated = True
-        elif (has_conf or rec_eff[0] != "passed") and enforced_now:
-            has_inconclusive = True
+            base = {k: (_norm_eq(v) if k == "equivalence" and isinstance(v, dict) else v) for k, v in rec.items() if k not in ("harness", "domain_bounds", "cover_checks", "fairness", "assumptions", "source_digests", "arithmetic_model", "reproducer") or (k in ("harness", "fairness", "domain_bounds", "cover_checks", "assumptions") and v) or (k == "reproducer" and v is not None)}
+            base["provenance"] = prov
+            return eff, rsn, base
+        grp_rsns, grp_evals = reduce_receipt_groups({fid: bucket}, _eval_rec, "formal", downgrade=True)
+        eval_list.extend(grp_evals)
+        if enforced_now:
+            if "formal.violated" in grp_rsns:
+                has_violated = True
+            elif "formal.inconclusive" in grp_rsns:
+                has_inconclusive = True
     reasons = [*(['subject.candidate_mismatch'] if has_cand_mismatch else []), *(['formal.violated'] if has_violated else []), *(['formal.inconclusive'] if has_inconclusive else []), *(['formal.missing'] if has_missing else [])]
     return reasons, pending, eval_list

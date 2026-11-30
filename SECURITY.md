@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest released `0.11.x` line of DRIFT Free, DRIFT Pro, and DRIFT Enterprise, as well as the open reference verifier (`verifier/`) and polyglot test bridges (`bridges/`).
+Security fixes are provided for the latest released `0.12.x` line of DRIFT Free, DRIFT Pro, and DRIFT Enterprise, as well as the open reference verifier (`verifier/`) and polyglot test bridges (`bridges/`).
 
 | Version | Supported |
 |---|---|
-| `0.11.x` | Yes |
-| `< 0.11.0` | No (upgrade to `0.11.x`) |
+| `0.12.x` | Yes |
+| `< 0.12.0` | No (upgrade to `0.12.x`) |
 
 ## Reporting a Vulnerability
 
@@ -34,5 +34,5 @@ DRIFT is designed around fail-closed verification and zero-trust execution bound
 - **Release Supply-Chain Verification (Deterministic Archives, OpenSSH, SLSA v1.0, Sigstore & TUF)**:
   - Release archives are packaged with normalized timestamps/ownership and verified against `SHA256SUMS`.
   - Protected CI releases publish an in-toto **SLSA v1.0 provenance statement** (`drift-<ver>.slsa.intoto.jsonl`), detached **OpenSSH signatures** (`SHA256SUMS.sig`, verified against pinned `release/RELEASE_SIGNERS` in namespace `drift-release`), **Sigstore Cosign keyless OIDC bundles** (`*.sigstore.json`), and **TUF v1.0-aligned signed update metadata** (`tuf-{root,timestamp,snapshot,targets}.json`, verified offline by `release/tuf_verify.py` against freeze, rollback, mix-and-match, and tampering attacks).
-  - Public installers (`install.sh` / `install.ps1`) fail closed on `SHA256SUMS`, active `release/RELEASE_SIGNERS` signatures, and provisioned `release/tuf/root.json` TUF metadata before extracting any binary.
+  - Public clone installers (`install.sh` / `install.ps1`) fail closed on `SHA256SUMS`, pinned `release/RELEASE_SIGNERS` OpenSSH signatures, and `release/tuf/root.json` TUF metadata before extracting any binary; missing trust material aborts the download unless `DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1` is explicitly set. Standalone `skills.sh` helpers (`install-cli.sh` / `install-cli.ps1`) likewise fail closed on both the bundled `RELEASE_SIGNERS` OpenSSH signature (`SHA256SUMS.sig`, via `ssh-keygen`) and exact 64-hex `SHA256SUMS` digest (TUF remains clone-only; `DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1` bypasses only the OpenSSH signature check, never `SHA256SUMS`).
 - **Bounded Opt-In Release Check**: The optional session-start release check (`hooks/release/`) is disabled unless explicitly enabled, reads no credentials, uploads no workspace data, enforces a strict 64 KB response cap and 3-second total timeout, and validates tags against a pinned `release-policy.json`.

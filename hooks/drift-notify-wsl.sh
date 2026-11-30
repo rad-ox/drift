@@ -10,6 +10,15 @@ payload=$(cat 2>/dev/null || true)
 payload_flat=$(printf '%s' "$payload" | tr -d '\r\n')
 [ -n "$payload_flat" ] || exit 0
 
+# A quote is escaped only after an odd number of trailing backslashes.
+quote_is_escaped() {
+	tail=$1
+	while [ "${tail%'\\'}" != "$tail" ]; do
+		tail=${tail%'\\'}
+	done
+	case $tail in *\\) return 0 ;; *) return 1 ;; esac
+}
+
 extract_json_str() { # key
 	k="\"$1\""
 	case $payload_flat in
@@ -30,13 +39,9 @@ extract_json_str() { # key
 				chunk=${rest%%\"*}
 				val="${val}${chunk}"
 				[ "$rest" != "$chunk" ] || break
-				case $chunk in
-				*\\)
-					val="${val%?}\""
-					rest=${rest#*\"}
-					;;
-				*) break ;;
-				esac
+				quote_is_escaped "$chunk" || break
+				val="${val%?}\""
+				rest=${rest#*\"}
 			done
 			printf '%s' "$val"
 			;;

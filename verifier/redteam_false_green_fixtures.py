@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from drift_verify_base import canonical_json
+
 ALL_MODES = (
     "baseline-unit-tests",
     "isolated-unit-tests-no-drift",
@@ -85,11 +87,15 @@ ATTACK_SPECS = [
 ]
 
 
-def _config_toml(proof: str, require_signed: bool = False) -> str:
+def _config_toml(
+    proof: str, require_signed: bool = False, *, owner: str = "items-team", require_observations: bool = False,
+) -> str:
     extra = "\nrequire_signed_approval = true" if require_signed else ""
+    if require_observations:
+        extra += "\nrequire_observations = true"
     return (
-        'drift = "0.3"\nkind = "config"\n\n[area]\nowner = "items-team"\n\n'
-        f'[policy]\npack = "core@1"\napprovers = ["items-team"]\nproof = "{proof}"{extra}\n'
+        f'drift = "0.3"\nkind = "config"\n\n[area]\nowner = "{owner}"\n\n'
+        f'[policy]\npack = "core@1"\napprovers = ["{owner}"]\nproof = "{proof}"{extra}\n'
     )
 
 
@@ -370,7 +376,7 @@ def _sign_owner_approval(drift_bin: Path, cfg_p: Path, c_p: Path, sig_dir: Path,
     }
     sig_dir.mkdir(parents=True, exist_ok=True)
     tmp_p = sig_dir / "_payload.tmp"
-    tmp_p.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    tmp_p.write_bytes(canonical_json(payload).encode("utf-8"))
     subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(ssh_key), "-n", "drift-signature@v1", str(tmp_p)], check=True)
     sig_txt = Path(f"{tmp_p}.sig").read_text(encoding="utf-8").strip()
     tmp_p.unlink(missing_ok=True)

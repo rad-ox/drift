@@ -1,4 +1,4 @@
-"""Zero-dependency predicate, 0.3 desugaring, and write-frame checks for COBOL bridge."""
+"""Zero-dependency pre-lowered predicate and write-frame checks for COBOL bridge."""
 from __future__ import annotations
 
 import math
@@ -9,7 +9,7 @@ SUPPORTED_REL_KEYS = frozenset((
     "non_empty", "prefix", "suffix", "contains", "forbid_keys", "allowed_keys",
     "le_field", "ge_field", "eq_field", "sum_fields", "monotonic",
     "step_max_delta", "sum_total", "approx", "abs_tol", "rel_tol",
-    "balance_fields", "unit", "unit_conversion",
+    "balance_fields",
 ))
 
 
@@ -49,6 +49,7 @@ def resolve_observed_field(obs: dict[str, Any], key: str, ptr: str, exp: Any) ->
 
 def _values_equal(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool): return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, int) and isinstance(b, int): return a == b
     if _is_num(a) or _is_num(b): return _is_num(a) and _is_num(b) and abs(float(a) - float(b)) <= 1e-9
     if a is None or b is None: return a is None and b is None
     if _is_seq(a) and _is_seq(b): return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
@@ -73,13 +74,33 @@ def _resolve_peer(
     return (ref in obs, obs.get(ref)) if isinstance(obs, dict) else (False, None)
 
 
-def _has_key_recursive(val: Any, fk: str, is_root: bool = True) -> bool:
-    if _is_seq(val): return any(_has_key_recursive(x, fk, False) for x in val)
-    if not isinstance(val, dict): return False
-    return fk in val or any(
-        not (is_root and k == "_frame" and fk != "_frame" and isinstance(v, dict)) and _has_key_recursive(v, fk, False)
-        for k, v in val.items()
+_FRAME_ENTRY_KEYS = frozenset(("writes", "operations", "events", "before", "after", "observed"))
+
+
+def _is_frame_metadata_envelope(val: Any) -> bool:
+    return isinstance(val, dict) and all(
+        _is_u64(entry)
+        or (isinstance(entry, dict) and _FRAME_ENTRY_KEYS.issuperset(entry))
+        for entry in val.values()
     )
+
+
+def _has_key_recursive(val: Any, fk: str, is_root: bool = True, depth: int = 0) -> bool:
+    if depth > 64:
+        raise RuntimeError("observation.incomplete: max_depth_exceeded (> 64)")
+    if _is_seq(val):
+        return any(_has_key_recursive(x, fk, False, depth + 1) for x in val)
+    if isinstance(val, dict):
+        if val.get("_truncated") is True or val.get("__truncated__") is True:
+            raise RuntimeError("observation.incomplete: truncated_capture")
+        return fk in val or any(
+            _has_key_recursive(v, fk, False, depth + 1)
+            for k, v in val.items()
+            if not (is_root and k == "_frame" and _is_frame_metadata_envelope(v))
+        )
+    if val is not None and not isinstance(val, (bool, int, float, str)):
+        raise RuntimeError("observation.incomplete: non_traversable_object")
+    return False
 
 
 def _req(ok: bool, key: str, msg: str) -> None:
@@ -123,7 +144,8 @@ def check_value(
         _req(_is_num(act) and _is_num(exp["approx"]) and ("abs_tol" in exp or "rel_tol" in exp) and at >= 0.0 and rt >= 0.0, key, "bad approx")
         ap = float(exp["approx"])
         _req(abs(float(act) - ap) <= at + rt * abs(ap), key, "outside approx")
-    for v in (act if _is_seq(act) and any(k in exp for k in ("monotonic", "sum_total", "step_max_delta")) else [act]):
+    series = _is_seq(act) and exp.keys() & {"monotonic", "sum_total", "step_max_delta"}
+    for v in act if series else [act]:
         _check_bounds(key, v, exp)
     if "len" in exp: _req(_is_u64(exp["len"]) and act_len == int(exp["len"]), key, "len mismatch")
     if "min_len" in exp: _req(_is_u64(exp["min_len"]) and act_len >= int(exp["min_len"]), key, "< min_len")
@@ -160,13 +182,14 @@ def check_value(
         if op not in exp: continue
         sub_e = exp[op]
         _req(_is_num(act) and ((_is_seq(sub_e) and len(sub_e) >= min_n) if op == "sum_fields" else isinstance(sub_e, dict)), key, op)
-        sides, tot = ({"add": sub_e} if op == "sum_fields" else sub_e), 0.0
+        sides, tot, mag = ({"add": sub_e} if op == "sum_fields" else sub_e), 0.0, 0.0
         for side, sgn in (("add", 1.0), ("sub", -1.0)):
             for ref in sides.get(side, []):
                 fp, pv = _resolve_peer(obs_doc, proj_map, ref, when_env)
                 _req(fp and _is_num(pv), key, f"missing peer {ref!r}")
-                tot += sgn * float(pv)
-        _req(abs(float(act) - tot) <= float(exp.get("abs_tol", 1e-9)), key, f"{op} mismatch")
+                tot += sgn * float(pv); mag += abs(float(pv))
+        ptol = (float(exp.get("abs_tol", 0.0)) + float(exp.get("rel_tol", 0.0)) * mag) if ("abs_tol" in exp or "rel_tol" in exp) else 1e-9
+        _req(abs(float(act) - tot) <= ptol, key, f"{op} mismatch")
     if "monotonic" in exp:
         mode = str(exp["monotonic"])
         _req(_is_seq(act) and bool(act) and all(_is_num(x) for x in act), key, "monotonic")
@@ -195,51 +218,6 @@ def check_value(
             _req(isinstance(ste, dict), key, "sum_total")
             if "eq" in ste: _req(_is_num(ste["eq"]) and abs(tot - float(ste["eq"])) <= 1e-9, key, "sum_total")
             _check_bounds(key, tot, ste, "sum_total")
-
-
-_NESTED_03 = {
-    "len": (("min", "min_len"), ("max", "max_len")),
-    "keys": (("allow", "allowed_keys"), ("forbid", "forbid_keys")),
-    "tol": (("abs", "abs_tol"), ("rel", "rel_tol")),
-}
-
-
-def _unwrap_or_desugar_03(raw: Any) -> Any:
-    if not isinstance(raw, dict): return raw
-    if len(raw) == 1 and "eq" in raw and not isinstance(raw["eq"], dict): return raw["eq"]
-    out: dict[str, Any] = {}
-    sp = lambda s: str(s) if str(s).startswith(("when.", "then.", "/")) else f"then.{s}"
-    for k, v in raw.items():
-        if k == "convert_from": continue
-        if k == "eq": out["approx" if "tol" in raw else "eq"] = v
-        elif k in _NESTED_03 and isinstance(v, dict):
-            for sk, dk in _NESTED_03[k]:
-                if sk in v: out[dk] = v[sk]
-        elif k == "series" and isinstance(v, dict):
-            out.update(v)
-            if out.get("monotonic") in ("increasing", "decreasing"): out["monotonic"] = f"strictly_{out['monotonic']}"
-        elif k == "peer" and isinstance(v, dict):
-            for pk, rk in (("eq", "eq_field"), ("le", "le_field"), ("ge", "ge_field")):
-                if pk in v: out[rk] = sp(v[pk]) if isinstance(v[pk], str) else v[pk]
-            if isinstance(v.get("sum"), list): out["sum_fields"] = [sp(x) for x in v["sum"]]
-            if isinstance(v.get("balance"), dict):
-                out["balance_fields"] = {bs: [sp(x) for x in bv] for bs, bv in v["balance"].items() if isinstance(bv, list)}
-        else: out[k] = v
-    return out
-
-
-def _scale_03_exp(exp: Any, conv: float) -> Any:
-    if conv == 1.0: return exp
-    if _is_num(exp): return float(exp) * conv
-    if isinstance(exp, list): return [_scale_03_exp(x, conv) for x in exp]
-    if not isinstance(exp, dict): return exp
-    out = dict(exp)
-    for k in ("eq", "approx", "min", "max", "abs_tol", "step_max_delta", "in", "not_in"):
-        if k in out: out[k] = _scale_03_exp(out[k], conv)
-    if "sum_total" in out:
-        st = out["sum_total"]
-        out["sum_total"] = {sk: _scale_03_exp(sv, conv) for sk, sv in st.items()} if isinstance(st, dict) else _scale_03_exp(st, conv)
-    return out
 
 
 def _write_permitted(res: str, allowed: set[str], allowed_bases: set[str]) -> bool:

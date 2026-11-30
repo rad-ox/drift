@@ -3,13 +3,14 @@
 DRIFT is distributed under a dual-surface license model:
 
 1. **Open Integration Surface (MIT License)** — All test bridges (`bridges/`), the independent reference proof verifier (`verifier/`),
-   editor and Git hooks (`hooks/`), JSON schemas (`schemas/`),
-   agent skill definitions (`skill/drift/`), example
-   areas (`example/`), installers (`install.sh`, `install.ps1`,
-   `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation
-   (`*.md`) are licensed under the **MIT License** below. You may freely copy,
-   vendor, modify, and distribute them inside your own personal, open-source, or
-   commercial repositories.
+   editor and Git hooks (`hooks/`), local review and flow UIs
+   (`ui/`, `map-ui/`), release verification
+   helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), JSON schemas (`schemas/`),
+   agent skill definitions (`skill/drift/`, `skills/drift/`), example areas (`example/`), installers
+   (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets
+   (`assets/`), and documentation (`*.md`, `docs/`) are licensed under the
+   **MIT License** below. You may freely copy, vendor, modify, and distribute
+   them inside your own personal, open-source, or commercial repositories.
 2. **DRIFT Free CLI Engine (`drift` / `drift.exe`)** — The precompiled `drift`
    command-line executable is proprietary software provided under the **DRIFT
    Free Edition License** in Part II below.
@@ -93,8 +94,10 @@ Copyright (c) 2026 Lukasz Radkiewicz (rad-ox). All rights reserved.
    covered repository becomes proprietary or closed-source.
 3. **Open Surface Unchanged.** Even inside a DRIFT Pro or DRIFT Enterprise
    distribution archive, all Open Integration Surface files listed in Part I
-   (`bridges/`, `verifier/`, `hooks/`, `schemas/`, `example/`, installers, and
-   documentation) remain licensed under the **MIT License** in Part I.
+   (`bridges/`, `verifier/`, `hooks/`, `ui/`, `map-ui/`, `release/`,
+   `schemas/`, `skill/drift/`, `skills/drift/`, `example/`, installers,
+   `assets/`, and documentation) remain licensed under the **MIT License** in
+   Part I.
 4. **Restrictions & Disclaimer.** The restrictions on reverse-engineering,
    modification, and tier circumvention in Part II, Section 3, and the
    warranty disclaimer in Part II, Section 4, apply equally to the DRIFT Pro

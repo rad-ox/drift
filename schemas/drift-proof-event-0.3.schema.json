@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/rad-ox/drift/schemas/drift-proof-event-0.3.schema.json",
   "title": "DRIFT 0.3 Proof Event, Observation Envelope, Supervisor Session & Receipt Schemas",
-  "description": "Normative schema for 0.3 JSONL proof events (<shard>.jsonl), test inventory sidecars (<shard>.meta.json), canonical observations (drift.observation/1), supervisor sessions (drift.bridge-session/1), and security/formal receipts.",
+  "description": "Normative schema for 0.3 JSONL proof events (<shard>.jsonl), test inventory sidecars (<shard>.meta.json), canonical observations (drift.observation/1), supervisor sessions (drift.bridge-session/1), and security, formal, migration, and simulation receipts.",
   "type": "object",
   "additionalProperties": false,
   "required": ["test", "contract", "cases", "level", "outcome", "schema"],
@@ -58,7 +58,6 @@
     },
     "capabilities": {
       "type": "array",
-      "uniqueItems": true,
       "items": {
         "type": "string",
         "minLength": 1
@@ -89,7 +88,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]]+$"
+            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]()]+$"
           }
         },
         "tests": {
@@ -97,7 +96,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]]+#[^# \\t\\r\\n\\[\\]]+$"
+            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]()]+#[^# \\t\\r\\n\\[\\]()]+$"
           }
         },
         "snapshot": {
@@ -129,7 +128,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]]+#[^# \\t\\r\\n\\[\\]]+$"
+            "pattern": "^[^# \\t\\r\\n/\\\\\\[\\]()]+#[^# \\t\\r\\n\\[\\]()]+$"
           }
         },
         "containment": {
@@ -286,6 +285,8 @@
         "contract": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "digest": { "type": "string", "pattern": "^(?:dr1|dr2b):(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$" },
         "code_snapshot": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+        "subject_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "artifact_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "covered_scope": {
           "type": "array",
           "minItems": 1,
@@ -298,8 +299,24 @@
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
         },
+        "reproducer": { "$ref": "#/$defs/nonNullJsonValue" },
         "outcome": { "type": "string", "enum": ["passed", "violated", "inconclusive"] }
       }
+    },
+    "nonNullJsonValue": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonNullJsonValue" }
+        },
+        {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/nonNullJsonValue" }
+        }
+      ]
     },
     "formalReceipt": {
       "title": "DRIFT Formal Verification Receipt (<name>.formal.json)",
@@ -367,6 +384,35 @@
           "minProperties": 1,
           "additionalProperties": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
         },
+        "arithmetic_model": {
+          "type": "string",
+          "enum": ["ieee754_binary64", "ieee754_binary32", "int_bounded", "real_exact"]
+        },
+        "equivalence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reference_artifact_ref",
+            "compiled_artifact_ref",
+            "relation",
+            "method",
+            "numerical_tolerance"
+          ],
+          "properties": {
+            "reference_artifact_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "compiled_artifact_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "relation": {
+              "type": "string",
+              "enum": ["unitary_exact", "unitary_up_to_global_phase", "unitary_within_tolerance"]
+            },
+            "method": {
+              "type": "string",
+              "enum": ["decision_diagram", "zx_calculus", "stabilizer", "random_simulation"]
+            },
+            "numerical_tolerance": { "type": "number", "minimum": 0 },
+            "max_allowed_tolerance": { "type": "number", "minimum": 0 }
+          }
+        },
         "reproducer": {
           "type": "object",
           "required": ["kind", "command", "witness"],
@@ -385,6 +431,243 @@
             "artifact_path": { "type": "string", "minLength": 1 }
           },
           "additionalProperties": false
+        },
+        "outcome": { "type": "string", "enum": ["passed", "violated", "inconclusive"] }
+      }
+    },
+    "migrationReceipt": {
+      "title": "DRIFT Database Migration Receipt (<name>.migration.json)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "contract", "digest", "resource", "migration_id", "phase",
+        "tool", "tool_ref", "subject_ref", "code_snapshot", "epoch_manifest_ref",
+        "covered_scope", "cases", "epoch_compatibility", "data_correctness",
+        "operational_safety", "outcome"
+      ],
+      "properties": {
+        "schema": { "type": "string", "const": "drift.migration-receipt/1" },
+        "contract": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "digest": { "type": "string", "pattern": "^(?:dr1|dr2b):(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$" },
+        "resource": { "type": "string", "minLength": 1 },
+        "migration_id": { "type": "string", "minLength": 1 },
+        "phase": { "type": "string", "enum": ["expand", "backfill", "contract"] },
+        "tool": { "type": "string", "minLength": 1 },
+        "tool_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "subject_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "code_snapshot": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+        "epoch_manifest_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "covered_scope": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+        },
+        "epoch_compatibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "active_epochs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "compatible_epochs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "incompatible_epochs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["epoch", "operation", "detail"],
+                "properties": {
+                  "epoch": { "type": "string", "minLength": 1 },
+                  "operation": { "type": "string", "minLength": 1 },
+                  "detail": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "data_correctness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows_verified", "violations"],
+          "properties": {
+            "invariants_checked": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "rows_verified": { "type": "integer", "minimum": 0 },
+            "violations": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "operational_safety": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_lock_ms", "lock_budget_ms", "duration_ms", "duration_budget_ms"],
+          "properties": {
+            "lock_mode": { "type": "string", "minLength": 1 },
+            "max_lock_ms": { "type": "integer", "minimum": 0 },
+            "lock_budget_ms": { "type": "integer", "minimum": 0 },
+            "duration_ms": { "type": "integer", "minimum": 0 },
+            "duration_budget_ms": { "type": "integer", "minimum": 0 },
+            "context_ref": { "type": "string", "minLength": 1 }
+          }
+        },
+        "outcome": { "type": "string", "enum": ["passed", "violated", "inconclusive"] }
+      }
+    },
+    "simReceipt": {
+      "title": "DRIFT Deterministic Simulation Receipt (<name>.sim.json)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "contract", "digest", "simulation_id", "runner", "runner_ref",
+        "subject_ref", "code_snapshot", "covered_scope", "cases",
+        "tick_determinism", "rollback_invariance", "save_epoch_compatibility", "outcome"
+      ],
+      "properties": {
+        "schema": { "type": "string", "const": "drift.sim-receipt/1" },
+        "contract": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "digest": { "type": "string", "pattern": "^(?:dr1|dr2b):(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$" },
+        "simulation_id": { "type": "string", "minLength": 1 },
+        "runner": { "type": "string", "minLength": 1 },
+        "runner_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "subject_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "code_snapshot": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+        "covered_scope": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+        },
+        "tick_determinism": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["seed_corpus_ref", "input_stream_ref", "ticks_executed", "trajectory_digest"],
+          "properties": {
+            "seed_corpus_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "input_stream_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "ticks_executed": { "type": "integer", "minimum": 0 },
+            "platforms_compared": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "trajectory_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "divergent_ticks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["tick", "case", "expected_hash", "observed_hash"],
+                "properties": {
+                  "tick": { "type": "integer", "minimum": 0 },
+                  "case": { "type": "string", "minLength": 1 },
+                  "expected_hash": { "type": "string", "minLength": 1 },
+                  "observed_hash": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "rollback_invariance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "windows_tested",
+            "max_rollback_frames",
+            "resim_mismatches",
+            "leaked_ambient_mutations"
+          ],
+          "properties": {
+            "windows_tested": { "type": "integer", "minimum": 0 },
+            "max_rollback_frames": { "type": "integer", "minimum": 0 },
+            "resim_mismatches": { "type": "integer", "minimum": 0 },
+            "leaked_ambient_mutations": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "save_epoch_compatibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "active_save_epochs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "compatible_epochs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "incompatible_epochs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "invariants_checked": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "observed_convergence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "grid_steps",
+            "errors",
+            "norm",
+            "reference_kind",
+            "roundoff_floor",
+            "min_expected_order",
+            "horizon"
+          ],
+          "properties": {
+            "grid_steps": {
+              "type": "array",
+              "minItems": 2,
+              "items": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "errors": {
+              "type": "array",
+              "minItems": 2,
+              "items": { "type": "number", "minimum": 0 }
+            },
+            "norm": { "type": "string", "enum": ["L1", "L2", "L_inf"] },
+            "reference_kind": { "type": "string", "enum": ["exact_analytic", "fine_grid_self"] },
+            "roundoff_floor": { "type": "number", "exclusiveMinimum": 0 },
+            "min_expected_order": { "type": "number", "exclusiveMinimum": 0 },
+            "horizon": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "trajectory_stability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "horizon",
+            "max_abs_drift",
+            "max_allowed_drift",
+            "non_finite_count",
+            "subnormal_count"
+          ],
+          "properties": {
+            "horizon": { "type": "number", "exclusiveMinimum": 0 },
+            "max_abs_drift": { "type": "number", "minimum": 0 },
+            "max_allowed_drift": { "type": "number", "minimum": 0 },
+            "non_finite_count": { "type": "integer", "minimum": 0 },
+            "subnormal_count": { "type": "integer", "minimum": 0 },
+            "forbid_subnormals": { "type": "boolean" }
+          }
         },
         "outcome": { "type": "string", "enum": ["passed", "violated", "inconclusive"] }
       }

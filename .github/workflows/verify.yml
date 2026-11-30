@@ -14,14 +14,14 @@ jobs:
   verify-linux-x64:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '25'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
       - name: Verify Open Verifier, TUF Metadata Guard & JVM Bridge (Pre-Merge Safe)
@@ -418,7 +418,7 @@ jobs:
   verify-python-311:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
       - name: Verify Open Verifier & TUF Guard on Python 3.11 Floor

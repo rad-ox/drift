@@ -15,11 +15,11 @@ private static final Set CAPABILITIES = csvSet(
  "allowed_keys,case_frames,counterexample_replay,forbid_keys,inventory_sidecar,junit4_runner,not_in,predicates,projections,relational_bounds");
 private static final Set REL_KEYS = csvSet(
  "min,max,in,not_in,len,min_len,max_len,non_empty,prefix,suffix,contains,allowed_keys,forbid_keys,monotonic,"
- + "step_max_delta,sum_total,approx,abs_tol,rel_tol,balance_fields,unit,unit_conversion,convert_from,le_field,ge_field,eq_field,sum_fields,eq");
+ + "step_max_delta,sum_total,approx,abs_tol,rel_tol,balance_fields,le_field,ge_field,eq_field,sum_fields,eq");
 private static final ThreadLocal<Set> VERIFIED = new InheritableThreadLocal<Set>() {
  @Override protected Set initialValue() { return new HashSet(); }
 };
-private static final Map<String, Map<String, Object>> CACHE = new HashMap();
+private static final Map<String, Map<String, Object>> CACHE = new HashMap(), PLANS = new HashMap();
 private static Set csvSet(String csv) { return new TreeSet(Arrays.asList(csv.split(","))); }
 private static Map<String, Object> mapOf(Object... kv) {
  Map m = new LinkedHashMap();
@@ -28,10 +28,10 @@ private static Map<String, Object> mapOf(Object... kv) {
 }
 private static void req(boolean ok, String m) { if (!ok) throw new AssertionError("DRIFT " + m); }
 private static IllegalStateException err(String m) { return new IllegalStateException(m); }
-public static void clearCache() { synchronized (CACHE) { CACHE.clear(); } }
+public static void clearCache() { synchronized (CACHE) { CACHE.clear(); PLANS.clear(); } }
 public static Map<String, Object> bridgeCapabilities() {
  return mapOf("bridge", "drift-junit4-legacy", "capabilities", new ArrayList(CAPABILITIES),
-  "runtime_baseline", "java-8-legacy", "schema", "drift.bridge-capabilities/1", "version", "0.11.0");
+  "runtime_baseline", "java-8-legacy", "schema", "drift.bridge-capabilities/1", "version", "0.12.0");
 }
 public static void requireCapabilities(Collection<String> r) {
  if (r == null) throw err("bridge.capability_unsupported:null");
@@ -59,20 +59,20 @@ public static int replayCounterexamples(String cid, String caseId, File cex, Rep
 public static void verify(String cid, String caseId, Map<String, Object> obs) { verify(cid, caseId, obs, null); }
 public static void verify(String cid, String caseId, Map<String, Object> obs, Map<String, Map<String, Object>> frames) {
  req(obs != null, cid);
- Map v = loadView(cid), cm = subMap(subMap(v, "cases"), caseId);
- req(cm != null && !cm.containsKey("status"), caseId);
- Map tm = subMap(cm, "then"), pt = subMap(subMap(v, "projections"), "then");
- Map schThen = subMap(subMap(v, "schema"), "then"), units = subMap(v, "units"), when = subMap(cm, "when");
- boolean is03 = "0.3".equals(v.get("drift"));
- if (tm != null) for (Object ko : tm.keySet()) {
-  String k = "" + ko;
-  Map ps = subMap(schThen, k);
-  chkPred(cid + "." + caseId + "." + k, k, is03 ? unwrap03(tm.get(ko), units, ps == null ? null : ps.get("unit")) : tm.get(ko), obs, pt, when);
+ Map v = loadView(cid), pc = subMap(subMap(loadPlan(cid, v), "cases"), caseId);
+ req(pc != null && !Boolean.TRUE.equals(pc.get("exempt")), caseId);
+ Map pt = subMap(pc, "then_pointers"), when = subMap(pc, "when");
+ List cls = subList(pc, "clauses");
+ if (cls != null) for (Object co : cls) {
+  Map cl = asMap(co); if (cl == null) continue;
+  String k = "" + cl.get("pred"), ptr = cl.get("pointer") instanceof String ? (String) cl.get("pointer") : "/" + k;
+  Map rel = subMap(cl, "rel"); req(rel != null, k);
+  chkPred(cid + "." + caseId + "." + k, k, ptr, rel, obs, pt, subMap(cl, "peer_pointers"), subMap(cl, "when_peers"), when);
  }
- List sw = subList(subMap(v, "scope"), "writes"), cw = cm.containsKey("writes") ? subList(cm, "writes") : null;
- List allow = cw != null ? cw : (sw != null ? sw : Collections.emptyList());
+ List sw = subList(subMap(v, "scope"), "writes"), cw = subList(pc, "permitted_writes");
+ List allow = cw != null ? cw : Collections.emptyList();
  boolean ok = true;
- if (sw != null && cw != null) for (Object o : sw) {
+ if (Boolean.TRUE.equals(pc.get("enforces_frame")) && sw != null) for (Object o : sw) {
   String res = "" + o, b = baseRes(res);
   if (writeAllowed(res, allow)) continue;
   Map fo = frames == null ? null : (frames.containsKey(res) ? frames.get(res) : frames.get(b));
@@ -93,75 +93,46 @@ private static boolean chkFrame(Map f, String t) {
  if (f.containsKey("before") && f.containsKey("after")) { c = true; req(eqVal(f.get("before"), f.get("after")), t); }
  return !Boolean.FALSE.equals(f.get("observed")) && c;
 }
-private static boolean hasKey(Object val, String fk, boolean root) {
- if (val instanceof List) { for (Object x : (List) val) if (hasKey(x, fk, false)) return true; return false; }
- if (!(val instanceof Map)) return false;
- Map m = (Map) val;
+private static boolean frameMeta(Object val) {
+ Map frame = asMap(val);
+ if (frame == null) return false;
+ for (Object v : frame.values()) {
+  double n = v instanceof Number ? ((Number) v).doubleValue() : -1;
+  if (n >= 0 && n <= 9007199254740991.0 && n == Math.rint(n)) continue;
+  Map m = asMap(v);
+  if (m == null || !Arrays.asList("writes", "operations", "events", "before", "after", "observed").containsAll(m.keySet())) return false;
+ }
+ return true;
+}
+private static boolean hasKey(Object val, String fk, boolean root, int depth) {
+ req(depth <= 64, "observation.incomplete: max_depth_exceeded (> 64)");
+ if (val instanceof List) { for (Object x : (List) val) if (hasKey(x, fk, false, depth + 1)) return true; return false; }
+ Map m = asMap(val);
+ if (m == null) return false;
+ req(!Arrays.asList(m.get("_truncated"), m.get("__truncated__")).contains(true), "observation.incomplete: truncated_capture");
  for (Object ko : m.keySet()) {
   String k = "" + ko; Object v = m.get(ko);
-  if (fk.equals(k) || (!(root && "_frame".equals(k) && !"_frame".equals(fk) && v instanceof Map) && hasKey(v, fk, false))) return true;
+  if (fk.equals(k) || (!(root && "_frame".equals(k) && frameMeta(v)) && hasKey(v, fk, false, depth + 1))) return true;
  }
  return false;
-}
-private static void cpPairs(Map s, Map d, String... kv) {
- if (s != null) for (int i = 0; i < kv.length; i += 2) if (s.containsKey(kv[i])) d.put(kv[i + 1], s.get(kv[i]));
-}
-private static Object unwrap03(Object raw, Map units, Object pu) {
- if (!(raw instanceof Map)) return raw;
- Map m = (Map) raw;
- if (m.size() == 1 && m.containsKey("eq") && !(m.get("eq") instanceof Map)) return m.get("eq");
- Map o = mapOf();
- for (Object ko : m.keySet()) {
-  String k = "" + ko; Object v = m.get(ko); Map vm = asMap(v);
-  if ("eq".equals(k)) o.put(m.containsKey("tol") ? "approx" : "eq", v);
-  else if ("len".equals(k)) cpPairs(vm, o, "min", "min_len", "max", "max_len");
-  else if ("keys".equals(k)) cpPairs(vm, o, "allow", "allowed_keys", "forbid", "forbid_keys");
-  else if ("tol".equals(k)) cpPairs(vm, o, "abs", "abs_tol", "rel", "rel_tol");
-  else if ("peer".equals(k)) cpPairs(vm, o, "le", "le_field", "ge", "ge_field", "eq", "eq_field", "sum", "sum_fields", "balance", "balance_fields");
-  else if ("series".equals(k) && vm != null) for (Object sk : vm.keySet()) {
-   Object sv = vm.get(sk);
-   o.put("" + sk, "monotonic".equals(sk) && ("increasing".equals(sv) || "decreasing".equals(sv)) ? "strictly_" + sv : sv);
-  } else if (!"convert_from".equals(k)) o.put(k, v);
- }
- if (m.containsKey("convert_from")) {
-  String f = "" + m.get("convert_from"), pfx = f + '-' + '>';
-  Map rs = units == null ? asMap(m.get("unit_conversion")) : units;
-  Object t = pu == null ? m.get("unit") : pu, r = f.equals(t) ? 1.0 : (rs != null && t != null ? rs.get(pfx + t) : null);
-  if (rs != null && r == null && t == null) for (Object uk : rs.keySet()) if (("" + uk).startsWith(pfx)) r = r == null ? rs.get(uk) : -1.0;
-  double sc = num(r); req(sc > 0, f);
-  for (String sk : "eq,approx,min,max,abs_tol,step_max_delta,in,not_in,sum_total".split(","))
-   if (o.containsKey(sk)) o.put(sk, scaleUnit(o.get(sk), sc, "approx".equals(sk) || "abs_tol".equals(sk) || "step_max_delta".equals(sk)));
- }
- return o;
-}
-private static Object scaleUnit(Object v, double sc, boolean forceFloat) {
- if (v instanceof Number) {
-  double d = num(v) * sc;
-  return !forceFloat && isIntNum(v) && d == Math.rint(d) && Math.abs(d) <= 9007199254740991.0 ? (Object) (long) d : d;
- }
- if (v instanceof List) { List s = new ArrayList(); for (Object x : (List) v) s.add(scaleUnit(x, sc, forceFloat)); return s; }
- if (v instanceof Map) { Map s = mapOf(), m = (Map) v; for (Object k : m.keySet()) s.put("" + k, scaleUnit(m.get(k), sc, forceFloat)); return s; }
- return v;
 }
 private static boolean hasEq(Collection items, Object target) {
  if (items != null) for (Object x : items) if (eqVal(x, target)) return true;
  return false;
 }
-private static double peerSum(List refs, Map obs, Map pt, Map when) {
- double tot = 0; if (refs != null) for (Object r : refs) tot += num(peerVal(obs, pt, when, r)); return tot;
+private static double peerSum(List refs, Map obs, Map pt, Map pp, Map wp, Map when) {
+ double tot = 0; if (refs != null) for (Object r : refs) tot += num(peerVal(obs, pt, pp, wp, when, r)); return tot;
 }
-private static void chkPred(String loc, String key, Object exp, Map obs, Map pt, Map when) {
- Object act = obsVal(key, obs, pt, loc, exp), v;
- if (!(exp instanceof Map)) { req(eqVal(exp, act), loc); return; }
- Map rel = (Map) exp;
+private static void chkPred(String loc, String key, String ptr, Map rel, Map obs, Map pt, Map pp, Map wp, Map when) {
+ Object act = obsVal(key, ptr, obs, pt, loc, rel), v;
  List forb = subList(rel, "forbid_keys"), allow = subList(rel, "allowed_keys");
- if (forb != null) { for (Object f : forb) req(!hasKey(act, "" + f, act == obs), key); }
- else if (rel.get("forbid_keys") instanceof String) req(hasKey(act, (String) rel.get("forbid_keys"), act == obs), key);
+ if (forb != null) { for (Object f : forb) req(!hasKey(act, "" + f, act == obs, 0), key); }
+ else if (rel.get("forbid_keys") instanceof String) req(hasKey(act, (String) rel.get("forbid_keys"), act == obs, 0), key);
  if (allow != null) {
   req(act instanceof Map, key);
   for (Object ko : ((Map) act).keySet()) { String ok = "" + ko; if (!(act == obs && "_frame".equals(ok) && obs.get(ok) instanceof Map)) req(hasEq(allow, ok), ok); }
  }
- if (rel.isEmpty() || !REL_KEYS.containsAll(rel.keySet())) { req(eqVal(exp, act), loc); return; }
+ req(!rel.isEmpty() && REL_KEYS.containsAll(rel.keySet()), loc);
  for (Object rk : rel.keySet()) if (!"eq".equals(rk)) req(rel.get(rk) != null, loc);
  if (rel.containsKey("eq")) req(eqVal(act, rel.get("eq")), loc);
  boolean ser = rel.containsKey("monotonic") || rel.containsKey("sum_total") || rel.containsKey("step_max_delta");
@@ -172,16 +143,16 @@ private static void chkPred(String loc, String key, Object exp, Map obs, Map pt,
  }
  if (!ser) chkIv(act, rel, tol, loc);
  for (String fk : "le_field,ge_field,eq_field".split(",")) if ((v = rel.get(fk)) != null) {
-  Object p = peerVal(obs, pt, when, v);
+  Object p = peerVal(obs, pt, pp, wp, when, v);
   req("eq_field".equals(fk) ? eqVal(act, p) : ("le_field".equals(fk) ? num(act) - tol <= num(p) : num(act) + tol >= num(p)), loc);
  }
  if ((v = rel.get("sum_fields")) != null) {
   List refs = asList(v);
-  req(refs != null && refs.size() >= 2 && Math.abs(num(act) - peerSum(refs, obs, pt, when)) <= tol, loc);
+  req(refs != null && refs.size() >= 2 && Math.abs(num(act) - peerSum(refs, obs, pt, pp, wp, when)) <= tol, loc);
  }
  if ((v = rel.get("balance_fields")) != null) {
   Map bal = asMap(v);
-  req(bal != null && Math.abs(num(act) - peerSum(subList(bal, "add"), obs, pt, when) + peerSum(subList(bal, "sub"), obs, pt, when)) <= tol, loc);
+  req(bal != null && Math.abs(num(act) - peerSum(subList(bal, "add"), obs, pt, pp, wp, when) + peerSum(subList(bal, "sub"), obs, pt, pp, wp, when)) <= tol, loc);
  }
  if (ser) {
   List vals = asList(act);
@@ -224,23 +195,29 @@ private static void chkIv(Object act, Map rel, double tol, String loc) {
  if (rel.containsKey("min")) req(num(act) + tol >= num(rel.get("min")), loc);
  if (rel.containsKey("max")) req(num(act) - tol <= num(rel.get("max")), loc);
 }
-private static Object peerVal(Map obs, Map pt, Map when, Object raw) {
+private static Object peerVal(Map obs, Map pt, Map pp, Map wp, Map when, Object raw) {
  req(raw instanceof String, "peer");
  String ref = (String) raw;
+ if (wp != null && wp.containsKey(ref)) return wp.get(ref);
  if (ref.startsWith("when.")) {
   String k = ref.substring(5); Map in = subMap(obs, obs.get("when") != null ? "when" : "before");
   if (obs.containsKey(ref)) return obs.get(ref);
   if (in != null && in.containsKey(k)) return in.get(k);
   req(when != null && when.containsKey(k), ref);
-  return unwrap03(when.get(k), null, null);
+  return when.get(k);
  }
+ if (pp != null && pp.containsKey(ref)) return ptrVal(obs, "" + pp.get(ref));
  if (ref.startsWith("then.")) ref = ref.substring(5);
- return ref.startsWith("/") ? ptrVal(obs, ref) : obsVal(ref, obs, pt, "peer", null);
+ return ref.startsWith("/") ? ptrVal(obs, ref) : obsVal(ref, "/" + ref, obs, pt, "peer", null);
 }
-private static Object obsVal(String key, Map obs, Map pt, String loc, Object exp) {
+private static Object obsVal(String key, String ptr, Map obs, Map pt, String loc, Map rel) {
+ String def = "/" + key.replace("~", "~0").replace("/", "~1");
+ if (rel != null && (rel.containsKey("forbid_keys") || rel.containsKey("allowed_keys")) && def.equals(ptr))
+  return obs.containsKey(key) ? obs.get(key) : obs;
  if (obs.containsKey(key)) return obs.get(key);
- if (pt != null && pt.containsKey(key)) return ptrVal(obs, "" + pt.get(key));
- Map rel = asMap(exp); req(rel != null && (rel.containsKey("forbid_keys") || rel.containsKey("allowed_keys")), loc); return obs;
+ String p = ptr != null && !ptr.isEmpty() ? ptr : (pt != null && pt.containsKey(key) ? "" + pt.get(key) : "");
+ req(!p.isEmpty(), loc);
+ return ptrVal(obs, p);
 }
 private static Object ptrVal(Object cur, String raw) {
  int col = raw.indexOf(":/"); String ptr = col >= 0 ? raw.substring(col + 1) : raw;
@@ -353,6 +330,18 @@ private static Map<String, Object> loadView(String cid) {
   String d = cfg("resolved"); if (d == null) throw err("DRIFT_RESOLVED");
   Map<String, Object> m = readJsonMap(new File(d, cid + ".json")); if (m == null) throw err("JSON");
   CACHE.put(cid, m); return m;
+ }
+}
+private static Map<String, Object> loadPlan(String cid, Map v) {
+ synchronized (CACHE) {
+  if (PLANS.containsKey(cid)) return PLANS.get(cid);
+  String d = cfg("resolved"); if (d == null) throw err("DRIFT_RESOLVED");
+  File pf = new File(new File(d, ".plans"), cid + ".plan.json");
+  req(pf.isFile(), cid + ".plan.json");
+  Map<String, Object> pm = readJsonMap(pf);
+  Object dg = pm == null ? null : pm.get("digest");
+  req(pm != null && "drift.bridge-plan/2".equals(pm.get("schema")) && dg != null && (dg.equals(v.get("digest")) || dg.equals(v.get("ref"))), cid + ".plan.json");
+  PLANS.put(cid, pm); return pm;
  }
 }
 private static Map<String, Object> readJsonMap(File f) { return asMap(new MiniJson(readUtf8(f)).parse()); }

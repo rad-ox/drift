@@ -110,7 +110,7 @@ jobs:
 
       - name: Setup Java 25 for Maven Central
         if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '25'

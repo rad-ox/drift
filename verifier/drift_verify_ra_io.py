@@ -3,34 +3,66 @@
 
 from __future__ import annotations
 
-import copy
 import math
 from pathlib import Path
 from typing import Any
 
-from drift_verify_base import ID_RE, SHA256_REF_RE, WORD_RE, collect_receipt_files
+from drift_verify_base import ID_RE, SHA256_REF_RE, SNAPSHOT_RE, WORD_RE, collect_receipt_files
 
 VC_KEYS = frozenset(("context_ref", "intended_use_ref", "population_ref", "environment_ref", "assumptions_ref"))
 ARCH_KEYS = frozenset(("report_ref", "report_uri", "retention_class", "adapter_version", "verifier_version"))
+OTEL_KEYS = frozenset(("service.name", "service.version", "service.instance.id", "deployment.environment"))
 STUDY_KEYS = frozenset(("schema", "contract", "digest", "study_id", "subject_ref", "artifact_ref", "protocol_ref", "user_groups", "environment_ref", "validity_context", "critical_tasks", "limitations", "archival", "outcome"))
 EVAL_KEYS = frozenset(("schema", "contract", "digest", "evaluation_id", "subject_ref", "artifact_ref", "config_ref", "corpus_ref", "protocol_ref", "preprocessing_ref", "reference_labels_ref", "criteria_ref", "criteria", "aggregate", "subgroups", "stochastic_experiment", "validity_context", "archival", "outcome"))
 STOCH_EXP_KEYS = frozenset(("experiment_id", "experiment_plan_ref", "data_ref", "target_cases", "target_outcomes", "support_size", "planned_shots", "observed_shots", "target_hits", "stopping_rule", "attempt_index", "max_attempts", "aggregation_rule", "confidence_level", "enforce", "acquisition"))
 STOCH_ACQ_KEYS = frozenset(("backend_id", "backend_kind", "config_ref", "calibration_ref", "batch_id", "job_ids"))
 
 
-def _sub_val(val: Any, params: dict[str, Any]) -> Any:
-    if isinstance(val, str) and val.startswith("$") and val[1:] in params:
-        return params[val[1:]]
-    return [_sub_val(x, params) for x in val] if isinstance(val, list) else ({k: _sub_val(v, params) for k, v in val.items()} if isinstance(val, dict) else val)
+def _parse_otel(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict) or set(raw) != OTEL_KEYS or any(not isinstance(raw[k], str) or not raw[k].strip() for k in OTEL_KEYS):
+        raise ValueError("otel_resource")
+    return {k: raw[k].strip() for k in OTEL_KEYS}
 
 
-def extract_contract_risks_and_controls(raw: dict[str, Any], prof: dict[str, Any], use_tbl: Any, dr1_digest_fn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    raw_risks, raw_ctrls, prof_risks, prof_ctrls = raw.pop("risks", None), raw.pop("controls", None), prof.pop("risks", None), prof.pop("controls", None)
-    params = {k: v for k, v in (use_tbl.items() if isinstance(use_tbl, dict) else ()) if k not in ("profile", "concepts", "waive", "vocabulary")}
-    eff_r = {str(k): _sub_val(copy.deepcopy(v), params) for src in (prof_risks, raw_risks) if isinstance(src, dict) for k, v in src.items() if isinstance(v, dict)}
-    eff_c = {str(k): _sub_val(copy.deepcopy(v), params) for src in (prof_ctrls, raw_ctrls) if isinstance(src, dict) for k, v in src.items() if isinstance(v, dict)}
-    res_c = {cid: {**cm, "enforce": cm.get("enforce", "release"), "requirement_ref": dr1_digest_fn({k: v for k, v in {**cm, "enforce": cm.get("enforce", "release")}.items() if k not in ("note", "requirement_ref")})} for cid, cm in eff_c.items()}
-    return eff_r, res_c
+def load_telemetry_receipts_core(events_paths: list[Path], decode_fn: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    deps, sigs, errs = [], [], []
+    for df in collect_receipt_files(events_paths, ".deployment.json"):
+        try:
+            d = decode_fn(df.read_text("utf-8"))
+            if not isinstance(d, dict) or set(d) != {"schema", "deployment_id", "attestation_ref", "subject_ref", "code_snapshot", "otel_resource"} or d.get("schema") != "drift.deployment-receipt/1":
+                raise ValueError("dep_keys")
+            did, aref, sref, snap = str(d["deployment_id"]).strip(), str(d["attestation_ref"]), str(d["subject_ref"]), str(d["code_snapshot"])
+            if not did or not SHA256_REF_RE.match(aref) or not SHA256_REF_RE.match(sref) or not SNAPSHOT_RE.match(snap):
+                raise ValueError("dep_fields")
+            deps.append({"deployment_id": did, "subject_ref": sref, "otel_resource": _parse_otel(d["otel_resource"])})
+        except Exception as exc:
+            errs.append(f"{df.name}: {exc}")
+    for sf in collect_receipt_files(events_paths, ".signal.json"):
+        try:
+            d = decode_fn(sf.read_text("utf-8"))
+            if not isinstance(d, dict) or d.get("schema") != "drift.production-signal/1":
+                raise ValueError("sig_schema")
+            sid, did, sref, cid, dig, kind = (str(d.get(k, "")).strip() for k in ("signal_id", "deployment_id", "subject_ref", "contract", "digest", "kind"))
+            if not sid or not did or not SHA256_REF_RE.match(sref) or not ID_RE.match(cid) or not dig or kind not in ("aggregate_anomaly", "reproducible_violation", "unspecified_behavior") or not str(d.get("summary", "")).strip():
+                raise ValueError("sig_fields")
+            rec = {"signal_id": sid, "deployment_id": did, "subject_ref": sref, "contract": cid, "digest": dig, "kind": kind, "otel_resource": _parse_otel(d.get("otel_resource"))}
+            if kind == "aggregate_anomaly":
+                tk, tid = str(d.get("target_kind", "")), str(d.get("target_id", ""))
+                if tk not in ("case", "budget", "decision") or not ID_RE.match(tid) or not str(d.get("metric", "")).strip() or not str(d.get("observed_summary", "")).strip():
+                    raise ValueError("sig_agg")
+                rec.update({"target_kind": tk, "target_id": tid})
+            elif kind == "reproducible_violation":
+                rc, rep = str(d.get("case", "")), d.get("reproducer")
+                wit = rep.get("witness") if isinstance(rep, dict) else None
+                if not ID_RE.match(rc) or not isinstance(wit, dict) or not isinstance(wit.get("when"), dict) or not wit["when"] or not isinstance(wit.get("then"), dict) or not wit["then"]:
+                    raise ValueError("sig_viol")
+                rec["case"] = rc
+            elif not ID_RE.match(str(d.get("suggested_case_id", ""))) or not isinstance(d.get("observed_when"), dict) or not d["observed_when"] or "observed_output" not in d:
+                raise ValueError("sig_unspec")
+            sigs.append(rec)
+        except Exception as exc:
+            errs.append(f"{sf.name}: {exc}")
+    return deps, sigs, errs
 
 
 def _parse_vc(vc: Any) -> dict[str, str]:
@@ -101,9 +133,9 @@ def load_evaluation_receipts_core(events_paths: list[Path], decode_fn: Any) -> t
             if not isinstance(doc, dict) or any(k not in EVAL_KEYS for k in doc) or doc.get("schema") != "drift.evaluation-receipt/1":
                 raise ValueError("eval_keys")
             cid, dig, eid, sref, aref = str(doc.get("contract", "")), str(doc.get("digest", "")), str(doc.get("evaluation_id", "")), str(doc.get("subject_ref", "")), str(doc.get("artifact_ref", ""))
-            refs = [str(doc.get(k, "")) for k in ("config_ref", "corpus_ref", "protocol_ref", "preprocessing_ref", "reference_labels_ref", "criteria_ref")]
+            refs = {k: str(doc.get(k, "")) for k in ("config_ref", "corpus_ref", "protocol_ref", "preprocessing_ref", "reference_labels_ref", "criteria_ref")}
             outc, crit, agg, sgs_raw = str(doc.get("outcome", "")), doc.get("criteria"), doc.get("aggregate"), doc.get("subgroups")
-            if not ID_RE.match(cid) or not dig or not (ID_RE.match(eid) or WORD_RE.match(eid)) or not SHA256_REF_RE.match(sref) or (aref and not SHA256_REF_RE.match(aref)) or not all(SHA256_REF_RE.match(r) for r in refs) or outc not in ("supported", "insufficient_evidence", "violated") or not isinstance(crit, dict) or not isinstance(agg, dict) or not isinstance(agg.get("sample_size"), int) or isinstance(agg.get("sample_size"), bool) or agg["sample_size"] <= 0 or not isinstance(sgs_raw, list) or not sgs_raw:
+            if not ID_RE.match(cid) or not dig or not (ID_RE.match(eid) or WORD_RE.match(eid)) or not SHA256_REF_RE.match(sref) or (aref and not SHA256_REF_RE.match(aref)) or not all(SHA256_REF_RE.match(r) for r in refs.values()) or outc not in ("supported", "insufficient_evidence", "violated") or not isinstance(crit, dict) or not isinstance(agg, dict) or not isinstance(agg.get("sample_size"), int) or isinstance(agg.get("sample_size"), bool) or agg["sample_size"] <= 0 or not isinstance(sgs_raw, list) or not sgs_raw:
                 raise ValueError("eval_envelope")
             nm = lambda m: {str(k): float(v) for k, v in (m or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))}
             if any(isinstance(m, dict) and len(nm(m)) != len(m) for m in (crit.get("min_metrics"), crit.get("max_metrics"), agg.get("metrics"), agg.get("ci_lower"), agg.get("ci_upper"))):
@@ -112,7 +144,7 @@ def load_evaluation_receipts_core(events_paths: list[Path], decode_fn: Any) -> t
             if len(sgs) != len(sgs_raw):
                 raise ValueError("eval_sg")
             se = _parse_stoch_exp(doc["stochastic_experiment"]) if "stochastic_experiment" in doc else None
-            out.append({"schema": "drift.evaluation-receipt/1", "contract": cid, "digest": dig, "evaluation_id": eid, "subject_ref": sref, **({"artifact_ref": aref} if aref else {}), "config_ref": refs[0], "corpus_ref": refs[1], "protocol_ref": refs[2], "preprocessing_ref": refs[3], "reference_labels_ref": refs[4], "criteria_ref": refs[5], "criteria": {"min_metrics": nm(crit.get("min_metrics")), "max_metrics": nm(crit.get("max_metrics")), "required_subgroups": sorted({str(x) for x in (crit.get("required_subgroups") or []) if isinstance(x, str) and x.strip()})}, "aggregate": {"sample_size": int(agg["sample_size"]), "metrics": nm(agg.get("metrics")), "ci_lower": nm(agg.get("ci_lower")), "ci_upper": nm(agg.get("ci_upper"))}, "subgroups": sgs, **({"stochastic_experiment": se} if se else {}), "validity_context": _parse_vc(doc.get("validity_context")), "archival": _parse_arch(doc.get("archival")), "outcome": outc})
+            out.append({"schema": "drift.evaluation-receipt/1", "contract": cid, "digest": dig, "evaluation_id": eid, "subject_ref": sref, **({"artifact_ref": aref} if aref else {}), **refs, "criteria": {"min_metrics": nm(crit.get("min_metrics")), "max_metrics": nm(crit.get("max_metrics")), "required_subgroups": sorted({str(x) for x in (crit.get("required_subgroups") or []) if isinstance(x, str) and x.strip()})}, "aggregate": {"sample_size": int(agg["sample_size"]), "metrics": nm(agg.get("metrics")), "ci_lower": nm(agg.get("ci_lower")), "ci_upper": nm(agg.get("ci_upper"))}, "subgroups": sgs, **({"stochastic_experiment": se} if se else {}), "validity_context": _parse_vc(doc.get("validity_context")), "archival": _parse_arch(doc.get("archival")), "outcome": outc})
         except Exception as exc:
             errs.append(f"{ef.name}: {exc}")
     return out, errs
@@ -121,4 +153,5 @@ def load_evaluation_receipts_core(events_paths: list[Path], decode_fn: Any) -> t
 def load_ra_receipts_core(events_paths: list[Path], decode_fn: Any) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
     st_recs, st_errs = load_study_receipts_core(events_paths, decode_fn)
     ev_recs, ev_errs = load_evaluation_receipts_core(events_paths, decode_fn)
-    return {"studies": st_recs, "evaluations": ev_recs}, st_errs + ev_errs
+    deps, sigs, tel_errs = load_telemetry_receipts_core(events_paths, decode_fn)
+    return {"studies": st_recs, "evaluations": ev_recs, "deployments": deps, "signals": sigs}, st_errs + ev_errs + tel_errs

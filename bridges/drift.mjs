@@ -33,7 +33,7 @@ function resolveEnv() {
  if (!raw && pk !== '1' && pk !== 'true') return null;
  const key = `${pk}\u0000${raw}`;
  if (envCache && envCache.key === key) return envCache.value;
- return (envCache = { key, value: buildEnvObj('drift.mjs@0.11.0', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
+ return (envCache = { key, value: buildEnvObj('drift.mjs@0.12.0', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
 }
 function flushInventory(out, inv) {
  inv.scheduled = false;
@@ -150,7 +150,7 @@ function activeMutationFor(contractId, cases) {
 export class DriftContext {
  constructor(contractId, testId, cases, level, mutationOverride = null) {
   if (!Array.isArray(cases) || !cases.length) err(`@DriftCase for "${testId}" requires at least one case id`);
-  Object.assign(this, { contractId, testId, cases: [...cases], level: level || 'unit', reads: new Map(), whenReads: new Map(), unobservedCases: new Set(), inputFiles: new Map(), obs: {} });
+  Object.assign(this, { contractId, testId, cases: [...new Set(cases)], level: level || 'unit', reads: new Map(), whenReads: new Map(), unobservedCases: new Set(), inputFiles: new Map(), obs: {} });
   const m = (this.mutationOverride = mutationOverride ?? activeMutationFor(contractId, this.cases));
   this.view = loadView(contractId);
   const isW = Boolean(m && m.contract === contractId && (m.isWhen === true || (isStr(m.path) && m.path.startsWith(`/cases/${escapePointer(m.case)}/when/`))));
@@ -352,12 +352,13 @@ export class DriftContext {
  _projMap(side) { return extractProjectionMap(this.view, side); }
  buildInput(caseId, base = {}) {
   this._tag(caseId);
-  const whenProj = this._projMap('when'), wr = this.whenReads.get(caseId);
+  const wp = !this.mutatedWhen ? this.view?.__plan?.cases?.[caseId]?.when_pointers : null;
+  const whenProj = isObj(wp) ? wp : this._projMap('when'), bare = isObj(wp), wr = this.whenReads.get(caseId);
   let out = cloneJson(isObj(base) ? base : {});
   for (const [k, rawV] of Object.entries(this._wt(caseId))) {
    wr.add(k);
    const v = unwrap03Eq(rawV);
-   if (k in whenProj) out = writePointer(out, whenProj[k], v);
+   if (k in whenProj) out = writePointer(out, whenProj[k], v, bare);
    else if (isObj(out)) out[k] = cloneJson(v);
   }
   return out;
@@ -365,7 +366,7 @@ export class DriftContext {
  buildOutput(caseId, base = {}) {
   this._tag(caseId);
   this.recordInput(`.drift/self-stub/${this.contractId}`, 'sha256:self-stub');
-  return synthesizeViewOutput(this.view, caseId, base, this._tt(caseId));
+  return synthesizeViewOutput(this.view, caseId, base, this._tt(caseId), !(this.mutatedThen && this.mutationOverride?.case === caseId));
  }
  async checkProjection(caseId, payload, checks = {}, when = null) {
   delete this.obs[caseId];

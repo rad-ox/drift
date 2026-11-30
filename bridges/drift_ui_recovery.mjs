@@ -1,9 +1,23 @@
 // Task-completion recovery invariants (async-action-feedback@1, wizard-form@1) and curated UI scenario matrices.
 export const DEFAULT_CURATED_UI_SCENARIOS = Object.freeze(['keyboard_only', 'narrow_viewport', 'long_localized_text', 'reduced_motion', 'slow_or_failed_async']);
 export const CAPS_03 = ['rel-keys-guard/1', 'rel-linear-balance/1', 'rel-peer-sum/1', 'rel-series/1', 'rel-tol/1', 'unit-conversion/1'];
-const isStr = (v) => typeof v === 'string';
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const isStr = (v) => typeof v === 'string';
+export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const isFinNum = (v) => typeof v === 'number' && Number.isFinite(v);
+export const LEAF_KEYS = new Set(['min', 'max', 'min_len', 'max_len', 'non_empty', 'le_field', 'ge_field', 'eq_field', 'in', 'not_in', 'sum_fields', 'contains', 'prefix', 'suffix', 'allowed_keys', 'forbid_keys', 'monotonic', 'sum_total', 'step_max_delta', 'approx', 'abs_tol', 'rel_tol', 'balance_fields', 'unit', 'unit_conversion']);
+export function splitResourcePointer(ptr) {
+  if (!isStr(ptr) || !ptr) return ['', ptr];
+  const start = ptr[0] === '/' ? 1 : 0;
+  const col = ptr.indexOf(':/', start);
+  if (col > start && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(ptr.slice(start, col))) {
+    return [ptr.slice(start, col), ptr.slice(col + 1)];
+  }
+  return ['', ptr];
+}
+export function cloneJson(val) {
+  if (Array.isArray(val)) return val.map(cloneJson);
+  return isObj(val) ? Object.fromEntries(Object.entries(val).map(([k, v]) => [k, cloneJson(v)])) : val;
+}
 export const boolOrNull = (v, fb) => (typeof v === 'boolean' ? v : fb);
 export const unwrap03Eq = (v) => (isObj(v) && Object.keys(v).length === 1 && 'eq' in v ? v.eq : v);
 
@@ -178,19 +192,13 @@ export async function evaluateScenarioMatrix(spec, checkViewTableFn) {
 }
 
 const qualifyPeer03 = (s) => (isStr(s) && s.trim() ? ((s.trim().startsWith('when.') || s.trim().startsWith('then.') || s.trim().startsWith('/')) ? s.trim() : `then.${s.trim()}`) : s);
-export function desugar03Rel(raw, units = {}, predUnit = null) {
+export function desugar03Rel(raw, units = {}, predUnit = null, planConv = null) {
   if (!isObj(raw)) return raw;
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (k === 'tol' && isObj(v)) {
-      if ('abs' in v) out.abs_tol = v.abs;
-      if ('rel' in v) out.rel_tol = v.rel;
-    } else if (k === 'len' && isObj(v)) {
-      if ('min' in v) out.min_len = v.min;
-      if ('max' in v) out.max_len = v.max;
-    } else if (k === 'keys' && isObj(v)) {
-      if ('allow' in v) out.allowed_keys = v.allow;
-      if ('forbid' in v) out.forbid_keys = v.forbid;
+    const al = { tol: [['abs', 'abs_tol'], ['rel', 'rel_tol']], len: [['min', 'min_len'], ['max', 'max_len']], keys: [['allow', 'allowed_keys'], ['forbid', 'forbid_keys']] }[k];
+    if (al && isObj(v)) {
+      for (const [sk, dk] of al) if (sk in v) out[dk] = v[sk];
     } else if (k === 'peer' && isObj(v)) {
       if ('le' in v) out.le_field = qualifyPeer03(v.le);
       if ('ge' in v) out.ge_field = qualifyPeer03(v.ge);
@@ -211,28 +219,22 @@ export function desugar03Rel(raw, units = {}, predUnit = null) {
       out[k] = v;
     }
   }
-  if ('convert_from' in raw) {
-    const cf = raw.convert_from;
-    const matches = Object.keys(units).filter((k) => k.startsWith(`${cf}->`));
-    const target = predUnit ?? raw.unit;
-    const ratio = target === cf ? 1 : units[target ? `${cf}->${target}` : (matches.length === 1 ? matches[0] : '')];
-    if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) {
-      throw new Error(`missing unit conversion from ${cf}${target ? ` to ${target}` : ''}`);
+  if (planConv != null ? planConv !== 1 : 'convert_from' in raw) {
+    let ratio = planConv;
+    if (planConv == null) {
+      const cf = raw.convert_from, target = predUnit ?? raw.unit;
+      const ms = Object.keys(units).filter((k) => k.startsWith(`${cf}->`));
+      ratio = target === cf ? 1 : units[target ? `${cf}->${target}` : (ms.length === 1 ? ms[0] : '')];
     }
-    const scale = (v) => typeof v === 'number' ? v * ratio : v;
-    for (const k of ['eq', 'min', 'max', 'approx', 'abs_tol', 'step_max_delta']) {
-      if (k in out) out[k] = scale(out[k]);
+    if (!isFinNum(ratio) || ratio <= 0) {
+      throw new Error(`missing unit conversion from ${raw.convert_from}${(predUnit ?? raw.unit) ? ` to ${predUnit ?? raw.unit}` : ''}`);
     }
-    for (const k of ['in', 'not_in']) {
-      if (Array.isArray(out[k])) out[k] = out[k].map(scale);
-    }
-    if ('sum_total' in out) {
-      out.sum_total = isObj(out.sum_total)
-        ? Object.fromEntries(Object.entries(out.sum_total).map(([k, v]) => [k, scale(v)]))
-        : scale(out.sum_total);
-    }
+    const sc = (v) => (typeof v === 'number' ? v * ratio : v);
+    for (const k of ['eq', 'min', 'max', 'approx', 'abs_tol', 'step_max_delta']) if (k in out) out[k] = sc(out[k]);
+    for (const k of ['in', 'not_in']) if (Array.isArray(out[k])) out[k] = out[k].map(sc);
+    if ('sum_total' in out) out.sum_total = isObj(out.sum_total) ? Object.fromEntries(Object.entries(out.sum_total).map(([k, v]) => [k, sc(v)])) : sc(out.sum_total);
   }
-  if ('eq' in out && ('abs_tol' in out || 'rel_tol' in out) && !('balance_fields' in out) && !('sum_fields' in out)) {
+  if ('eq' in out && isFinNum(out.eq) && ('abs_tol' in out || 'rel_tol' in out)) {
     out.approx = out.eq;
     delete out.eq;
   }

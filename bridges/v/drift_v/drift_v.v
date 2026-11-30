@@ -5,8 +5,8 @@ import crypto.sha256
 import os
 import x.json2
 
-pub const adapter_id = 'drift_v.v@0.11.0'
-pub const bridge_version = '0.11.0'
+pub const adapter_id = 'drift_v.v@0.12.0'
+pub const bridge_version = '0.12.0'
 pub const bridge_runtime_baseline = 'v-0.5.2'
 pub const bridge_capabilities_list = ['allowed_keys', 'case_frames', 'counterexample_replay',
 	'forbid_keys', 'inventory_sidecar', 'mutants', 'not_in', 'predicates', 'projections',
@@ -41,6 +41,8 @@ pub mut:
 	observations    map[string]json2.Any
 	self_stubbed    bool
 	in_mutation     bool
+	mutant_case     string
+	mutant_rel      map[string]json2.Any
 }
 
 pub fn normalize_crlf_bytes(raw []u8) []u8 {
@@ -97,7 +99,7 @@ fn resolve_env_map() !map[string]string {
 		'drift':     bridge_version
 		'policy':    'core@1'
 		'runner':    'v-test'
-		'toolchain': 'v@0.11.0'
+		'toolchain': 'v@0.12.0'
 	}
 	if raw != '' {
 		doc := json2.decode[json2.Any](raw) or { return error('DRIFT_ENV must be valid JSON') }
@@ -135,17 +137,17 @@ fn find_drift_cli() string {
 fn load_contract_plan(contract_id string, resolved_dir string, view map[string]json2.Any) map[string]json2.Any {
 	rdir := if resolved_dir != '' { resolved_dir } else { os.getenv('DRIFT_RESOLVED').trim_space() }
 	if rdir == '' {
-		return map[string]json2.Any{}
+		return {}
 	}
-	p := os.join_path(rdir, '.plans', '${contract_id}.plan.json')
-	txt := os.read_file(p) or { return map[string]json2.Any{} }
-	doc := json2.decode[json2.Any](txt) or { return map[string]json2.Any{} }
-	pm := j_map(doc) or { return map[string]json2.Any{} }
+	txt := os.read_file(os.join_path(rdir, '.plans', '${contract_id}.plan.json')) or { return {} }
+	doc := json2.decode[json2.Any](txt) or { return {} }
+	pm := j_map(doc) or { return {} }
+	schema := j_str(pm['schema'] or { json2.Null{} }) or { '' }
 	pdig := (pm['digest'] or { json2.Any('') }).str()
 	vdig := (view['digest'] or { json2.Any('') }).str()
 	vref := (view['ref'] or { json2.Any('') }).str()
-	if pdig == '' || (pdig != vdig && pdig != vref) {
-		return map[string]json2.Any{}
+	if schema != 'drift.bridge-plan/2' || pdig == '' || (pdig != vdig && pdig != vref) {
+		return {}
 	}
 	return pm
 }
@@ -292,7 +294,7 @@ pub fn (mut ctx DriftContext) check_adverse(case_id string, variants_json []stri
 		return error('check_adverse for ${ctx.contract_id}.${case_id} requires at least one variant')
 	}
 	cm := ctx.case_map(case_id)!
-	proj_when := extract_side_projections(ctx.view, 'when')
+	proj_when := plan_side_pointers(ctx.plan, ctx.view, case_id, 'when')
 	when_map := j_map(cm['when'] or { json2.Null{} }) or {
 		map[string]json2.Any{}
 	}
@@ -419,12 +421,18 @@ pub fn (mut ctx DriftContext) check_projection(case_id string, payload_json stri
 	proj_then := extract_side_projections(ctx.view, 'then')
 	check_ui_projection_guards(ctx.contract_id, case_id, doc, proj_then, t_map)!
 	mut used_plan := false
-	if !ctx.in_mutation && ctx.plan.len > 0 {
+	can_plan := !ctx.in_mutation || ctx.mutant_case != case_id || ctx.mutant_rel.len > 0
+	if can_plan && ctx.plan.len > 0 {
 		if pc := j_map((j_map(ctx.plan['cases'] or { json2.Null{} }) or {
 			map[string]json2.Any{}
 		})[case_id] or { json2.Null{} })
 		{
-			ok, preds := eval_compiled_plan_case(ctx.contract_id, case_id, pc, doc)!
+			mrel := if ctx.mutant_case == case_id {
+				ctx.mutant_rel
+			} else {
+				map[string]json2.Any{}
+			}
+			ok, preds := eval_compiled_plan_case_mut(ctx.contract_id, case_id, pc, doc, mrel)!
 			if ok {
 				for p in preds {
 					ctx.mark_read(case_id, p)
@@ -435,31 +443,31 @@ pub fn (mut ctx DriftContext) check_projection(case_id string, payload_json stri
 	}
 	if !used_plan {
 		for pred, raw_expected in t_map {
-			expected := if is_relational_table(raw_expected) {
-				json2.Any(normalize_constraint_03(raw_expected.as_map(), ctx.view, pred)!)
-			} else {
-				raw_expected
-			}
 			ctx.mark_read(case_id, pred)
-			if is_relational_table(expected) && ('allowed_keys' in expected.as_map()
-				|| 'forbid_keys' in expected.as_map()) && pred !in proj_then {
+			is_rel := is_relational_table(raw_expected)
+			rel := if is_rel {
+				normalize_constraint_03(raw_expected.as_map(), ctx.view, pred)!
+			} else {
+				map[string]json2.Any{}
+			}
+			if is_rel && ('allowed_keys' in rel || 'forbid_keys' in rel) && pred !in proj_then {
 				mut target := doc
 				if dm := j_map(doc) {
-					if sub := j_map(dm[pred] or { json2.Null{} }) {
-						target = json2.Any(sub)
+					if sub := dm[pred] {
+						target = sub
 					}
 				}
-				check_relational_leaf(doc, target, expected.as_map(), proj_then, pred)!
+				check_desugared_rel(doc, target, rel, proj_then, pred)!
 				continue
 			}
 			ptr := proj_then[pred] or { '/' + escape_pointer(pred) }
 			actual := resolve_pointer(doc, ptr) or {
 				return error('missing pointer "${ptr}" for predicate "${pred}"')
 			}
-			if is_relational_table(expected) {
-				check_relational_leaf(doc, actual, expected.as_map(), proj_then, pred)!
-			} else if !values_equal(actual, expected) {
-				return error('mismatch on "${pred}" (${ptr}): got ${actual.json_str()}, expected ${expected.json_str()}')
+			if is_rel {
+				check_desugared_rel(doc, actual, rel, proj_then, pred)!
+			} else if !values_equal(actual, raw_expected) {
+				return error('mismatch on "${pred}" (${ptr}): got ${actual.json_str()}, expected ${raw_expected.json_str()}')
 			}
 		}
 	}
@@ -477,7 +485,7 @@ pub fn (mut ctx DriftContext) check_projection(case_id string, payload_json stri
 	}
 }
 
-fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, case_id string, in_mutation bool) !string {
+fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, case_id string) !string {
 	cm_all := j_map(view['cases'] or { json2.Null{} }) or { return error('contract has no cases') }
 	cm := j_map(cm_all[case_id] or { json2.Null{} }) or {
 		return error('unknown case "${case_id}"')
@@ -487,7 +495,7 @@ fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, ca
 			return error('cannot synthesize stub for ${st} case "${case_id}"')
 		}
 	}
-	if !in_mutation && plan.len > 0 {
+	if plan.len > 0 {
 		if pc := j_map((j_map(plan['cases'] or { json2.Null{} }) or {
 			map[string]json2.Any{}
 		})[case_id] or { json2.Null{} })
@@ -497,30 +505,26 @@ fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, ca
 			}
 		}
 	}
-	then_map := j_map(cm['then'] or { json2.Null{} }) or {
-		return error('case "${case_id}" has no then table')
-	}
-	proj_then := extract_side_projections(view, 'then')
-	mut built := map[string]json2.Any{}
-	for pass in 0 .. 2 {
-		for pred, expected in then_map {
-			is_sum := is_relational_table(expected) && 'sum_fields' in expected.as_map()
-			if (pass == 0 && is_sum) || (pass == 1 && !is_sum) {
-				continue
-			}
-			ptr := normalize_pointer(proj_then[pred] or { '/' + escape_pointer(pred) })
-			write_pointer(mut built, ptr, synthesize_leaf_witness(expected, built, proj_then))
-		}
-	}
-	return json2.Any(built).json_str()
+	return error('missing drift.bridge-plan/2 stub_output for "${case_id}"')
 }
 
 fn (mut ctx DriftContext) build_self_stub(case_id string) !string {
+	cm_all := j_map(ctx.view['cases'] or { json2.Null{} }) or {
+		return error('contract has no cases')
+	}
+	cm := j_map(cm_all[case_id] or { json2.Null{} }) or {
+		return error('unknown case "${case_id}"')
+	}
+	if st := j_str(cm['status'] or { json2.Null{} }) {
+		if st != '' {
+			return error('cannot synthesize stub for ${st} case "${case_id}"')
+		}
+	}
 	if !ctx.in_mutation {
 		ctx.self_stubbed = true
 		ctx.record_input('.drift/self-stub/${ctx.contract_id}', 'sha256:self-stub')
 	}
-	return build_projected_json(ctx.view, ctx.plan, case_id, ctx.in_mutation)
+	return build_projected_json(ctx.view, ctx.plan, case_id)
 }
 
 pub fn (mut ctx DriftContext) build_output(case_id string) !string {
@@ -535,9 +539,13 @@ pub fn (mut ctx DriftContext) build_stub(target string, case_id string, resolved
 		return ctx.build_self_stub(case_id)
 	}
 	up_view := load_contract_view(target, resolved_dir)!
-	up_plan := load_contract_plan(target, resolved_dir, up_view)
+	prod_id := if id_any := up_view['id'] { id_any.str() } else { target }
+	if prod_id == ctx.contract_id {
+		return ctx.build_self_stub(case_id)
+	}
+	up_plan := load_contract_plan(prod_id, resolved_dir, up_view)
+	out := build_projected_json(up_view, up_plan, case_id)!
 	if !ctx.in_mutation {
-		prod_id := if id_any := up_view['id'] { id_any.str() } else { target }
 		prod_ref := if r_any := up_view['ref'] {
 			r_any.str()
 		} else if d_any := up_view['digest'] {
@@ -547,7 +555,7 @@ pub fn (mut ctx DriftContext) build_stub(target string, case_id string, resolved
 		}
 		ctx.record_input('.drift/seam-stub/${prod_id}#${case_id}', prod_ref)
 	}
-	return build_projected_json(up_view, up_plan, case_id, ctx.in_mutation)
+	return out
 }
 
 fn (ctx &DriftContext) fully_read_cases() []string {
@@ -648,54 +656,7 @@ fn update_shard_and_meta(events_dir string, event_line string, cls string, canon
 	os.write_file(meta, json2.Any(meta_obj).json_str() + '\n')!
 }
 
-fn set_nested_mutant_map(cur map[string]json2.Any, segs []string, after json2.Any) map[string]json2.Any {
-	mut m := cur.clone()
-	if segs.len == 1 {
-		m[segs[0]] = after
-		return m
-	}
-	if sub := j_map(m[segs[0]] or { json2.Null{} }) {
-		m[segs[0]] = json2.Any(set_nested_mutant_map(sub, segs[1..], after))
-	}
-	return m
-}
-
-fn apply_mutant_to_view(base_view map[string]json2.Any, cid string, path string, after json2.Any) map[string]json2.Any {
-	cloned_any := json2.decode[json2.Any](json2.Any(base_view).json_str()) or { return base_view }
-	mut cloned := (j_map(cloned_any) or { return base_view }).clone()
-	side := if path.starts_with('/cases/${escape_pointer(cid)}/when/') { 'when' } else { 'then' }
-	prefix := '/cases/${escape_pointer(cid)}/${side}/'
-	if !path.starts_with(prefix) {
-		return cloned
-	}
-	segs := path[prefix.len..].split('/').map(unescape_pointer(it))
-	if segs.len == 0 || segs[0] == '' {
-		return cloned
-	}
-	mut cases_map := (cloned['cases'] or { return cloned }).as_map()
-	mut case_obj := (cases_map[cid] or { return cloned }).as_map()
-	mut side_map := (case_obj[side] or { return cloned }).as_map()
-	if segs.len == 2 {
-		k0, k1 := segs[0], segs[1]
-		if am := j_map(after) {
-			if k0 in side_map && k1 in side_map && k0 in am && k1 in am {
-				side_map[k0] = am[k0] or { json2.Null{} }
-				side_map[k1] = am[k1] or { json2.Null{} }
-				case_obj[side] = json2.Any(side_map)
-				cases_map[cid] = json2.Any(case_obj)
-				cloned['cases'] = json2.Any(cases_map)
-				return cloned
-			}
-		}
-	}
-	side_map = set_nested_mutant_map(side_map, segs, after)
-	case_obj[side] = json2.Any(side_map)
-	cases_map[cid] = json2.Any(case_obj)
-	cloned['cases'] = json2.Any(cases_map)
-	return cloned
-}
-
-fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, cb fn (mut DriftContext) !) ! {
+fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, base_plan map[string]json2.Any, cb fn (mut DriftContext) !) ! {
 	mut_file := os.getenv('DRIFT_MUTANTS').trim_space()
 	if opts.events_dir != '' && opts.mutation_events_dir == '' {
 		return
@@ -733,6 +694,11 @@ fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, cb fn
 			if mcase !in opts.cases || mid == '' {
 				continue
 			}
+			mrel := if !mpath.starts_with('/cases/${escape_pointer(mcase)}/when/') {
+				map_field(mm, 'rel')
+			} else {
+				map[string]json2.Any{}
+			}
 			mut mut_ctx := DriftContext{
 				contract_id:    opts.contract
 				test_id:        opts.test
@@ -740,9 +706,12 @@ fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, cb fn
 				cases:          opts.cases
 				level:          opts.level
 				view:           apply_mutant_to_view(base_view, mcase, mpath, mafter)
+				plan:           base_plan
 				read_keys:      map[string]map[string]bool{}
 				inputs:         map[string]string{}
 				in_mutation:    true
+				mutant_case:    mcase
+				mutant_rel:     mrel
 			}
 			mut killed := false
 			cb(mut mut_ctx) or { killed = true }
@@ -841,9 +810,13 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 				mut ckeys := ctx.observations.keys()
 				ckeys.sort()
 				for ck in ckeys {
+					payload := ctx.observations[ck] or { continue }
+					if !observation_fits(payload) {
+						continue
+					}
 					mut env_m := {
 						'outcome': json2.Any(obs_outcome)
-						'payload': ctx.observations[ck] or { json2.Any(map[string]json2.Any{}) }
+						'payload': payload
 						'schema':  json2.Any('drift.observation/1')
 					}
 					if syms.len > 0 {
@@ -851,7 +824,9 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 					}
 					obs_out[ck] = json2.Any(env_m)
 				}
-				ev['observations'] = json2.Any(obs_out)
+				if obs_out.len > 0 {
+					ev['observations'] = json2.Any(obs_out)
+				}
 			}
 		}
 		update_shard_and_meta(ev_dir, json2.Any(ev).json_str(), cls, canon_test, ctx.inputs,
@@ -860,7 +835,7 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 	if outcome != 'passed' {
 		return error(run_err)
 	}
-	run_in_process_mutants(opts, view, cb)!
+	run_in_process_mutants(opts, view, plan, cb)!
 	return outcome
 }
 
@@ -871,9 +846,21 @@ pub fn (mut ctx DriftContext) record_touched_symbol(sym string) {
 	}
 }
 
+fn observation_fits(payload json2.Any) bool {
+	encoded := payload.json_str()
+	fits := encoded.len <= 4096
+	unsafe { encoded.free() }
+	return fits
+}
+
 pub fn (mut ctx DriftContext) record_observation(case_id string, payload json2.Any) {
-	if case_id != '' {
+	if case_id == '' {
+		return
+	}
+	if observation_fits(payload) {
 		ctx.observations[case_id] = payload
+	} else {
+		ctx.observations.delete(case_id)
 	}
 }
 

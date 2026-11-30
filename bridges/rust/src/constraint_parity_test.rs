@@ -13,6 +13,14 @@ fn check(expected: &str, actual: &str, context: &str) -> Result<(), String> {
 }
 
 #[test]
+fn bounds_keep_d224_tolerance() {
+    assert!(check(r#"{"min":1}"#, "0.9999999995", "{}").is_ok());
+    assert!(check(r#"{"max":1}"#, "1.0000000005", "{}").is_ok());
+    assert!(check(r#"{"min":1}"#, "0.999999998", "{}").is_err());
+    assert!(check(r#"{"max":1}"#, "1.000000002", "{}").is_err());
+}
+
+#[test]
 fn conversion_uses_schema_or_unique_ratio() {
     let raw = r#"{"eq":2000,"min":1000,"max":3000,"in":[2000,"opaque"],"not_in":[1000],"tol":{"abs":10},"convert_from":"ms"}"#;
     let context =

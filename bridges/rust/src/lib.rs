@@ -9,7 +9,7 @@ pub mod probes;
 
 use checks::{
     check_relational_leaf, escape_pointer, is_relational_table, normalize_pointer, resolve_pointer,
-    synthesize_leaf_witness, unescape_pointer, values_equal, write_pointer,
+    unescape_pointer, values_equal, write_pointer,
 };
 use context::*;
 use json::{hash_fixture_bytes, parse_json, sha256_hex, JsonValue};
@@ -25,8 +25,8 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::sync::{Mutex, OnceLock};
 
-pub const ADAPTER_ID: &str = "drift_rust@0.11.0";
-pub const BRIDGE_VERSION: &str = "0.11.0";
+pub const ADAPTER_ID: &str = "drift_rust@0.12.0";
+pub const BRIDGE_VERSION: &str = "0.12.0";
 
 const ENV_KEYS: &[&str] = &[
     "adapter",
@@ -102,6 +102,7 @@ pub struct DriftContext {
     pub(crate) when_reads: RefCell<BTreeMap<String, BTreeSet<String>>>,
     pub(crate) observations: BTreeMap<String, JsonValue>,
     pub(crate) obs_frames: BTreeMap<String, Vec<String>>,
+    pub(crate) mutant_rel: Option<(String, BTreeMap<String, JsonValue>)>,
 }
 
 impl DriftContext {
@@ -122,6 +123,7 @@ impl DriftContext {
             when_reads: RefCell::new(BTreeMap::new()),
             observations: BTreeMap::new(),
             obs_frames: BTreeMap::new(),
+            mutant_rel: None,
         }
     }
 }
@@ -186,7 +188,6 @@ fn project_obs_doc(doc: &JsonValue, then_map: &BTreeMap<String, JsonValue>, proj
 pub use probes::{
     canonical_rust_test_id, canonical_test_id, discover_binary_tests, parse_list_terse_output,
 };
-pub(crate) use checks::load_contract_plan_stub;
 pub(crate) use probes::load_contract_view;
 
 fn resolve_env_map() -> Result<BTreeMap<String, String>, TestError> {
@@ -256,9 +257,10 @@ impl DriftContext {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
         let proj_then = extract_then_projections(&self.view);
         let mut used_plan = false;
-        if !self.in_mutation && !is_ui_obs && adapter_caps.is_none() {
+        let case_mrel = self.mutant_rel.as_ref().filter(|(mc, _)| mc == case_id).map(|(_, mr)| mr);
+        if (!self.in_mutation || self.mutant_rel.as_ref().is_some_and(|(mc, _)| mc != case_id || case_mrel.is_some())) && !is_ui_obs {
             if let Some(pc) = checks::load_contract_plan_case(&self.contract_id, &self.resolved_dir, &self.view, case_id) {
-                let (ok, preds) = checks::eval_compiled_plan_case(&self.contract_id, case_id, &pc, &doc).map_err(TestError::assertion)?;
+                let (ok, preds) = checks::eval_compiled_plan_case_impl(&self.contract_id, case_id, &pc, &doc, adapter_caps.as_deref(), case_mrel).map_err(TestError::assertion)?;
                 if ok { for p in preds { self.mark_read(case_id, &p); } used_plan = true; }
             }
         }
@@ -280,7 +282,7 @@ impl DriftContext {
                 }
             }
             if is_relational_table(expected) && expected.as_object().is_some_and(|m| m.contains_key("allowed_keys") || m.contains_key("forbid_keys")) && !proj_then.contains_key(pred) {
-                let target = doc.as_object().and_then(|o| o.get(pred)).filter(|s| s.as_object().is_some()).unwrap_or(&doc);
+                let target = doc.as_object().and_then(|o| o.get(pred)).unwrap_or(&doc);
                 let rm = expected.as_object().ok_or_else(|| TestError::harness(format!("invalid relational table on '{}'", pred)))?;
                 check_relational_leaf(&doc, target, rm, &proj_then, pred).map_err(TestError::assertion)?;
                 continue;
@@ -362,10 +364,13 @@ where
             process::exit(99);
         };
         let found = find_single_mutant_in_manifest(&opts.contract, &single_mid).unwrap_or_else(|e| abort(e.message()));
-        let Some((mcase, mpath, mafter)) = found else { return Ok("skipped".into()); };
+        let Some((mcase, mpath, mafter, mrel)) = found else { return Ok("skipped".into()); };
         if !opts.cases.iter().any(|c| c == &mcase) { return Ok("skipped".into()); }
         let mut_view = apply_mutant_to_view(&base_view, &mcase, &mpath, &mafter).unwrap_or_else(|e| abort(e.message()));
         let mut mut_ctx = DriftContext::new(&opts, canon_test, mut_view, true);
+        if !mpath.starts_with(&format!("/cases/{}/when/", escape_pointer(&mcase))) {
+            mut_ctx.mutant_rel = mrel.map(|r| (mcase, r));
+        }
         return match execute_callback_with_fixture(&mut mut_ctx, &setup, &cb) {
             Ok(()) => { write_single_mutant_outcome(&single_mid, "survived", ""); Ok("survived".into()) }
             Err(TestError::Assertion(msg)) => { write_single_mutant_outcome(&single_mid, "killed", &msg); Err(TestError::Assertion(msg)) }

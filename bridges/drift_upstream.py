@@ -9,12 +9,37 @@ from typing import Any
 
 try: from . import drift_probes as _pm
 except ImportError: import drift_probes as _pm  # type: ignore[no-redef]
-_cli, _sec, _ce = _pm.sib(__package__, __file__, 'drift_cli', 'drift_security', 'drift_ui_recovery')
-_canon_stub_ref, _is_num, _is_relational_map, _peer_order_relation, _round_num, clone_json, split_resource_pointer, _tighten_then_by_sum_residuals, desugar_03_rel = _sec._canon_stub_ref, _sec._is_num, _sec._is_relational_map, _sec._peer_order_relation, _sec._round_num, _sec.clone_json, _sec.split_resource_pointer, _sec.tighten_then_by_sum_residuals, _ce.desugar_03_rel
+_cli, _sec, _ce, _uic = _pm.sib(__package__, __file__, 'drift_cli', 'drift_security', 'drift_ui_recovery', 'drift_ui_collector')
+_is_relational_map, clone_json, split_resource_pointer, desugar_03_rel = _sec._is_relational_map, _sec.clone_json, _sec.split_resource_pointer, _ce.desugar_03_rel
+_is_num = lambda val: isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
-def write_pointer(target, raw_ptr, value):
-    _, ptr = split_resource_pointer(raw_ptr)
+def apply_bare_witness_at_ptr(dest, src, ptr):
+    if not isinstance(ptr, str) or (ptr and not ptr.startswith('/')): return (False, dest)
+    if not ptr: return (True, clone_json(src))
+    same = lambda a, b: (isinstance(a, Mapping) and isinstance(b, Mapping)) or (isinstance(a, list) and isinstance(b, list))
+    if not same(dest, src): return (True, clone_json(src))
+    segs = [s.replace('~1', '/').replace('~0', '~') for s in ptr[1:].split('/')]
+    cd, cs = dest, src
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if isinstance(cs, Mapping):
+            if seg not in cs: return (False, dest)
+            sn = cs[seg]
+            if last or seg not in cd or not same(cd[seg], sn): cd[seg] = clone_json(sn); return (True, dest)
+            cd, cs = cd[seg], sn
+        elif isinstance(cs, list) and (seg == '0' or (seg.isdigit() and not seg.startswith('0'))) and int(seg) < len(cs):
+            idx = int(seg); sn, added = cs[idx], len(cd) <= idx
+            while len(cd) <= idx: cd.append(clone_json(cs[len(cd)]))
+            if added: return (True, dest)
+            if last or not same(cd[idx], sn): cd[idx] = clone_json(sn); return (True, dest)
+            cd, cs = cd[idx], sn
+        else: return (False, dest)
+    return (True, dest)
+
+
+def write_pointer(target, raw_ptr, value, bare: bool = False):
+    _, ptr = ('', raw_ptr) if bare else split_resource_pointer(raw_ptr)
     if ptr == '': return clone_json(value)
     if not isinstance(ptr, str) or not ptr.startswith('/'): raise ValueError(f'invalid RFC 6901 JSON Pointer "{raw_ptr}"')
     segs = [s.replace('~1', '/').replace('~0', '~') for s in ptr[1:].split('/')]
@@ -40,9 +65,9 @@ def _rel_peer_rank(val, rk):
     return 1 if any(k in val for k in ('eq_field', 'ge_field', 'le_field')) else 0
 
 
-def read_pointer(target, raw_ptr):
+def read_pointer(target, raw_ptr, bare: bool = False):
     if not isinstance(raw_ptr, str): return (False, None)
-    res, ptr = split_resource_pointer(raw_ptr)
+    res, ptr = ('', raw_ptr) if bare else split_resource_pointer(raw_ptr)
     cur = target[res] if res and isinstance(target, Mapping) and res in target else target
     if ptr == '': return (True, cur)
     if not ptr.startswith('/'): return (False, None)
@@ -71,7 +96,7 @@ def read_pointer(target, raw_ptr):
 
 def _build_peer_index(raw_when_map, raw_then_map, wp, tp, rk):
     when_map = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in raw_when_map.items()}
-    then_map = _tighten_then_by_sum_residuals(when_map, {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in raw_then_map.items()}, wp, tp, rk)
+    then_map = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in raw_then_map.items()}
     idx = {}
     for wk, wv in when_map.items():
         if not _is_relational_map(wv, rk):
@@ -203,29 +228,24 @@ def witness_variants(raw_val, rk, clone_fn, peer_fn=None):
     return [clone_fn(val)]
 
 
-_HOMOLOGOUS_PAIRS = frozenset({
-    '1:2', '2:1', 'a:b', 'b:a', 'x:y', 'y:x', 'left:right', 'right:left',
-    'src:dst', 'dst:src', 'source:target', 'target:source', 'from:to', 'to:from',
-    'primary:secondary', 'secondary:primary', 'first:second', 'second:first',
-})
+_HOMOLOGS = frozenset({'1:2', 'a:b', 'x:y', 'left:right', 'src:dst', 'source:target', 'from:to', 'primary:secondary', 'first:second'})
 
 
 def _is_homologous_key(a: str, b: str) -> bool:
     if a == b: return False
     la, lb = a.lower(), b.lower()
     ta, tb = la.split('_'), lb.split('_')
-    if len(ta) == len(tb) and len(ta) >= 2:
-        diffs = [f'{ta[i]}:{tb[i]}' for i in range(len(ta)) if ta[i] != tb[i]]
-        if len(diffs) == 1 and diffs[0] in _HOMOLOGOUS_PAIRS: return True
-    return len(la) == len(lb) and len(la) >= 2 and la[:-1] == lb[:-1] and la[-1] in '12abxy' and lb[-1] in '12abxy'
+    if len(ta) == len(tb) >= 2:
+        diffs = [(ta[i], tb[i]) for i in range(len(ta)) if ta[i] != tb[i]]
+        if len(diffs) == 1 and (f'{diffs[0][0]}:{diffs[0][1]}' in _HOMOLOGS or f'{diffs[0][1]}:{diffs[0][0]}' in _HOMOLOGS): return True
+    return len(la) == len(lb) >= 2 and la[:-1] == lb[:-1] and la[-1] in '12abxy' and lb[-1] in '12abxy'
 
 
 def synthesize_view_output(view, case_id, base, then_map, extract_proj_fn, write_ptr_fn, clone_fn, rk):
     wp, tp = extract_proj_fn(view, 'when'), extract_proj_fn(view, 'then')
     case_m = (view.get('cases') or {}).get(case_id) or {}
     when_map = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in (case_m.get('when') or {}).items()}
-    src_then = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in ((then_map if then_map is not None else case_m.get('then')) or {}).items()}
-    tbl = _tighten_then_by_sum_residuals(when_map, src_then, wp, tp, rk)
+    tbl = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in ((then_map if then_map is not None else case_m.get('then')) or {}).items()}
     out = clone_fn(base if isinstance(base, Mapping) else {})
     peer_idx = _build_peer_index(when_map, tbl, wp, tp, rk)
     peer_fn = lambda ref: _resolve_stub_peer(ref, out, peer_idx, wp, tp, rk)
@@ -282,12 +302,24 @@ def resolve_stub_case_id(view: Mapping[str, Any], id_or_res: str, case_or_when: 
             elif matched == best_score: best_cases.append(cid)
     if not best_cases: raise KeyError(f'contract "{id_or_res}" has no case matching when input')
     if len(best_cases) >= 2:
+        pl = _uic.get_bridge_plan(view) if not base else None
         vars_by_c: list[dict[str, list[Any]]] = []
         for c in best_cases:
+            pc = ((pl or {}).get('cases') or {}).get(c) if isinstance(pl, Mapping) else None
+            if isinstance(pc, Mapping) and isinstance(pc.get('stub_variants'), list) and pc['stub_variants'] and isinstance(pc.get('then_pointers'), Mapping):
+                m: dict[str, list[Any]] = {}
+                for _, ptr in sorted(pc['then_pointers'].items()):
+                    vals: list[Any] = []
+                    for sv in pc['stub_variants']:
+                        ok_p, rv = read_pointer(sv, str(ptr), True)
+                        if ok_p and not any(x == rv and type(x) is type(rv) for x in vals): vals.append(rv)
+                    m.setdefault(str(ptr), vals)
+                vars_by_c.append(m)
+                continue
             cm, t_tbl = cases[c], cases[c].get('then') or {}
             p_idx = _build_peer_index(cm.get('when') or {}, t_tbl, wp, tp, rk)
             p_fn = lambda ref, idx=p_idx: _resolve_stub_peer(ref, base, idx, wp, tp, rk)
-            m: dict[str, list[Any]] = {}
+            m = {}
             for tk in sorted(t_tbl.keys()): m.setdefault(split_resource_pointer(tp.get(tk, ''))[1] or tk, witness_variants(t_tbl[tk], rk, clone_fn, p_fn))
             vars_by_c.append(m)
         for i, c1 in enumerate(best_cases):
@@ -303,8 +335,7 @@ def synthesize_view_variants(view, case_id, base, extract_proj_fn, write_ptr_fn,
     wp, tp = extract_proj_fn(view, 'when'), extract_proj_fn(view, 'then')
     case_m = (view.get('cases') or {}).get(case_id) or {}
     when_map = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in (case_m.get('when') or {}).items()}
-    raw_tbl = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in (case_m.get('then') or {}).items()}
-    tbl = _tighten_then_by_sum_residuals(when_map, raw_tbl, wp, tp, rk)
+    tbl = {k: (desugar_03_rel(v) if isinstance(v, Mapping) else v) for k, v in (case_m.get('then') or {}).items()}
     peer_idx = _build_peer_index(when_map, tbl, wp, tp, rk)
     peer_fn = lambda ref: _resolve_stub_peer(ref, base, peer_idx, wp, tp, rk)
     keys = sorted(tbl.keys())

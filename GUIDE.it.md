@@ -220,7 +220,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.11.0</version>
+    <version>0.12.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -230,7 +230,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.11.0</version>
+      <version>0.12.0</version>
       <executions>
         <execution>
           <goals>
@@ -257,7 +257,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.11.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.12.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -321,7 +321,7 @@ DRIFT_STRICT_WHEN=1 drift run --gate -- pytest
 
 ### Altri Runtime (Rust, V, C++20, C#, Godot GDScript, PHP, JUnit 4, COBOL)
 
-Tutti gli 11 bridge senza dipendenze—più l'esecuzione zero-binary tramite `.plans/<id>.plan.json` e `drift eval`—sono raccolti in un unico documento: **[docs/bridges.md](docs/bridges.md)**.
+Tutti gli 11 bridge senza dipendenze—più l'esecuzione zero-binary tramite `drift.bridge-plan/2` (`.plans/<id>.plan.json`), `drift eval` e la certificazione black-box degli adapter (`drift bridge certify`, Free)—sono raccolti in un unico documento: **[docs/bridges.md](docs/bridges.md)**.
 
 ---
 
@@ -329,8 +329,8 @@ Tutti gli 11 bridge senza dipendenze—più l'esecuzione zero-binary tramite `.p
 
 Quando i Livelli 0–1 sono verdi sulle prime slice, aggiungi solo i moduli di workflow che servono davvero:
 
-- **CI incrementale e wave multi-agente (`Pro`):** esegui solo i test impattati (`drift select --plan/--cmd/--build-graph`), riusa le prove delle slice intatte (`gate --base HEAD`), orienta gli agenti con `@recall`, pianifica wave parallele (`drift plan --pack ready --active --compile-edges`) e genera scaffold da OpenAPI/AsyncAPI → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)**.
-- **Policy ad alta assurance e mutation proof (`Enterprise`):** attiva `[policy]` `pack = "core@1"` con `approvers` e `proof = "killed"` (`drift mutants`), audit cross-contratto (`sweep --flow --simplify`) e attestazioni di rilascio firmate OpenSSH (`gate --attest --ssh-sign --trust-root --as junit`) → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)** e **[docs/workflows/formal-and-regulated.md](docs/workflows/formal-and-regulated.md)**.
+- **CI incrementale e wave multi-agente (`Pro`):** esegui solo i test impattati (`drift select --plan/--cmd/--build-graph`), riusa le prove delle slice intatte (`gate --base HEAD`), orienta gli agenti con `@recall`, pianifica wave parallele (`drift plan --pack ready --active --compile-edges`), verifica i confini della slice prima della review (`drift plan --verify-slice`), emetti certificati `drift.certificate/1` verificabili (`--certificates`) e genera scaffold da OpenAPI/AsyncAPI → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)**.
+- **Policy ad alta assurance e mutation proof (`Enterprise`):** attiva `[policy]` `pack = "core@1"` con `approvers` e `proof = "killed"` (`drift mutants`), audit cross-contratto (`sweep --flow --simplify`), spiegazioni di conflitto e relief witness (`review --base --explain-conflicts`) e attestazioni di rilascio firmate OpenSSH (`gate --attest --ssh-sign --trust-root --as junit`) → **[docs/workflows/incremental-and-waves.md](docs/workflows/incremental-and-waves.md)** e **[docs/workflows/formal-and-regulated.md](docs/workflows/formal-and-regulated.md)**.
 - **Workflow specialistici:**
   - **[Shadow Mode e Adozione Brownfield](docs/adopt/existing-repo.md)** (`Free` / `Pro`)
   - **[Agenti AI, Hook e `drift-ask-ui`](docs/adopt/ai-agents.md)** (`Free` / `Pro` / `Enterprise`)

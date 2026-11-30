@@ -2,7 +2,7 @@
 
 > **Tier:** Free (All 11 bridges, `drift eval`, compiled `.plans/<id>.plan.json`, `drift.observation/1`, `drift.bridge-session/1`)
 
-DRIFT ships **11 zero-dependency, MIT-licensed test bridges**. Expected values live once—in `.drift/contracts/<id>.toml`—and bound tests read inputs (`when`), check observed outputs (`then`), and emit `<shard>.jsonl` proof events + `<shard>.meta.json` discovery inventories.
+DRIFT ships **11 zero-dependency, MIT-licensed test bridges** covering **12 runtime rows** below (Java JUnit 5 and Scala MUnit share the `drift-junit` JVM artifact). Expected values live once—in `.drift/contracts/<id>.toml`—and bound tests read inputs (`when`), check observed outputs (`then`), and emit `<shard>.jsonl` proof events + `<shard>.meta.json` discovery inventories.
 
 ---
 
@@ -10,8 +10,8 @@ DRIFT ships **11 zero-dependency, MIT-licensed test bridges**. Expected values l
 
 | Runtime | Artifact | Baseline | CI Verification Status | Proof & Anti-Cheat Capabilities |
 |---|---|---|---|---|
-| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.11.0`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
-| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.11.0`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
+| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.12.0`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
+| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.12.0`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
 | **JavaScript / TypeScript** | `bridges/drift.mjs` | Node.js 24 LTS (18+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `runDriftCase`, `d.check`, `node --test`, Vitest, Jest, in-process mutants |
 | **Python 3** | `bridges/drift.py` | Python 3.14 (3.11+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `run_drift_case`, `d.check`, `pytest`, `unittest`, in-process mutants |
 | **Rust** | `bridges/rust` (`drift_rust`) | Rust Edition 2024 | **Public CI `cargo test`** + Private E2E parity | `#![forbid(unsafe_code)]`, `run_drift_case`, `check_projection`, subprocess mutants |
@@ -53,13 +53,13 @@ drift run -- pytest -q && drift gate .drift/contracts --events .drift-work/event
 
 ### Java (JUnit 5 & Maven Plugin)
 
-Add `drift-junit` and `drift-maven-plugin` (`0.11.0`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
+Add `drift-junit` and `drift-maven-plugin` (`0.12.0`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
 
 ```xml
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.11.0</version>
+  <version>0.12.0</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -84,11 +84,11 @@ class ItemHttpTest {
 
 ### Java (Gradle + JUnit 5)
 
-Add `drift-junit` (`0.11.0`) as a test dependency alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
+Add `drift-junit` (`0.12.0`) as a test dependency alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
 
 ```kotlin
 dependencies {
-    testImplementation("io.github.rad-ox:drift-junit:0.11.0")
+    testImplementation("io.github.rad-ox:drift-junit:0.12.0")
 }
 
 tasks.withType<Test>().configureEach {
@@ -122,7 +122,7 @@ Operational notes for Gradle / JUnit 5:
 
 ### Scala 3 / sbt (MUnit)
 
-Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.11.0" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
+Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.12.0" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
 
 ```scala
 import drift.Drift
@@ -265,3 +265,47 @@ To test any observation envelope against one contract case without emitting a pr
 ```bash
 drift eval item-get#found --observation observation.json
 ```
+
+---
+
+## Black-Box Adapter Certification (`drift bridge certify`, Free)
+
+Any external or custom polyglot test bridge can be certified from a standalone Free installation—outside the DRIFT repository checkout and with zero Python or compiler dependencies on the default path—using `drift bridge certify`:
+
+```bash
+drift bridge certify --capabilities caps.json -- ./my-bridge-adapter
+drift bridge certify --capabilities caps.json --as json --timeout-ms 10000 -- python3 adapter.py
+drift bridge certify --capabilities caps.json --with-verifier -- ./my-bridge-adapter
+```
+
+### Capabilities Descriptor (`caps.json`)
+
+The `--capabilities FILE` JSON file follows `drift.bridge-capabilities/1` (matching the manifest already exposed by all shipped bridges):
+
+```json
+{
+  "schema": "drift.bridge-capabilities/1",
+  "bridge": "my-bridge",
+  "version": "1.0.0",
+  "runtime_baseline": "node-24",
+  "plan_only": true,
+  "capabilities": ["L1", "L2", "strict_when", "plan_only"]
+}
+```
+
+- **Capability tiers & scorecard (`drift.bridge-certification/1`):**
+  - **`L0` (always required):** valid `.jsonl` proof event shards (bounded regular files, non-symlink), valid `.meta.json` discovery sidecars (preserving raw parameterized event test IDs while canonicalizing sidecar entries), honest pass/fail separation (current digest, `unit` level, non-zero exit rejected on positive probes, explicit `failed` event required on violations), fail-closed rejection of exit-0 runs that emit no shard, and negative `drift.bridge-plan/1` crash safety (when `plan_only` is declared, legacy `/1` plans must be rejected without view fallback; clean non-zero refusals without emitted shards report `refused_no_evidence`).
+  - **`L1` (`observations`, `collapsed_not_in`, `obs_4k_cap`, `frame_writes`, or umbrella `"L1"`):** lossless `drift.observation/1` envelopes (`int64` precision above 2^53, `$`-escaped keys, UTF-8 codepoint lengths), exact vs collapsed-presence `not_in` (`null_collapsed` -> `inconclusive` when `null` is omitted, `violated` when `null` or a forbidden value is listed), aggregate 4 KiB projection cap suppression across multiple individually valid strings, and `frame.writes` enforcement (`empty_writes`, forbidden writes, and `obs.frame_missing`).
+  - **`L2` (`touched_symbols`, or umbrella `"L2"` which implies `"L1"`):** non-init `bind.code` entrypoint witnesses over the same bound symbol (`touched_symbols` vs `init_only_symbols`), rejecting fabricated witnesses when the symbol is classified init-only.
+  - **`strict_when` (independent):** requires the adapter's raw event to fail closed when `DRIFT_STRICT_WHEN=1` and declared `when.*` keys are unread, and passes when all declared `when.*` keys are read.
+- Declaring any capability whose probe fails exits `1` (usage/input errors exit `2`; full pass exits `0`). Minimal adapters can declare a subset (for example `["inventory_sidecar", "observations"]`) so undeclared capabilities report `skipped` / `unsupported` rather than failing. The scorecard records `corpus_digest`, `harness_digest` (hashing the adapter binary/script arguments, version, mode, and corpus), and the domain-separated `bridge_cert_ref` bound to that harness identity.
+
+### Per-Probe Adapter Protocol & Guards
+
+For each executed probe, `drift bridge certify` exclusively creates a private owner-only (`0700` on POSIX) temporary directory (never deleting or reusing a pre-existing path, and always removed after the probe) containing the canonical resolved view (`resolved/<id>.json`), the compiled `drift.bridge-plan/2` plan (`resolved/.plans/<id>.plan.json`, or legacy `drift.bridge-plan/1` on the negative probe), an empty `events/` directory, and `stimulus.json` (`schema = "drift.bridge-certify-stimulus/1"`).
+
+`<adapter-cmd> [args...]` is invoked directly via `argv` (no shell interpolation) in its own process group with:
+- **Sanitized environment:** strips `SSH_*`, `GITHUB_*`, `AWS_*`, `AZURE_*`, `GCP_*`, `NPM_*`, `DRIFT_*`, and `*_TOKEN`/`*_SECRET`/`*_KEY`/`*_PASSWORD`/`*_CREDENTIAL` variables before injecting only `DRIFT_RESOLVED`, `DRIFT_EVENTS`, `DRIFT_CERTIFY_STIMULUS`, `DRIFT_CERTIFY_PROBE`, `DRIFT_CERTIFY_PLAN`, `DRIFT_CERTIFY_VIEW` (plus `DRIFT_STRICT_WHEN=1` on strict-`when` probes and `DRIFT_PLAN_ONLY=1` for `plan_only` adapters).
+- **Bounded execution & teardown:** enforces `--timeout-ms` (default `15000` ms) and a 256 KiB combined stdout/stderr cap through process-group teardown and pipe drain, and terminates any lingering background descendants in the adapter's process group when a probe ends.
+- **Kernel & verifier rejudgment:** every emitted `.jsonl` shard and `.meta.json` sidecar (bounded regular non-symlink files) is parsed and rejudged directly by the V kernel (`prove`, `gate`, and the observation oracle). Passing `--with-verifier` resolves `DRIFT_VERIFIER` or the packaged `drift_verify.py` (never an untrusted arbitrary working directory), validates its complete JSON response and exit-code consistency on every probe with emitted evidence, and fails closed if `drift_verify.py` is unavailable, malformed, or disagrees with the kernel verdict.
+

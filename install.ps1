@@ -405,6 +405,10 @@ try {
                 if ($LASTEXITCODE -ne 0) {
                     Stop-Install "OpenSSH signature verification failed for SHA256SUMS: $verifyOut" "Verifica della firma OpenSSH di SHA256SUMS fallita: $verifyOut"
                 }
+            } elseif ($env:DRIFT_ALLOW_UNVERIFIED_DOWNLOAD -ne '1') {
+                Stop-Install "Missing pinned OpenSSH signer trust root ($signersFile). Refusing unverified download (set DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 to bypass)." "Ancora OpenSSH mancante ($signersFile). Download non verificato rifiutato (imposta DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 per forzare)."
+            } else {
+                Note 'WARNING: bypassing OpenSSH signature verification (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1).' 'ATTENZIONE: verifica firma OpenSSH disabilitata (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1).'
             }
             $tufRoot = Join @($here, 'release', 'tuf', 'root.json')
             $tufVerifier = Join @($here, 'release', 'tuf_verify.py')
@@ -416,6 +420,10 @@ try {
                 if ($LASTEXITCODE -ne 0) {
                     Stop-Install 'TUF release verification failed.' 'Verifica TUF della release fallita.'
                 }
+            } elseif ($env:DRIFT_ALLOW_UNVERIFIED_DOWNLOAD -ne '1') {
+                Stop-Install "Missing TUF trust root or verifier ($tufRoot, $tufVerifier). Refusing unverified download (set DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 to bypass)." "Ancora o verificatore TUF mancante ($tufRoot, $tufVerifier). Download non verificato rifiutato (imposta DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 per forzare)."
+            } else {
+                Note 'WARNING: bypassing TUF release verification (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1).' 'ATTENZIONE: verifica TUF disabilitata (DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1).'
             }
             $mLine = Select-String -LiteralPath $sumsTmp -Pattern "  $([regex]::Escape($pkgN))\.zip$" | Select-Object -First 1
             if (-not $mLine -or (($mLine.Line -split '\s+')[0].ToLowerInvariant() -ne (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant())) {
@@ -440,22 +448,42 @@ try {
     }
     $sumsFile = Join @($here, 'SHA256SUMS')
     $sourceHashes = @{}
-    if ((Test-Path -LiteralPath $sumsFile) -and (Test-Path -LiteralPath (Join @($here, 'skill')))) {
+    # A public clone only caches bin/maven from the verified archive.
+    if (Test-Path -LiteralPath $sumsFile) {
+        function Stop-PackageIntegrity {
+            Stop-Install 'Package integrity check failed (SHA256SUMS); re-extract or download the archive again.' `
+                "Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
+        }
+        if (-not (Test-Path -LiteralPath $sumsFile -PathType Leaf)) { Stop-PackageIntegrity }
         foreach ($line in Get-Content -LiteralPath $sumsFile) {
-            if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
-                $targetPath = Join (@($here) + ($Matches[2] -split '/'))
-                $wantHash = $Matches[1].ToLowerInvariant()
-                if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
-                    Stop-Install 'Package integrity check failed (SHA256SUMS); re-extract or download the archive again.' `
-                        "Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
-                }
-                $gotHash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($gotHash -ne $wantHash) {
-                    Stop-Install 'Package integrity check failed (SHA256SUMS); re-extract or download the archive again.' `
-                        "Verifica di integrità del pacchetto fallita (SHA256SUMS); estrai o scarica di nuovo l'archivio."
-                }
-                $sourceHashes[$targetPath] = $gotHash
+            if ($line -cnotmatch '^([0-9a-fA-F]{64}) [ *]([A-Za-z0-9_.+@-]+(?:/[A-Za-z0-9_.+@-]+)*)$') { Stop-PackageIntegrity }
+            $wantHash, $relative = $Matches[1], $Matches[2]
+            if ($relative -match '(^|/)\.\.?($|/)' -or $relative -eq 'SHA256SUMS') { Stop-PackageIntegrity }
+            $targetPath = Join (@($here) + ($relative -split '/'))
+            if ($sourceHashes.ContainsKey($targetPath) -or -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
+                Stop-PackageIntegrity
             }
+            $gotHash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash
+            if ($gotHash -ne $wantHash) { Stop-PackageIntegrity }
+            $sourceHashes[$targetPath] = $gotHash.ToLowerInvariant()
+        }
+        if (-not (Test-Path -LiteralPath (Join @($here, 'example')) -PathType Container)) { Stop-PackageIntegrity }
+        $payloads = @(
+            $pkgExe
+            foreach ($name in @('VERSION', 'install.ps1', 'install.cmd', 'uninstall.cmd', 'INSTALL.md', 'INSTALL.it.md',
+                'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md', 'configure-pi.py', 'release-component.sh')) {
+                $file = Join @($here, $name)
+                if (Test-Path -LiteralPath $file -PathType Leaf) { $file }
+            }
+            foreach ($dir in @('bin', 'bridges', 'example', 'hooks', 'map-ui', 'maven', 'release', 'schemas', 'skill', 'ui', 'verifier')) {
+                $path = Join @($here, $dir)
+                if (Test-Path -LiteralPath $path -PathType Container) {
+                    Get-ChildItem -LiteralPath $path -Recurse -Force -File | ForEach-Object { $_.FullName }
+                }
+            }
+        )
+        foreach ($file in $payloads) {
+            if (-not $sourceHashes.ContainsKey($file)) { Stop-PackageIntegrity }
         }
     }
 
@@ -600,6 +628,10 @@ try {
                 if (Test-Path -LiteralPath (Join @($here, 'ui', $name))) {
                     Copy-Item -LiteralPath (Join @($here, 'ui', $name)) -Destination (Join @($Prefix, 'ui', $name)) -Force
                 }
+            }
+            $loopback = Join @($here, 'map-ui', 'drift_map_ui.py')
+            if (Test-Path -LiteralPath $loopback) {
+                Copy-Item -LiteralPath $loopback -Destination (Join @($Prefix, 'ui', '_drift_ui_common.py')) -Force
             }
             if (Test-Path -LiteralPath (Join @($here, 'ui', 'drift-ask-ui.cmd'))) {
                 Copy-Item -LiteralPath (Join @($here, 'ui', 'drift-ask-ui.cmd')) -Destination (Join @($bin, 'drift-ask-ui.cmd')) -Force

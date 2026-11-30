@@ -130,19 +130,8 @@ public final class PrepareMojo extends DriftMojo {
                         args.add(changedList.toAbsolutePath().normalize().toString());
                     }
                     args.add("--json");
-                    Cli.Result sr = c.run(args);
-                    if (sr.status() != 0 && sr.status() != 1) {
-                        log(sr);
-                        throw execErr("drift select failed with status " + sr.status());
-                    }
-                    Path sel = output.toPath().resolve("select.json");
-                    try {
-                        writeString(sel, String.join(System.lineSeparator(), sr.lines()) + System.lineSeparator());
-                    } catch (IOException e) {
-                        throw execErr("cannot write " + sel, e);
-                    }
-                    selectFile = sel;
-                    line += " -Ddrift.select=" + quoted(sel);
+                    selectFile = select(c, args, false);
+                    line += " -Ddrift.select=" + quoted(selectFile);
                 }
             } else {
                 List<String> args = new ArrayList<>(List.of("select", contracts.toString(),
@@ -157,20 +146,8 @@ public final class PrepareMojo extends DriftMojo {
                         args.add(p.trim());
                     }
                 }
-                Cli.Result sr = c.run(args);
-                if (sr.status() != 0 && sr.status() != 1) {
-                    log(sr);
-                    throw execErr("drift select failed with status " + sr.status());
-                }
-                project.getProperties().setProperty("drift.feedback", Boolean.toString(sr.status() == 0));
-                Path sel = output.toPath().resolve("select.json");
-                try {
-                    writeString(sel, String.join(System.lineSeparator(), sr.lines()) + System.lineSeparator());
-                } catch (IOException e) {
-                    throw execErr("cannot write " + sel, e);
-                }
-                selectFile = sel;
-                line += " -Ddrift.select=" + quoted(sel);
+                selectFile = select(c, args, true);
+                line += " -Ddrift.select=" + quoted(selectFile);
             }
         }
         writeSessionAndDiagnostics(nonce, snapshot != null ? snapshot.treeOid() : null, selectFile);
@@ -180,6 +157,23 @@ public final class PrepareMojo extends DriftMojo {
             props.setProperty("argLine", before.isBlank() ? line : before + " " + line);
         }
         getLog().info("drift: tests read " + resolved() + " and write " + events());
+    }
+
+    private Path select(Cli cli, List<String> args, boolean feedback) throws MojoExecutionException {
+        Cli.Result result = cli.run(args);
+        int status = result.status();
+        if (status != 0 && status != 1) {
+            log(result);
+            throw execErr("drift select failed with status " + status);
+        }
+        if (feedback) project.getProperties().setProperty("drift.feedback", Boolean.toString(status == 0));
+        Path file = output.toPath().resolve("select.json");
+        try {
+            writeString(file, String.join(System.lineSeparator(), result.lines()) + System.lineSeparator());
+        } catch (IOException e) {
+            throw execErr("cannot write " + file, e);
+        }
+        return file;
     }
 
     private static boolean set(String value) {

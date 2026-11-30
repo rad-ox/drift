@@ -22,15 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from drift_verify_03 import verify_contract_03_toml
 from drift_verify_base import (
-    DIGEST_RE,
-    ENV_KEYS,
-    ID_RE,
-    SAFE_INT,
-    SNAPSHOT_RE,
-    WORD_RE,
     _decode_no_dup_keys,
-    _has_approval_blocker,
-    _is_unanchored_prose_source,
     _proof_rank,
     canonical_json,
     digest_matches,
@@ -39,6 +31,7 @@ from drift_verify_base import (
     jcs_number,
     jcs_string,
 )
+from drift_verify_cert import run_certificates_cli
 from drift_verify_dist import (
     evaluate_break_glass_py,
     evaluate_containment_py,
@@ -47,8 +40,6 @@ from drift_verify_dist import (
 )
 from drift_verify_eval import evaluate_contract_impl
 from drift_verify_events import (
-    EVENT_KEYS,
-    OUTCOMES,
     load_proof_events_impl,
     validate_event_line_impl,
 )
@@ -58,54 +49,30 @@ from drift_verify_mutation import (
     load_mutation_events_impl,
     validate_mutation_manifest_impl,
 )
-from drift_verify_obs import obs03, red03
 from drift_verify_pact import evaluate_pact_verdicts_py
-from drift_verify_parity import (
-    evaluate_contract_composition_core,
-    evaluate_contract_parity_impl,
-    extract_contract_cutover,
-    load_composition_manifests_core,
-    load_parity_receipts_impl,
-)
-from drift_verify_perf import (
-    evaluate_contract_budgets,
-    extract_contract_budgets,
-    load_measurement_bundle,
-)
+from drift_verify_parity import load_composition_manifests_core
+from drift_verify_perf import load_measurement_bundle
 from drift_verify_ra import (
-    evaluate_contract_ra_bundle,
     evaluate_detached_signatures_core,
-    extract_contract_risks_and_controls,
     load_ra_receipts_core,
 )
 from drift_verify_sec import (
     evaluate_contract_formal_impl,
     evaluate_contract_migration_impl,
     evaluate_contract_security_impl,
-    extract_contract_formal,
-    load_formal_receipts_impl,
-    load_migration_receipts_impl,
-    load_security_receipts_impl,
 )
 from drift_verify_selftest import (
-    run_ra_self_test_impl as run_ra_self_test,
     run_sec_self_test_core,
     run_verifier_self_test as _run_verifier_self_test,
 )
-from drift_verify_sim import (
-    evaluate_contract_simulation_impl,
-    load_simulation_receipts_impl,
-)
-from drift_verify_ssh import apply_openssh_trust_verdicts, load_merged_profile_impl
+from drift_verify_sim import evaluate_contract_simulation_impl
+from drift_verify_ssh import apply_openssh_trust_verdicts
 from drift_verify_subject import (
     lookup_registered_shadow_py,
-    order_shadow_shards_py,
     parse_security_lock_impl,
     parse_subject_manifest_impl,
     resolve_shadow_roots_impl,
     resolve_verifier_subject_cli,
-    shadow_inputs_fresh,
-    strip_outside_digest_impl,
     validate_inventory_text_impl,
     verify_config_toml_impl,
 )
@@ -181,10 +148,8 @@ def run_verifier_self_test() -> int:
 
 
 validate_event_line = validate_event_line_impl
-
-
-def validate_inventory_text(text: str) -> dict[str, Any]:
-    return validate_inventory_text_impl(text, _decode_no_dup_keys)
+validate_inventory_text = validate_inventory_text_impl
+verify_config_toml = verify_config_toml_impl
 
 
 def validate_inventory_sidecar(path: Path) -> dict[str, Any]:
@@ -195,16 +160,9 @@ def resolve_shadow_roots(path: Path, state_dir: str = "") -> dict[str, Any]:
     return resolve_shadow_roots_impl(path, state_dir)
 
 
-def verify_config_toml(path: Path) -> tuple[str, str, dict[str, Any]]:
-    return verify_config_toml_impl(path, dr1_digest, dr1_ref)
-
-
 def _load_merged_profile(prof_ref: str, profiles_dir: Path) -> dict[str, Any]:
-    return load_merged_profile_impl(prof_ref, profiles_dir, _proof_rank)
-
-
-def _strip_outside_digest(cases: Any, decs: Any) -> None:
-    strip_outside_digest_impl(cases, decs, _is_unanchored_prose_source)
+    p0 = profiles_dir / f"{prof_ref}.toml"
+    return tomllib.loads(p0.read_text("utf-8")) if (prof_ref and p0.is_file()) else {}
 
 
 def verify_contract_toml(path: Path, profiles_dir: Path) -> dict[str, Any]:
@@ -285,6 +243,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--signature-policy",
         "--grant-lock",
         "--compare-gate",
+        "--certificates",
     )
     for flag in path_flags:
         parser.add_argument(flag, type=Path)
@@ -375,6 +334,8 @@ def main(argv: list[str]) -> int:
 
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    if args.certificates and not args.targets and not args.events:
+        return run_certificates_cli(args.certificates, args.json, _decode_no_dup_keys)
     targets, config_path, events_paths, explicit_state_dir = _resolve_cli_inputs(parser, args)
 
     try:
@@ -405,12 +366,17 @@ def main(argv: list[str]) -> int:
         shard_hashes,
         snap_list,
         snaps_ok,
-    ) = load_proof_events(events_paths, roots["area_root"], "" if args.measurements else args.run_id)
+        sim_recs,
+    ) = load_proof_events(
+        events_paths,
+        roots["area_root"],
+        "" if args.measurements else args.run_id,
+        include_sim=True,
+    )
 
     ra_recs, ra_errs = load_ra_receipts_core(events_paths, _decode_no_dup_keys)
     comp_mans, comp_errs = load_composition_manifests_core(events_paths, _decode_no_dup_keys)
     ev_errors.extend(ra_errs + comp_errs)
-    sim_recs, _ = load_simulation_receipts_impl(events_paths, _decode_no_dup_keys)
 
     mut_manifest: Any = None
     latest_mut: dict[str, Any] = {}

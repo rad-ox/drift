@@ -14,6 +14,7 @@ from drift_verify_base import (
     ID_RE,
     SHA256_REF_RE as SHA256_RE,
     _has_temporal_bounds,
+    _valid_ext_trust_root_py,
     _valid_verify_time,
     ssh_keygen_executable,
     tok_str_03,
@@ -110,8 +111,7 @@ def _verify_grant_sig_py(lock_path: Path, explicit_lock: bool, trust_root: Path 
             return "grant.signature_invalid", True
     if trust_root is None or (not explicit_lock and not has_sig_file):
         return "", False
-    norm_root = trust_root.as_posix()
-    if not trust_root.is_file() or trust_root.name == "config.toml" or norm_root.startswith(".drift/") or "/.drift/" in norm_root:
+    if not _valid_ext_trust_root_py(trust_root):
         return "trust.root_required", True
     has_temp, invalid_temp = _has_temporal_bounds(trust_root.read_text(encoding="utf-8"))
     v_opt = _valid_verify_time(verify_time) if verify_time else ""
@@ -168,7 +168,6 @@ def evaluate_grant_verdicts_py(
     has_file = lock_path.is_file()
     if explicit_lock is None and not pinned and not has_file:
         return verdicts, False
-    has_grant_sig = bool(explicit_lock is not None or Path(f"{lock_path}.sig").is_file())
     if not has_file:
         for v in verdicts:
             if "grant.lock_missing" not in v["reasons"]:
@@ -202,7 +201,6 @@ def evaluate_grant_verdicts_py(
     for c in parsed_contracts:
         id_counts[c["id"]] = id_counts.get(c["id"], 0) + 1
 
-    valid_present: set[str] = set()
     out_v = []
     for v, c in zip(verdicts, parsed_contracts):
         cid = c["id"]
@@ -212,12 +210,8 @@ def evaluate_grant_verdicts_py(
             exp = glock["contracts"][cid]
             if id_counts.get(cid, 0) > 1 or not stem_ok or c.get("drift") != "0.3" or c.get("digest") != exp["behavior_digest"]:
                 crs.append("grant.behavior_tampered")
-            else:
-                valid_present.add(cid)
             req = exp["requires"]
-            c_pr = str(c.get("profile_proof", ""))
-            eff_pr = max(proof_rank_fn(str(pol.get("proof", ""))), proof_rank_fn(c_pr)) if pol_on else proof_rank_fn(c_pr)
-            if proof_rank_fn(c_pr) < proof_rank_fn(req.get("proof", "")) or eff_pr < proof_rank_fn(req.get("proof", "")):
+            if proof_rank_fn(str(c.get("profile_proof", ""))) < proof_rank_fn(req.get("proof", "")):
                 crs.append("grant.posture_lowered")
             c_sec = set(c.get("profile_security") or ())
             c_bm = set(c.get("profile_budget_metrics") or ())

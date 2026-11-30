@@ -20,7 +20,9 @@ import urllib.parse
 import urllib.request
 
 
-def sanitize_text(val) -> str:
+# Also loaded by the approval deck. Keep these helpers free of server state so
+# both isolated entry points can use the copy already shipped in every edition.
+def sanitize_text(val, collapse_ws: bool = True) -> str:
     if val is None:
         return ""
     s = str(val)
@@ -28,7 +30,7 @@ def sanitize_text(val) -> str:
     for ch in s:
         cp = ord(ch)
         if ch in ("\n", "\t"):
-            out.append(" ")
+            out.append(" " if collapse_ws else ch)
             continue
         if cp < 0x20 or (0x7F <= cp <= 0x9F):
             continue
@@ -80,37 +82,111 @@ def resolve_drift_cli(here: Path) -> str:
     raise RuntimeError("cannot locate executable drift CLI")
 
 
-def probe_desktop() -> tuple[bool, str]:
+def find_chromium_app_binary() -> str:
+    sys_name = platform.system()
+    if sys_name == "Darwin":
+        mac_apps = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+        for p in mac_apps:
+            if os.access(p, os.X_OK):
+                return p
+    elif sys_name == "Windows":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        la = os.environ.get("LOCALAPPDATA", "")
+        win_apps = [
+            os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(la, "Google", "Chrome", "Application", "chrome.exe") if la else "",
+        ]
+        for p in win_apps:
+            if p and os.path.isfile(p):
+                return p
+    for name in ("google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def is_wsl() -> bool:
+    return Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists() or bool(os.environ.get("WSL_INTEROP"))
+
+
+def find_wsl_windows_browser() -> str:
+    if not is_wsl():
+        return ""
+    for wb in (
+        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+        "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+    ):
+        if os.access(wb, os.X_OK):
+            return wb
+    return ""
+
+
+def probe_desktop(*, wsl_default_opener: bool = True) -> tuple[bool, str]:
     if os.environ.get("DRIFT_UI", "").strip().lower() == "off":
         return False, "drift_ui_off"
     if os.environ.get("CI", "").lower() in ("1", "true") or os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
         return False, "ci_environment"
     if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-        return False, "ssh_session"
+        return False, "ssh_remote_session"
+
     sys_name = platform.system()
-    if sys_name == "Darwin" or sys_name == "Windows":
-        return True, sys_name.lower()
-    if Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists() or os.environ.get("WSL_INTEROP"):
+    if sys_name == "Darwin":
+        try:
+            ws = subprocess.run(["pgrep", "-x", "WindowServer"], capture_output=True, timeout=2)
+            if ws.returncode != 0:
+                return False, "no_macos_windowserver"
+        except Exception:
+            pass
+        if not (find_chromium_app_binary() or shutil.which("open")):
+            return False, "no_macos_opener"
+        return True, "macos_aqua"
+
+    if sys_name == "Windows":
+        if not (find_chromium_app_binary() or os.environ.get("SystemRoot")):
+            return False, "no_windows_opener"
+        return True, "windows_web_deck"
+
+    # Only the map can fall back to opening a URL through cmd.exe on WSL.
+    wsl = wsl_default_opener and is_wsl()
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or wsl):
+        return False, "no_display"
+    xdg_sess = os.environ.get("XDG_SESSION_ID", "").strip()
+    if xdg_sess and shutil.which("loginctl"):
+        try:
+            lk = subprocess.run(
+                ["loginctl", "show-session", xdg_sess, "-p", "LockedHint", "--value"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if lk.returncode == 0 and lk.stdout.strip().lower() == "yes":
+                return False, "desktop_locked"
+        except Exception:
+            pass
+    if wsl:
         return True, "wsl"
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return True, "x11_wayland"
-    return False, "no_display"
+    if not (find_chromium_app_binary() or find_wsl_windows_browser() or shutil.which("xdg-open")):
+        return False, "no_linux_opener"
+    return True, "linux_desktop"
 
 
 def open_browser(url: str) -> bool:
     sys_name = platform.system()
     if sys_name == "Darwin":
         cmd = ["open", url]
-    elif Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists() or os.environ.get("WSL_INTEROP"):
-        for wb in (
-            "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
-            "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-            "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
-        ):
-            if os.access(wb, os.X_OK):
-                subprocess.Popen([wb, f"--app={url}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
-        cmd = ["cmd.exe", "/c", "start", "", url]
+    elif is_wsl():
+        browser = find_wsl_windows_browser()
+        cmd = [browser, f"--app={url}"] if browser else ["cmd.exe", "/c", "start", "", url]
     elif sys_name == "Windows":
         cmd = ["cmd", "/c", "start", "", url]
     else:
@@ -422,6 +498,8 @@ def page_offline_clean(page: str, nonce: str) -> bool:
 
 
 def run_self_test(sess: MapSession) -> int:
+    if sanitize_text("a\u200eb\u200fc\u2060d\n\te") != "abcd  e":
+        return 2
     srv, port, cookie_name = start_server(sess)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()

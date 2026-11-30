@@ -7,14 +7,14 @@ use RuntimeException;
 
 /**
  * Zero-dependency PHP 8.2+ forward verification bridge for DRIFT.
- * Consumes precompiled drift.bridge-plan/1 plans and conforms to drift.bridge-capabilities/1.
+ * Consumes precompiled drift.bridge-plan/2 plans and conforms to drift.bridge-capabilities/1.
  */
 final class Drift
 {
-    public const VERSION = 'drift.php@0.11.0';
+    public const VERSION = 'drift.php@0.12.0';
     public const BRIDGE_RUNTIME_BASELINE = 'php-8.2-cli';
     public const CAPABILITIES = ['predicates', 'projections', 'forbid_keys', 'not_in', 'case_frames', 'counterexample_replay', 'in_process_mutants'];
-    public const SUPPORTED_REL_KEYS = ['eq', 'in', 'not_in', 'min', 'max', 'len', 'min_len', 'max_len', 'non_empty', 'prefix', 'suffix', 'contains', 'forbid_keys', 'allowed_keys', 'le_field', 'ge_field', 'eq_field', 'sum_fields', 'monotonic', 'step_max_delta', 'sum_total', 'approx', 'abs_tol', 'rel_tol', 'balance_fields', 'unit', 'unit_conversion'];
+    public const SUPPORTED_REL_KEYS = ['eq', 'in', 'not_in', 'min', 'max', 'len', 'min_len', 'max_len', 'non_empty', 'prefix', 'suffix', 'contains', 'forbid_keys', 'allowed_keys', 'le_field', 'ge_field', 'eq_field', 'sum_fields', 'monotonic', 'step_max_delta', 'sum_total', 'approx', 'abs_tol', 'rel_tol', 'balance_fields'];
 
     public static function bridgeCapabilities(): array
     {
@@ -24,7 +24,7 @@ final class Drift
     public static function requireCapabilities(array $required): void
     {
         foreach ($required as $cap) {
-            if (!in_array((string)$cap, self::CAPABILITIES, true)) throw new RuntimeException('bridge.capability_unsupported:' . (string)$cap);
+            if (!in_array((string)$cap, self::CAPABILITIES, true)) self::reject('bridge.capability_unsupported:' . (string)$cap);
         }
     }
 
@@ -63,23 +63,41 @@ final class Drift
         return $a === $b;
     }
 
-    private static function hasKeyRecursive(mixed $val, string $fk, bool $isRoot = true): bool
+    private static function frameMetadata(mixed $val): bool
     {
         if (!is_array($val)) return false;
+        foreach ($val as $v) {
+            if (is_int($v) && $v >= 0) continue;
+            if (!is_array($v) || array_diff(array_keys($v), ['writes', 'operations', 'events', 'before', 'after', 'observed'])) return false;
+        }
+        return $val === [] || !array_is_list($val);
+    }
+
+    private static function hasKeyRecursive(mixed $val, string $fk, bool $isRoot = true, int $depth = 0): bool
+    {
+        if ($depth > 64) self::reject('observation.incomplete: max_depth_exceeded (> 64)');
+        if (!is_array($val)) return false;
+        if (($val['_truncated'] ?? false) === true || ($val['__truncated__'] ?? false) === true)
+            self::reject('observation.incomplete: truncated_capture');
         if (array_is_list($val)) {
-            foreach ($val as $item) if (self::hasKeyRecursive($item, $fk, false)) return true;
+            foreach ($val as $item) if (self::hasKeyRecursive($item, $fk, false, $depth + 1)) return true;
             return false;
         }
         if (array_key_exists($fk, $val)) return true;
         foreach ($val as $k => $v) {
-            if (!($isRoot && (string)$k === '_frame' && $fk !== '_frame' && is_array($v)) && self::hasKeyRecursive($v, $fk, false)) return true;
+            if (!($isRoot && (string)$k === '_frame' && self::frameMetadata($v)) && self::hasKeyRecursive($v, $fk, false, $depth + 1)) return true;
         }
         return false;
     }
 
+    private static function reject(string $message): never
+    {
+        throw new RuntimeException($message);
+    }
+
     private static function rejectValue(string $key, string $detail): never
     {
-        throw new RuntimeException("then.{$key}: {$detail}");
+        self::reject("then.{$key}: {$detail}");
     }
 
     public static function checkValue(string $key, mixed $actual, mixed $expected, bool $actualPresent = true, array $observed = [], array $projThen = [], array $whenEnv = []): void
@@ -151,15 +169,17 @@ final class Drift
             $expr = $expected[$op];
             if (!is_array($expr) || !self::isFiniteNum($actual) || ($op === 'sum_fields' && count($expr) < 2)) self::rejectValue($key, "invalid {$op}");
             $sides = $op === 'sum_fields' ? ['add' => $expr] : $expr;
-            $total = 0.0;
+            $total = 0.0; $mag = 0.0;
             foreach (['add' => 1, 'sub' => -1] as $side => $sign) {
                 foreach (($sides[$side] ?? []) as $ref) {
                     [$found, $peer] = self::resolvePeer($observed, $projThen, $ref, $whenEnv);
                     if (!$found || !self::isFiniteNum($peer)) self::rejectValue($key, "missing peer {$ref}");
-                    $total += $sign * $peer;
+                    $total += $sign * $peer; $mag += abs((float)$peer);
                 }
             }
-            if (!is_finite($total) || abs($actual - $total) > $tol) self::rejectValue($key, "{$op} violation");
+            $pTol = (array_key_exists('abs_tol', $expected) || array_key_exists('rel_tol', $expected))
+                ? ((float)($expected['abs_tol'] ?? 0.0) + (float)($expected['rel_tol'] ?? 0.0) * $mag) : 1e-9;
+            if (!is_finite($total) || abs($actual - $total) > $pTol) self::rejectValue($key, "{$op} violation");
         }
         if ($series) {
             if (!is_array($actual) || !$actual || ((array_key_exists('monotonic', $expected) || array_key_exists('step_max_delta', $expected)) && !array_is_list($actual))) self::rejectValue($key, 'bad sequence');
@@ -198,7 +218,7 @@ final class Drift
         $checked = false;
         $lbl = $isAmbient ? "undeclared write on perimeter resource \"{$res}\"" : "frame.violation:{$res}";
         if (is_int($obs) && $obs >= 0) {
-            if ($obs > 0) throw new RuntimeException("{$lbl}: expected 0 writes, observed {$obs}");
+            if ($obs > 0) self::reject("{$lbl}: expected 0 writes, observed {$obs}");
             return;
         }
         if (is_array($obs) && !array_is_list($obs)) {
@@ -207,15 +227,15 @@ final class Drift
                 $wv = $obs[$wk];
                 if ((is_int($wv) && $wv >= 0) || (is_array($wv) && array_is_list($wv))) {
                     $checked = true;
-                    if ((is_int($wv) ? $wv : count($wv)) > 0) throw new RuntimeException("{$lbl}: expected 0 writes");
-                } else throw new RuntimeException("frame.invalid:{$res}: {$wk} must be a non-negative integer");
+                    if ((is_int($wv) ? $wv : count($wv)) > 0) self::reject("{$lbl}: expected 0 writes");
+                } else self::reject("frame.invalid:{$res}: {$wk} must be a non-negative integer");
             }
             if (array_key_exists('before', $obs) && array_key_exists('after', $obs)) {
                 $checked = true;
-                if (!self::valuesEqual($obs['before'], $obs['after'])) throw new RuntimeException("{$lbl}: snapshots differ");
+                if (!self::valuesEqual($obs['before'], $obs['after'])) self::reject("{$lbl}: snapshots differ");
             }
         }
-        if (!$checked) throw new RuntimeException("frame.invalid:{$res}: missing writes or snapshots");
+        if (!$checked) self::reject("frame.invalid:{$res}: missing writes or snapshots");
     }
 
     public static function checkFrame(array $contractView, string $caseId, array $frames, array &$readKeys): void
@@ -247,101 +267,46 @@ final class Drift
         }
     }
 
-    private static function applyScale(mixed $out, float $ratio): mixed
+    private static function checkField(array $obs, string $k, string $ptr, mixed $exp, array $pp, array $we): void
     {
-        if ($ratio == 1.0 || !is_array($out) || array_is_list($out)) return self::isFiniteNum($out) ? $out * $ratio : $out;
-        $scale = fn($v) => self::isFiniteNum($v) ? $v * $ratio : $v;
-        foreach (['eq', 'approx', 'min', 'max', 'abs_tol', 'step_max_delta'] as $k) if (array_key_exists($k, $out)) $out[$k] = $scale($out[$k]);
-        foreach (['in', 'not_in'] as $k) if (is_array($out[$k] ?? null)) $out[$k] = array_map($scale, $out[$k]);
-        if (array_key_exists('sum_total', $out)) $out['sum_total'] = is_array($out['sum_total']) ? array_map($scale, $out['sum_total']) : $scale($out['sum_total']);
-        return $out;
-    }
-
-    private static function unwrapOrDesugar03(mixed $raw, array $units = [], ?string $predUnit = null, ?float $preConv = null): mixed
-    {
-        if (!is_array($raw) || array_is_list($raw)) return $preConv !== null && self::isFiniteNum($raw) ? $raw * $preConv : $raw;
-        if (count($raw) === 1 && array_key_exists('eq', $raw) && !is_array($raw['eq'])) return $preConv !== null && self::isFiniteNum($raw['eq']) ? $raw['eq'] * $preConv : $raw['eq'];
-        $out = [];
-        $aliases = [
-            'len' => ['min' => 'min_len', 'max' => 'max_len'],
-            'keys' => ['allow' => 'allowed_keys', 'forbid' => 'forbid_keys'],
-            'tol' => ['abs' => 'abs_tol', 'rel' => 'rel_tol'],
-            'peer' => ['eq' => 'eq_field', 'le' => 'le_field', 'ge' => 'ge_field', 'sum' => 'sum_fields', 'balance' => 'balance_fields'],
-        ];
-        foreach ($raw as $k => $v) {
-            if ($k === 'eq') $out[array_key_exists('tol', $raw) ? 'approx' : 'eq'] = $v;
-            elseif (isset($aliases[$k]) && is_array($v)) {
-                foreach ($aliases[$k] as $sk => $rk) if (isset($v[$sk])) $out[$rk] = $v[$sk];
-            } elseif ($k === 'series' && is_array($v)) {
-                foreach ($v as $sk => $sv) $out[$sk] = $sk === 'monotonic' && in_array($sv, ['increasing', 'decreasing'], true) ? "strictly_{$sv}" : $sv;
-            } elseif ($k !== 'convert_from') $out[$k] = $v;
-        }
-        if ($preConv !== null) return self::applyScale($out, $preConv);
-        if (array_key_exists('convert_from', $raw)) {
-            $from = $raw['convert_from'];
-            $target = $predUnit ?? $raw['unit'] ?? null;
-            if (!$units && is_array($raw['unit_conversion'] ?? null)) $units = $raw['unit_conversion'];
-            $matches = array_filter(array_keys($units), fn($k) => str_starts_with((string)$k, "{$from}->"));
-            $ratio = $target === $from ? 1.0 : ($units[$target !== null ? "{$from}->{$target}" : (count($matches) === 1 ? reset($matches) : '')] ?? null);
-            if (!self::isFiniteNum($ratio) || $ratio <= 0) throw new RuntimeException("missing unit conversion from {$from}");
-            return self::applyScale($out, (float)$ratio);
-        }
-        return $out;
+        [$ok, $act] = self::resolvePointer($obs, $ptr);
+        if (!$ok && array_key_exists($k, $obs)) [$ok, $act] = [true, $obs[$k]];
+        if (!$ok && is_array($exp) && (isset($exp['forbid_keys']) || isset($exp['allowed_keys']))) [$ok, $act] = [true, $obs];
+        self::checkValue($k, $act, $exp, $ok, $obs, $pp, $we);
     }
 
     public static function runPlanCase(array $planDoc, string $caseId, array $observed, array $frames = []): array
     {
         $pc = $planDoc['cases'][$caseId] ?? null;
-        if (!is_array($pc)) throw new RuntimeException("unknown case {$caseId}");
+        if (!is_array($pc)) self::reject("unknown case {$caseId}");
         $readKeys = [];
         foreach (($pc['clauses'] ?? []) as $cl) {
             $pred = (string)($cl['pred'] ?? '');
             $ptr = (string)($cl['pointer'] ?? "/{$pred}");
-            $conv = (float)($cl['conv'] ?? 1.0);
-            $exp = self::unwrapOrDesugar03($cl['constraint'] ?? [], [], null, $conv);
+            if (!isset($cl['rel']) || !is_array($cl['rel'])) self::reject("missing precompiled rel in drift.bridge-plan/2 clause {$pred}");
+            $exp = $cl['rel'];
             $peerPtrs = [];
             foreach (($cl['peer_pointers'] ?? []) as $pk => $pv) {
                 $peerPtrs[(string)$pk] = (string)$pv;
                 if (str_starts_with((string)$pk, 'then.')) $peerPtrs[substr((string)$pk, 5)] = (string)$pv;
             }
             $whenEnv = array_replace($pc['when'] ?? [], $cl['when_peers'] ?? []);
-            [$present, $actual] = self::resolvePointer($observed, $ptr);
-            if (!$present && array_key_exists($pred, $observed)) [$present, $actual] = [true, $observed[$pred]];
-            if (!$present && is_array($exp) && (isset($exp['forbid_keys']) || isset($exp['allowed_keys']))) [$present, $actual] = [true, $observed];
-            self::checkValue($pred, $actual, $exp, $present, $observed, $peerPtrs, $whenEnv);
+            self::checkField($observed, $pred, $ptr, $exp, $peerPtrs, $whenEnv);
             if (str_starts_with((string)($cl['clause'] ?? ''), 'then.')) $readKeys[] = $pred;
         }
-        $allowed = $pc['permitted_writes'] ?? [];
-        foreach ($frames as $fk => $fObs) {
-            $base = explode('#', (string)$fk)[0];
-            if (!in_array((string)$fk, $allowed, true) && !in_array($base, $allowed, true)) self::verifySinglePhpFrame((string)$fk, $fObs, true);
-        }
-        return ['verified' => true, 'read' => array_values(array_unique($readKeys))];
+        $sw = $planDoc['scope_writes'] ?? [];
+        $enforces = ($pc['enforces_frame'] ?? false) === true;
+        self::checkFrame(['scope' => ['writes' => $sw], 'cases' => [$caseId => $enforces ? ['writes' => $pc['permitted_writes'] ?? []] : []]], $caseId, $frames, $readKeys);
+        $reqFrames = $enforces ? array_map(fn($r) => "@frame:{$r}", $sw) : [];
+        $verified = array_reduce($reqFrames, fn($ok, $k) => $ok && in_array((string)$k, $readKeys, true), true);
+        return ['verified' => $verified, 'read' => array_values(array_unique($readKeys))];
     }
 
-    public static function runProjectionChecks(array $contractView, string $caseId, array $observed, array $frames = []): array
+    public static function runProjectionChecks(array $planDoc, string $caseId, array $observed, array $frames = []): array
     {
-        if (($contractView['schema'] ?? '') === 'drift.bridge-plan/1') return self::runPlanCase($contractView, $caseId, $observed, $frames);
-        $caseDef = $contractView['cases'][$caseId] ?? null;
-        if (!is_array($caseDef)) throw new RuntimeException("unknown case {$caseId}");
-        $is03 = ($contractView['drift'] ?? '') === '0.3';
-        $thenTable = $caseDef['then'] ?? [];
-        $projThen = $contractView['projections']['then'] ?? [];
-        $readKeys = [];
-        $whenEnv = [];
-        foreach (($caseDef['when'] ?? []) as $wk => $wv) $whenEnv[$wk] = $is03 ? self::unwrapOrDesugar03($wv) : $wv;
-        foreach ($thenTable as $key => $rawExpected) {
-            $expected = $is03 ? self::unwrapOrDesugar03($rawExpected, $contractView['units'] ?? [], $contractView['schema']['then'][$key]['unit'] ?? null) : $rawExpected;
-            [$present, $actual] = self::resolvePointer($observed, (string)($projThen[$key] ?? "/{$key}"));
-            if (!$present && array_key_exists((string)$key, $observed)) [$present, $actual] = [true, $observed[(string)$key]];
-            if (!$present && is_array($expected) && (isset($expected['forbid_keys']) || isset($expected['allowed_keys']))) [$present, $actual] = [true, $observed];
-            self::checkValue((string)$key, $actual, $expected, $present, $observed, $projThen, $whenEnv);
-            $readKeys[] = (string)$key;
-        }
-        self::checkFrame($contractView, $caseId, $frames, $readKeys);
-        $reqFrames = (array_key_exists('writes', $caseDef) && is_array($caseDef['writes'])) ? array_map(fn($r) => "@frame:{$r}", $contractView['scope']['writes'] ?? []) : [];
-        $allRead = array_reduce(array_merge(array_keys($thenTable), $reqFrames), fn($ok, $k) => $ok && in_array((string)$k, $readKeys, true), true);
-        return ['verified' => $allRead, 'read' => array_values(array_unique($readKeys))];
+        $schema = (string)($planDoc['schema'] ?? '');
+        if ($schema !== 'drift.bridge-plan/2') self::reject("unsupported bridge-plan schema {$schema} (expected drift.bridge-plan/2)");
+        return self::runPlanCase($planDoc, $caseId, $observed, $frames);
     }
 
     public static function replayCounterexamples(array $contractView, string $caseId, array $fixtures, callable $runner, array $frames = []): int
@@ -372,7 +337,7 @@ final class Drift
             $lines[] = json_encode($ev, JSON_UNESCAPED_SLASHES);
         }
         file_put_contents($eventsPath, implode("\n", $lines) . "\n");
-        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.11.0', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
+        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.12.0', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
         file_put_contents((string)preg_replace('/\.jsonl$/', '.meta.json', $eventsPath), json_encode($meta, JSON_UNESCAPED_SLASHES) . "\n");
     }
 }

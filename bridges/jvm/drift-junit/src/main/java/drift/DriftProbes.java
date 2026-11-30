@@ -12,17 +12,33 @@ final class DriftProbes {
     private DriftProbes() {}
     private static boolean isF(Object v) { return Boolean.FALSE.equals(v); }
 
+    private static boolean frameMetadata(Object val) {
+        if (!(val instanceof Map<?, ?> frame)) return false;
+        for (Object v : frame.values())
+            if (asNonNegInt(v) == null && (!(v instanceof Map<?, ?> entry)
+                    || !Set.of("writes", "operations", "events", "before", "after", "observed").containsAll(entry.keySet())))
+                return false;
+        return true;
+    }
+
     static boolean hasKeyRecursive(Object val, String fk, boolean isRoot) {
+        return scanKey(val, fk, isRoot, 0);
+    }
+
+    private static boolean scanKey(Object val, String fk, boolean isRoot, int depth) {
+        if (depth > 64) throw fail("observation.incomplete: max_depth_exceeded (> 64)");
         if (val instanceof List<?> list) {
-            for (Object item : list) if (hasKeyRecursive(item, fk, false)) return true;
+            for (Object item : list) if (scanKey(item, fk, false, depth + 1)) return true;
             return false;
         }
         if (!(val instanceof Map<?, ?> map)) return false;
+        if (Boolean.TRUE.equals(map.get("_truncated")) || Boolean.TRUE.equals(map.get("__truncated__")))
+            throw fail("observation.incomplete: truncated_capture");
         for (Map.Entry<?, ?> e : map.entrySet()) {
             String k = String.valueOf(e.getKey());
             if (fk.equals(k)) return true;
-            if (isRoot && "_frame".equals(k) && !"_frame".equals(fk) && e.getValue() instanceof Map<?, ?>) continue;
-            if (hasKeyRecursive(e.getValue(), fk, false)) return true;
+            if (isRoot && "_frame".equals(k) && frameMetadata(e.getValue())) continue;
+            if (scanKey(e.getValue(), fk, false, depth + 1)) return true;
         }
         return false;
     }
@@ -97,7 +113,7 @@ final class DriftProbes {
             }
         }
         if (hasTimeout) {
-            Long lw = asNonNegInt(obs.containsKey("lateWrites") ? obs.get("lateWrites") : obs.getOrDefault("late_writes", 0));
+            Long lw = asNonNegInt(obs.containsKey("lateWrites") ? obs.get("lateWrites") : obs.get("late_writes"));
             if (lw == null) return unverifiedOrThrow(c, strict, "seam.unobserved", "invalid lateWrites observation");
             if (lw > 0L) throw fail(pfx + ": seam.timeout_late_write: expected 0 writes after timeout, observed " + lw);
         }

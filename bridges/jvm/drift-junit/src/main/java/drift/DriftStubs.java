@@ -8,69 +8,49 @@ import static drift.Json.*;
 final class DriftStubs {
     private DriftStubs() {}
 
-    static List<Object> witnessVariants(Object val, Object base, Map<String, Object> peerIdx, Map<String, String> whenProjections, Map<String, String> thenProjections) {
-        if (val instanceof Map<?, ?> eqm && eqm.size() == 1 && eqm.containsKey("eq")) {
-            return List.of(cloneJsonValue(eqm.get("eq")));
-        }
+    private static double r12(double v) { return Math.round(v * 1e12) / 1e12; }
+
+    static List<Object> witnessVariants(Object val, Object base, Map<String, Object> peerIdx, Map<String, String> wp, Map<String, String> tp) {
+        if (val instanceof Map<?, ?> eqm && eqm.size() == 1 && eqm.containsKey("eq")) return List.of(cloneJsonValue(eqm.get("eq")));
         if (isRelationalMap(val) && val instanceof Map<?, ?> m) {
             if (m.containsKey("eq_field")) {
-                Json.PointerLookup pr = resolveStubPeer(m.get("eq_field"), base, peerIdx, whenProjections, thenProjections);
+                Json.PointerLookup pr = resolveStubPeer(m.get("eq_field"), base, peerIdx, wp, tp);
                 if (pr.found()) return List.of(cloneJsonValue(pr.value()));
             }
-            Number lo = m.get("min") instanceof Number minN ? minN : null;
-            Number hi = m.get("max") instanceof Number maxN ? maxN : null;
+            Number lo = m.get("min") instanceof Number n ? n : null, hi = m.get("max") instanceof Number n ? n : null;
             if (m.containsKey("ge_field")) {
-                Json.PointerLookup pr = resolveStubPeer(m.get("ge_field"), base, peerIdx, whenProjections, thenProjections);
+                Json.PointerLookup pr = resolveStubPeer(m.get("ge_field"), base, peerIdx, wp, tp);
                 if (pr.found() && pr.value() instanceof Number n) lo = maxNum(lo, n);
             }
             if (m.containsKey("le_field")) {
-                Json.PointerLookup pr = resolveStubPeer(m.get("le_field"), base, peerIdx, whenProjections, thenProjections);
+                Json.PointerLookup pr = resolveStubPeer(m.get("le_field"), base, peerIdx, wp, tp);
                 if (pr.found() && pr.value() instanceof Number n) hi = minNum(hi, n);
             }
             if (m.get("sum_fields") instanceof List<?> sfList && sfList.size() >= 2) {
-                boolean allInt = true;
-                boolean allFound = true;
-                long intSum = 0L;
-                double dblSum = 0.0;
+                boolean allInt = true, ok = true;
+                long iSum = 0L; double dSum = 0.0;
                 for (Object sf : sfList) {
-                    Json.PointerLookup pr = resolveStubPeer(sf, base, peerIdx, whenProjections, thenProjections);
-                    if (!pr.found() || !(pr.value() instanceof Number n)) {
-                        allFound = false;
-                        break;
-                    }
-                    if (n instanceof Long || n instanceof Integer) {
-                        intSum += n.longValue();
-                        dblSum += n.doubleValue();
-                    } else {
-                        allInt = false;
-                        dblSum += n.doubleValue();
-                    }
+                    Json.PointerLookup pr = resolveStubPeer(sf, base, peerIdx, wp, tp);
+                    if (!pr.found() || !(pr.value() instanceof Number n)) { ok = false; break; }
+                    if (n instanceof Long || n instanceof Integer) iSum += n.longValue(); else allInt = false;
+                    dSum += n.doubleValue();
                 }
-                if (allFound) {
-                    Number sumN = allInt ? (Number) Long.valueOf(intSum) : (Number) Double.valueOf(Math.round(dblSum * 1e12) / 1e12);
-                    lo = maxNum(lo, sumN);
-                    hi = minNum(hi, sumN);
+                if (ok) {
+                    Number sn = allInt ? (Number) Long.valueOf(iSum) : Double.valueOf(r12(dSum));
+                    lo = maxNum(lo, sn); hi = minNum(hi, sn);
                 }
             }
-            if (m.get("in") instanceof List<?> inList && !inList.isEmpty()) {
-                List<Object> out = new ArrayList<>(inList.size());
-                for (Object x : inList) {
+            if (m.get("in") instanceof List<?> inL && !inL.isEmpty()) {
+                List<Object> out = new ArrayList<>(inL.size());
+                for (Object x : inL)
                     if ((lo == null || (x instanceof Number nx && nx.doubleValue() >= lo.doubleValue()))
-                            && (hi == null || (x instanceof Number nx2 && nx2.doubleValue() <= hi.doubleValue()))) {
-                        out.add(cloneJsonValue(x));
-                    }
-                }
+                            && (hi == null || (x instanceof Number nx2 && nx2.doubleValue() <= hi.doubleValue()))) out.add(cloneJsonValue(x));
                 if (!out.isEmpty()) return out;
-                for (Object x : inList) out.add(cloneJsonValue(x));
+                for (Object x : inL) out.add(cloneJsonValue(x));
                 return out;
             }
-            if (m.get("approx") instanceof Number apN) {
-                lo = maxNum(lo, apN);
-                hi = minNum(hi, apN);
-            }
-            if (lo != null && hi != null) {
-                return valuesEqual(lo, hi) ? List.of(lo) : List.of(lo, hi);
-            }
+            if (m.get("approx") instanceof Number n) { lo = maxNum(lo, n); hi = minNum(hi, n); }
+            if (lo != null && hi != null) return valuesEqual(lo, hi) ? List.of(lo) : List.of(lo, hi);
             if (lo != null) return List.of(lo);
             if (hi != null) return List.of(hi);
             if (m.get("contains") instanceof List<?> contList && !contList.isEmpty()) {
@@ -94,23 +74,22 @@ final class DriftStubs {
             }
             if (m.containsKey("sum_total") || m.containsKey("monotonic") || m.containsKey("step_max_delta")) {
                 Object st = m.get("sum_total");
-                double tgt = st instanceof Number sn ? sn.doubleValue()
-                        : (st instanceof Map<?, ?> sm && sm.get("eq") instanceof Number eqn ? eqn.doubleValue()
-                        : (st instanceof Map<?, ?> sm2 && sm2.get("min") instanceof Number mn && sm2.get("max") instanceof Number mx ? (mn.doubleValue() + mx.doubleValue()) / 2.0
-                        : (st instanceof Map<?, ?> sm3 && sm3.get("min") instanceof Number mn2 ? mn2.doubleValue()
-                        : (st instanceof Map<?, ?> sm4 && sm4.get("max") instanceof Number mx2 ? mx2.doubleValue() : 1.0))));
-                double eps = m.get("step_max_delta") instanceof Number dn && dn.doubleValue() > 0.0
-                        ? Math.min(0.2, dn.doubleValue() / 2.0) : 0.2;
+                double tgt = 1.0;
+                if (st instanceof Number n) tgt = n.doubleValue();
+                else if (st instanceof Map<?, ?> sm) {
+                    if (sm.get("eq") instanceof Number n) tgt = n.doubleValue();
+                    else if (sm.get("min") instanceof Number mn && sm.get("max") instanceof Number mx) tgt = (mn.doubleValue() + mx.doubleValue()) / 2;
+                    else if (sm.get("min") instanceof Number n) tgt = n.doubleValue();
+                    else if (sm.get("max") instanceof Number n) tgt = n.doubleValue();
+                }
+                double eps = m.get("step_max_delta") instanceof Number dn && dn.doubleValue() > 0 ? Math.min(0.2, dn.doubleValue() / 2) : 0.2;
                 String mode = m.get("monotonic") instanceof String ms ? ms : "";
-                if ("strictly_decreasing".equals(mode) || "non_increasing".equals(mode)) {
-                    double a = Math.round((tgt / 2.0 + eps / 2.0) * 1e12) / 1e12;
-                    return List.of(m.containsKey("sum_total") ? List.of(a, Math.round((tgt - a) * 1e12) / 1e12) : List.of(Math.round((1.0 + eps) * 1e12) / 1e12, 1.0));
+                boolean dec = "strictly_decreasing".equals(mode) || "non_increasing".equals(mode);
+                if (dec || "strictly_increasing".equals(mode) || "non_decreasing".equals(mode)) {
+                    double a = r12(tgt / 2 + (dec ? eps : -eps) / 2), b = r12(1 + eps);
+                    return List.of(m.containsKey("sum_total") ? List.of(a, r12(tgt - a)) : (dec ? List.of(b, 1.0) : List.of(1.0, b)));
                 }
-                if ("strictly_increasing".equals(mode) || "non_decreasing".equals(mode)) {
-                    double a = Math.round((tgt / 2.0 - eps / 2.0) * 1e12) / 1e12;
-                    return List.of(m.containsKey("sum_total") ? List.of(a, Math.round((tgt - a) * 1e12) / 1e12) : List.of(1.0, Math.round((1.0 + eps) * 1e12) / 1e12));
-                }
-                return List.of(List.of(tgt / 2.0, tgt - tgt / 2.0));
+                return List.of(List.of(tgt / 2, tgt - tgt / 2));
             }
             return List.of("");
         }
@@ -135,21 +114,15 @@ final class DriftStubs {
     static Map<String, String> extractProjectionMap(Map<String, Object> v, String side) {
         Map<String, String> out = new LinkedHashMap<>();
         if (v.get("projections") instanceof Map<?, ?> pr) {
-            for (Map.Entry<?, ?> e : pr.entrySet()) {
-                if (e.getKey() instanceof String k && !"when".equals(k) && !"then".equals(k) && e.getValue() instanceof String s) {
-                    out.put(k, s);
-                }
-            }
-            if (pr.get(side) instanceof Map<?, ?> tp) {
-                for (Map.Entry<?, ?> e : tp.entrySet()) {
-                    if (e.getKey() instanceof String k && e.getValue() instanceof String s) {
-                        out.put(k, s);
-                    }
-                }
-            }
+            for (Map.Entry<?, ?> e : pr.entrySet())
+                if (e.getKey() instanceof String k && !"when".equals(k) && !"then".equals(k) && e.getValue() instanceof String s) out.put(k, s);
+            if (pr.get(side) instanceof Map<?, ?> tp)
+                for (Map.Entry<?, ?> e : tp.entrySet()) if (e.getKey() instanceof String k && e.getValue() instanceof String s) out.put(k, s);
         }
         return out;
     }
+
+    private static final Set<String> HOMOLOGS = Set.of("1:2", "a:b", "x:y", "left:right", "src:dst", "source:target", "from:to", "primary:secondary", "first:second");
 
     private static boolean isHomologousKey(String a, String b) {
         if (a.equals(b)) return false;
@@ -160,19 +133,12 @@ final class DriftStubs {
             boolean ok = true;
             for (int i = 0; i < ta.length; i++) {
                 if (ta[i].equals(tb[i])) continue;
-                diff++;
-                String p = ta[i] + ":" + tb[i];
-                if (!("1:2".equals(p) || "2:1".equals(p) || "a:b".equals(p) || "b:a".equals(p) || "x:y".equals(p) || "y:x".equals(p)
-                        || "left:right".equals(p) || "right:left".equals(p) || "src:dst".equals(p) || "dst:src".equals(p)
-                        || "source:target".equals(p) || "target:source".equals(p) || "from:to".equals(p) || "to:from".equals(p)
-                        || "primary:secondary".equals(p) || "secondary:primary".equals(p) || "first:second".equals(p) || "second:first".equals(p))) {
-                    ok = false;
-                }
+                if (++diff > 1 || (!HOMOLOGS.contains(ta[i] + ":" + tb[i]) && !HOMOLOGS.contains(tb[i] + ":" + ta[i]))) { ok = false; break; }
             }
             if (ok && diff == 1) return true;
         }
-        return la.length() == lb.length() && la.length() >= 2 && la.substring(0, la.length() - 1).equals(lb.substring(0, lb.length() - 1))
-                && "12abxy".indexOf(la.charAt(la.length() - 1)) >= 0 && "12abxy".indexOf(lb.charAt(lb.length() - 1)) >= 0;
+        int n = la.length();
+        return n == lb.length() && n >= 2 && la.regionMatches(0, lb, 0, n - 1) && "12abxy".indexOf(la.charAt(n - 1)) >= 0 && "12abxy".indexOf(lb.charAt(n - 1)) >= 0;
     }
 
     @SuppressWarnings("unchecked")
@@ -214,152 +180,173 @@ final class DriftStubs {
         return out instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
     }
 
-    static Json.PointerLookup lookupWhenInput(Map<String, Object> whenInput, String wk, Map<String, String> whenProjections) {
-        if (whenInput == null) return new Json.PointerLookup(false, null);
-        if (whenInput.containsKey(wk)) return new Json.PointerLookup(true, whenInput.get(wk));
-        String rawP = whenProjections == null ? "" : whenProjections.getOrDefault(wk, "");
-        String bareP = splitResourcePointer(rawP)[1];
-        for (String p : List.of(rawP, bareP, "/" + wk)) {
+    static Json.PointerLookup lookupWhenInput(Map<String, Object> wi, String wk, Map<String, String> wp) {
+        if (wi == null) return new Json.PointerLookup(false, null);
+        if (wi.containsKey(wk)) return new Json.PointerLookup(true, wi.get(wk));
+        String rp = wp == null ? "" : wp.getOrDefault(wk, ""), bp = splitResourcePointer(rp)[1];
+        for (String p : List.of(rp, bp, "/" + wk)) {
             if (p == null || p.isEmpty()) continue;
-            if (whenInput.containsKey(p)) return new Json.PointerLookup(true, whenInput.get(p));
-            Json.PointerLookup r = readJsonPointer(whenInput, p);
+            if (wi.containsKey(p)) return new Json.PointerLookup(true, wi.get(p));
+            Json.PointerLookup r = readJsonPointer(wi, p);
             if (r.found()) return r;
         }
         return new Json.PointerLookup(false, null);
     }
 
-    static String resolveStubCaseByWhen(Map<String, Object> v, String contractOrResource, Map<String, Object> whenInput, Map<String, Object> base) {
-        Map<String, Object> cases = map(v.get("cases"), contractOrResource + ".cases");
-        Map<String, String> whenProjections = extractProjectionMap(v, "when");
-        Map<String, String> thenProjections = extractProjectionMap(v, "then");
-        int bestScore = 0;
-        List<String> bestCases = new ArrayList<>();
-        for (String cId : new TreeMap<>(cases).keySet()) {
-            Map<String, Object> cm = map(cases.get(cId), contractOrResource + ".cases." + cId);
+    static String resolveStubCaseByWhen(Map<String, Object> v, String cr, Map<String, Object> wi, Map<String, Object> base) {
+        Map<String, Object> cases = map(v.get("cases"), cr + ".cases");
+        Map<String, String> wp = extractProjectionMap(v, "when"), tp = extractProjectionMap(v, "then");
+        int best = 0;
+        List<String> bestC = new ArrayList<>();
+        for (String id : new TreeMap<>(cases).keySet()) {
+            Map<String, Object> cm = map(cases.get(id), cr + ".cases." + id);
             if (cm.containsKey("status")) continue;
-            Map<String, Object> whenMap = map(cm.getOrDefault("when", Map.of()), "when");
-            int matched = 0;
-            boolean compat = true;
-            for (Map.Entry<String, Object> e : whenMap.entrySet()) {
-                Json.PointerLookup hit = lookupWhenInput(whenInput, e.getKey(), whenProjections);
-                if (!hit.found()) continue;
-                if (!valuesEqual(hit.value(), e.getValue())) {
-                    compat = false;
-                    break;
-                }
-                matched++;
+            int m = 0; boolean ok = true;
+            for (Map.Entry<String, Object> e : map(cm.getOrDefault("when", Map.of()), "when").entrySet()) {
+                Json.PointerLookup h = lookupWhenInput(wi, e.getKey(), wp);
+                if (!h.found()) continue;
+                if (!valuesEqual(h.value(), e.getValue())) { ok = false; break; }
+                m++;
             }
-            if (compat && matched > 0) {
-                if (matched > bestScore) {
-                    bestScore = matched;
-                    bestCases = new ArrayList<>(List.of(cId));
-                } else if (matched == bestScore) {
-                    bestCases.add(cId);
-                }
+            if (ok && m > 0) {
+                if (m > best) { best = m; bestC = new ArrayList<>(List.of(id)); }
+                else if (m == best) bestC.add(id);
             }
         }
-        if (bestCases.isEmpty()) {
-            throw new IllegalStateException("DRIFT: contract \"" + contractOrResource + "\" has no case matching when input");
-        }
-        if (bestCases.size() >= 2) {
-            List<Map<String, List<Object>>> varsByCase = new ArrayList<>(bestCases.size());
-            for (String c : bestCases) {
-                Map<String, Object> cm = map(cases.get(c), contractOrResource + ".cases." + c);
-                Map<String, Object> wTbl = map(cm.getOrDefault("when", Map.of()), "when");
-                Map<String, Object> tTbl = map(cm.getOrDefault("then", Map.of()), "then");
-                Map<String, Object> pIdx = buildPeerIndex(wTbl, tTbl, whenProjections, thenProjections);
+        if (bestC.isEmpty()) throw new IllegalStateException("DRIFT: contract \"" + cr + "\" has no case matching when input");
+        if (bestC.size() >= 2) {
+            List<Map<String, List<Object>>> vbc = new ArrayList<>(bestC.size());
+            for (String c : bestC) {
                 Map<String, List<Object>> m = new LinkedHashMap<>();
-                for (String tk : new TreeMap<>(tTbl).keySet()) {
-                    String ptr = splitResourcePointer(thenProjections.getOrDefault(tk, ""))[1];
-                    if (ptr.isEmpty()) ptr = tk;
-                    m.putIfAbsent(ptr, witnessVariants(tTbl.get(tk), base, pIdx, whenProjections, thenProjections));
-                }
-                varsByCase.add(m);
-            }
-            for (int i = 0; i < bestCases.size(); i++) {
-                for (int j = i + 1; j < bestCases.size(); j++) {
-                    for (Map.Entry<String, List<Object>> e : varsByCase.get(i).entrySet()) {
-                        String ptr = e.getKey();
-                        if (varsByCase.get(j).containsKey(ptr) && !valuesEqual(e.getValue(), varsByCase.get(j).get(ptr))) {
-                            throw new IllegalStateException("DRIFT: ambiguous boundary projection on \"" + contractOrResource + "\" (" + ptr + ") across " + bestCases.get(i) + ", " + bestCases.get(j));
+                Map<String, Object> pcm = (base == null || base.isEmpty()) ? planCase(v, cr, c) : null;
+                if (pcm != null && pcm.get("stub_variants") instanceof List<?> pv && !pv.isEmpty()
+                        && pcm.get("then_pointers") instanceof Map<?, ?> tpm) {
+                    for (Map.Entry<?, ?> pe : new TreeMap<>((Map<String, Object>) tpm).entrySet()) {
+                        String ptr = String.valueOf(pe.getValue());
+                        List<Object> vals = new ArrayList<>();
+                        for (Object item : pv) {
+                            Json.PointerLookup rd = readJsonPointer(item, ptr, true);
+                            if (rd.found() && vals.stream().noneMatch(x -> valuesEqual(x, rd.value()))) vals.add(rd.value());
                         }
+                        m.putIfAbsent(ptr, vals);
+                    }
+                } else {
+                    Map<String, Object> cm = map(cases.get(c), cr + ".cases." + c);
+                    Map<String, Object> wt = map(cm.getOrDefault("when", Map.of()), "when"), tt = map(cm.getOrDefault("then", Map.of()), "then");
+                    Map<String, Object> pIdx = buildPeerIndex(wt, tt, wp, tp);
+                    for (String tk : new TreeMap<>(tt).keySet()) {
+                        String ptr = splitResourcePointer(tp.getOrDefault(tk, ""))[1];
+                        m.putIfAbsent(ptr.isEmpty() ? tk : ptr, witnessVariants(tt.get(tk), base, pIdx, wp, tp));
                     }
                 }
+                vbc.add(m);
             }
+            for (int i = 0; i < bestC.size(); i++)
+                for (int j = i + 1; j < bestC.size(); j++)
+                    for (Map.Entry<String, List<Object>> e : vbc.get(i).entrySet())
+                        if (vbc.get(j).containsKey(e.getKey()) && !valuesEqual(e.getValue(), vbc.get(j).get(e.getKey())))
+                            throw new IllegalStateException("DRIFT: ambiguous boundary projection on \"" + cr + "\" (" + e.getKey() + ") across " + bestC.get(i) + ", " + bestC.get(j));
         }
-        return bestCases.get(0);
+        return bestC.get(0);
     }
 
-    static Map<String, Object> buildStubByWhen(String contractOrResource, Map<String, Object> whenInput, Map<String, Object> base, boolean inTest) {
-        Map<String, Object> v = resolveStubView(contractOrResource, inTest);
-        return buildStub(contractOrResource, resolveStubCaseByWhen(v, contractOrResource, whenInput, base), base, inTest);
+    static Map<String, Object> buildStubByWhen(String cr, Map<String, Object> w, Map<String, Object> base, boolean inTest) {
+        return buildStub(cr, resolveStubCaseByWhen(resolveStubView(cr, inTest), cr, w, base), base, inTest);
     }
 
-    static List<Map<String, Object>> buildStubVariantsByWhen(String contractOrResource, Map<String, Object> whenInput, Map<String, Object> base, boolean inTest) {
-        Map<String, Object> v = resolveStubView(contractOrResource, inTest);
-        String caseId = resolveStubCaseByWhen(v, contractOrResource, whenInput, base);
-        return buildStubVariants(contractOrResource, caseId, base, inTest);
+    static List<Map<String, Object>> buildStubVariantsByWhen(String cr, Map<String, Object> w, Map<String, Object> base, boolean inTest) {
+        return buildStubVariants(cr, resolveStubCaseByWhen(resolveStubView(cr, inTest), cr, w, base), base, inTest);
     }
 
-    static boolean verifyStubByWhen(String contractOrResource, Map<String, Object> whenInput, Object payload, boolean inTest) {
-        Map<String, Object> v = resolveStubView(contractOrResource, inTest);
-        String caseId = resolveStubCaseByWhen(v, contractOrResource, whenInput, Map.of());
-        return verifyStub(contractOrResource, caseId, payload, inTest);
+    static boolean verifyStubByWhen(String cr, Map<String, Object> w, Object payload, boolean inTest) {
+        return verifyStub(cr, resolveStubCaseByWhen(resolveStubView(cr, inTest), cr, w, Map.of()), payload, inTest);
     }
 
-    static Map<String, Object> requireActiveCase(Map<String, Object> v, String contractOrResource, String caseId) {
-        Map<String, Object> cases = map(v.get("cases"), contractOrResource + ".cases");
-        Map<String, Object> cm = map(cases.get(caseId), contractOrResource + ".cases." + caseId);
-        if (cm.containsKey("status")) {
-            throw new IllegalStateException("DRIFT: case \"" + caseId + "\" of contract \"" + contractOrResource + "\" is " + cm.get("status") + " and cannot be stubbed");
-        }
+    static Map<String, Object> requireActiveCase(Map<String, Object> v, String cr, String caseId) {
+        Map<String, Object> cm = map(map(v.get("cases"), cr + ".cases").get(caseId), cr + ".cases." + caseId);
+        if (cm.containsKey("status")) throw new IllegalStateException("DRIFT: case \"" + caseId + "\" of contract \"" + cr + "\" is " + cm.get("status") + " and cannot be stubbed");
         return cm;
     }
 
-    private static void recordSeamIfExternal(Map<String, Object> v, String contractOrResource, String caseId, boolean inTest) {
-        if (!inTest) return;
-        DriftCase tag = Drift.tag();
+    private static void recordSeamIfExternal(Map<String, Object> v, String cr, String caseId, boolean inTest) {
+        DriftCase tag = inTest ? Drift.tag() : null;
         if (tag == null) return;
-        String prodId = v.get("id") instanceof String s ? s : contractOrResource;
-        if (tag.contract().equals(contractOrResource) || tag.contract().equals(prodId)) return;
-        String prodRef = v.get("ref") instanceof String r
-                ? r
-                : (v.get("digest") instanceof String d ? d : "sha256:seam-stub");
-        Drift.recordSeamStub(prodId, caseId, prodRef);
+        String id = v.get("id") instanceof String s ? s : cr;
+        if (tag.contract().equals(cr) || tag.contract().equals(id)) return;
+        String ref = v.get("ref") instanceof String r ? r : (v.get("digest") instanceof String d ? d : "sha256:seam-stub");
+        Drift.recordSeamStub(id, caseId, ref);
     }
 
-    private static Map<String, Object> mergeOntoBase(Map<String, Object> base, Object precomputed) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> out = base == null || base.isEmpty()
-                ? new LinkedHashMap<>()
-                : (Map<String, Object>) cloneJsonValue(base);
-        if (precomputed instanceof Map<?, ?> pm) {
-            for (Map.Entry<?, ?> e : pm.entrySet()) {
-                out.put(String.valueOf(e.getKey()), cloneJsonValue(e.getValue()));
-            }
+    private static final class PW extends AbstractMap<String, Object> {
+        final Map<?, ?> d; final Map<String, Object> v; final String c; final Map<?, ?> cm; final List<String>[] box;
+        PW(Map<?, ?> d, Map<String, Object> v, String c, Map<?, ?> cm, List<String>[] box) { this.d = d; this.v = v; this.c = c; this.cm = cm; this.box = box; }
+        List<String> ptrs() { if (box[0] == null) box[0] = planLeafPtrs(v, c, cm); return box[0]; }
+        @Override @SuppressWarnings("unchecked") public Set<Entry<String, Object>> entrySet() { return ((Map<String, Object>) d).entrySet(); }
+    }
+
+    private static List<String> planLeafPtrs(Map<String, Object> v, String caseId, Map<?, ?> cm) {
+        Set<String> raw = new LinkedHashSet<>();
+        if (cm.get("then_pointers") instanceof Map<?, ?> tp && !tp.isEmpty()) {
+            for (Object pv : tp.values()) if (pv instanceof String ps) raw.add(ps);
         }
+        if (cm.get("clauses") instanceof List<?> cls) {
+            for (Object o : cls) if (o instanceof Map<?, ?> cl && cl.get("clause") instanceof String c
+                    && c.startsWith("invariants.") && cl.get("pointer") instanceof String p) raw.add(p);
+        }
+        List<String> out = new ArrayList<>(raw);
+        out.sort(Comparator.comparingInt(String::length));
         return out;
     }
 
+    private static Map<String, Object> mergeOntoBase(Map<String, Object> base, Object pre) {
+        Map<?, ?> pm = pre instanceof PW pw ? pw.d : (pre instanceof Map<?, ?> m ? m : null);
+        if (base == null || base.isEmpty()) return pm != null ? map(cloneJsonValue(pm), "stub") : new LinkedHashMap<>();
+        if (pre instanceof PW pw) {
+            List<String> ptrs = pw.ptrs();
+            if (!ptrs.isEmpty()) {
+                Object out = cloneJsonValue(base);
+                for (String p : ptrs) out = DriftInternal.applyWitnessAtPtr(out, pw.d, p);
+                return map(out, "stub");
+            }
+        }
+        Map<String, Object> out = map(cloneJsonValue(base), "stub");
+        if (pm != null) for (Map.Entry<?, ?> e : pm.entrySet()) out.put(String.valueOf(e.getKey()), cloneJsonValue(e.getValue()));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
     private static Map<String, Object> planCase(Map<String, Object> v, String contractOrResource, String caseId) {
         String cid = v.get("id") instanceof String s ? s : contractOrResource;
-        Map<String, Object> plan = DriftInternal.loadPlan(cid);
-        return plan != null && plan.get("cases") instanceof Map<?, ?> cs && cs.get(caseId) instanceof Map<?, ?> cm
-                ? map(cm, cid + ".plan.cases." + caseId)
-                : null;
+        if (Drift.mutationRun()) return null;
+        Map<String, Object> plan = DriftInternal.loadPlan(cid, v);
+        if (plan == null || !(plan.get("cases") instanceof Map<?, ?> cs) || !(cs.get(caseId) instanceof Map<?, ?> cm)) return null;
+        List<String>[] box = new List[1];
+        Map<String, Object> res = new HashMap<>(4);
+        if (cm.get("stub_output") instanceof Map<?, ?> so) res.put("stub_output", new PW(so, v, caseId, cm, box));
+        if (cm.get("stub_variants") instanceof List<?> pv) {
+            List<Object> ws = new ArrayList<>(pv.size());
+            for (Object it : pv) ws.add(it instanceof Map<?, ?> m ? new PW(m, v, caseId, cm, box) : it);
+            res.put("stub_variants", ws);
+        }
+        return res;
     }
 
     static Map<String, Object> buildStub(String contractOrResource, String caseId, Map<String, Object> base, boolean inTest) {
         Map<String, Object> v = resolveStubView(contractOrResource, inTest);
-        Map<String, Object> cm = requireActiveCase(v, contractOrResource, caseId);
+        requireActiveCase(v, contractOrResource, caseId);
         recordSeamIfExternal(v, contractOrResource, caseId, inTest);
+        return buildStubForView(v, contractOrResource, caseId, base);
+    }
+
+    static Map<String, Object> buildStubForView(Map<String, Object> v, String contractOrResource, String caseId, Map<String, Object> base) {
+        Map<String, Object> cm = requireActiveCase(v, contractOrResource, caseId);
         Map<String, Object> pcm = planCase(v, contractOrResource, caseId);
         if (pcm != null && pcm.get("stub_output") instanceof Map<?, ?>) {
             return mergeOntoBase(base, pcm.get("stub_output"));
         }
         Map<String, String> wp = extractProjectionMap(v, "when"), tp = extractProjectionMap(v, "then");
         Map<String, Object> wm = map(cm.getOrDefault("when", Map.of()), "when");
-        Map<String, Object> tm = tightenThenMapBySumResiduals(wm, map(cm.getOrDefault("then", Map.of()), "then"), wp, tp);
+        Map<String, Object> tm = map(cm.getOrDefault("then", Map.of()), "then");
         return synthesizeMap(tm, buildPeerIndex(wm, tm, wp, tp), wp, tp, base, true);
     }
 
@@ -375,7 +362,7 @@ final class DriftStubs {
         }
         Map<String, String> wp = extractProjectionMap(v, "when"), tp = extractProjectionMap(v, "then");
         Map<String, Object> wm = map(cm.getOrDefault("when", Map.of()), "when");
-        Map<String, Object> tm = tightenThenMapBySumResiduals(wm, map(cm.getOrDefault("then", Map.of()), "then"), wp, tp);
+        Map<String, Object> tm = map(cm.getOrDefault("then", Map.of()), "then");
         Map<String, Object> peerIdx = buildPeerIndex(wm, tm, wp, tp);
         List<String> keys = new ArrayList<>(new TreeMap<>(tm).keySet());
         List<List<Object>> varsByKey = new ArrayList<>(keys.size());
@@ -390,37 +377,31 @@ final class DriftStubs {
         return outList;
     }
 
-    private static void collectStubVariants(List<String> keys, List<List<Object>> varsByKey, int pos, int exc, int maxExc, Map<String, Object> cur, Map<String, Object> whenMap, Map<String, Object> specTbl, Map<String, String> whenProj, Map<String, String> thenProj, Map<String, Object> base, List<Map<String, Object>> outList) {
+    private static void collectStubVariants(List<String> keys, List<List<Object>> vbk, int pos, int exc, int maxExc, Map<String, Object> cur, Map<String, Object> wm, Map<String, Object> spec, Map<String, String> wp, Map<String, String> tp, Map<String, Object> base, List<Map<String, Object>> out) {
         if (pos == keys.size() || exc >= maxExc) {
             Map<String, Object> eff = new LinkedHashMap<>(cur);
             for (int i = 0; i < keys.size(); i++) {
                 String k = keys.get(i);
-                if (relPeerRank(specTbl.get(k)) > 0 && valuesEqual(eff.get(k), varsByKey.get(i).get(0))) eff.put(k, specTbl.get(k));
+                if (relPeerRank(spec.get(k)) > 0 && valuesEqual(eff.get(k), vbk.get(i).get(0))) eff.put(k, spec.get(k));
             }
-            outList.add(synthesizeMap(eff, buildPeerIndex(whenMap, eff, whenProj, thenProj), whenProj, thenProj, base, true));
+            out.add(synthesizeMap(eff, buildPeerIndex(wm, eff, wp, tp), wp, tp, base, true));
             return;
         }
-        collectStubVariants(keys, varsByKey, pos + 1, exc, maxExc, cur, whenMap, specTbl, whenProj, thenProj, base, outList);
-        List<Object> vars = varsByKey.get(pos);
-        String k = keys.get(pos);
-        for (int i = 1; i < vars.size(); i++) {
-            cur.put(k, vars.get(i));
-            collectStubVariants(keys, varsByKey, pos + 1, exc + 1, maxExc, cur, whenMap, specTbl, whenProj, thenProj, base, outList);
+        collectStubVariants(keys, vbk, pos + 1, exc, maxExc, cur, wm, spec, wp, tp, base, out);
+        List<Object> vs = vbk.get(pos); String k = keys.get(pos);
+        for (int i = 1; i < vs.size(); i++) {
+            cur.put(k, vs.get(i));
+            collectStubVariants(keys, vbk, pos + 1, exc + 1, maxExc, cur, wm, spec, wp, tp, base, out);
         }
-        cur.put(k, vars.get(0));
+        cur.put(k, vs.get(0));
     }
 
-    static boolean verifyStub(String contractOrResource, String caseId, Object payload, boolean inTest) {
-        Map<String, Object> v = resolveStubView(contractOrResource, inTest);
-        Map<String, Object> cases = map(v.get("cases"), contractOrResource + ".cases");
-        Map<String, Object> cm = map(cases.get(caseId), contractOrResource + ".cases." + caseId);
-        Map<String, Object> thenMap = map(cm.getOrDefault("then", Map.of()), "then");
-        Map<String, String> thenProjections = extractProjectionMap(v, "then");
-        String cid = v.get("id") instanceof String s ? s : contractOrResource;
-        Drift.Case stubCase = new Drift.Case(cid, caseId, Map.of(), thenMap);
-        for (Map.Entry<String, Object> e : thenMap.entrySet()) {
-            DriftViewChecks.checkProjectedLeaf(stubCase, e.getKey(), e.getValue(), payload, thenProjections, true, "no projection for");
-        }
+    static boolean verifyStub(String cr, String caseId, Object payload, boolean inTest) {
+        Map<String, Object> v = resolveStubView(cr, inTest), cm = map(map(v.get("cases"), cr + ".cases").get(caseId), cr + ".cases." + caseId);
+        Map<String, Object> tm = map(cm.getOrDefault("then", Map.of()), "then");
+        Map<String, String> tp = extractProjectionMap(v, "then");
+        Drift.Case sc = new Drift.Case(v.get("id") instanceof String s ? s : cr, caseId, Map.of(), tm);
+        for (Map.Entry<String, Object> e : tm.entrySet()) DriftViewChecks.checkProjectedLeaf(sc, e.getKey(), e.getValue(), payload, tp, true, "no projection for");
         return true;
     }
 }

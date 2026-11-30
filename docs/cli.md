@@ -29,6 +29,7 @@
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
 | [`drift run`](#drift-run) | **Free** | `drift run [--events DIR] [--gate] [--state-dir DIR] [--profiles DIR] [--config FILE] -- <cmd> [args...]` |
+| [`drift bridge`](#drift-bridge) | **Free** | `drift bridge certify --capabilities FILE [--with-verifier] [--timeout-ms N] [--as text\|json \| --json] -- <adapter-cmd> [args...]` |
 | [`drift eval`](#drift-eval) | **Free** | `drift eval <file\|id>#<case> --observation FILE\|- [--profiles DIR] [--as text\|json \| --json]` |
 | [`drift map`](#drift-map) | **Free** | `drift map [<file\|dir>] [--view cases\|flow\|state] [--focus REF...] [--depth N] [--max-nodes N] [--skip N] [--flow] [--what-if FILE]... [--as text\|json\|mermaid \| --json] [--profiles DIR]` |
 | [`drift doctor`](#drift-doctor) | **Free** | `drift doctor [<dir>] [--json]` |
@@ -36,7 +37,7 @@
 | [`drift completion`](#drift-completion) | **Free** | `drift completion <bash\|zsh\|fish\|pwsh>` |
 | [`drift select`](#drift-select) | **Pro** | `drift select [<base>] <file\|dir> --events FILE\|DIR... [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE] [--changed-root DIR] [--upstream-base FILE\|DIR [--upstream FILE\|DIR...]] [--area DIR] [--profiles DIR] [--files] [--explain] [--json]` |
 | [`drift impact`](#drift-impact) | **Pro** | `drift impact [<file\|dir\|code>...] [--resource RES...] [--writes RES...] [--reads RES...] [--code PATH...] [--source TEXT...] [--surface TEXT...] [--profile REF...] [--owner OWNER...] [--query TEXT...] [--top N] [--toc] [--transitive] [--depth N] [--upstream FILE\|DIR...] [--profiles DIR] [--json]` |
-| [`drift plan`](#drift-plan) | **Pro** | `drift plan [<file\|dir>...] [--events FILE\|DIR...] [--pack GROUP\|ready\|all\|speculative] [--overlaps compact\|pairs] [--staffing FILE] [--upstream FILE\|DIR...] [--profiles DIR] [--json]` |
+| [`drift plan`](#drift-plan) | **Pro** | `drift plan [<file\|dir>...] [--events FILE\|DIR...] [--pack GROUP\|ready\|all\|speculative] [--overlaps compact\|pairs] [--staffing FILE] [--upstream FILE\|DIR...] [--verify-slice FILE --base REF [--head REF] [--frozen GLOB...]] [--profiles DIR] [--json]` |
 | [`drift recall`](#drift-recall) | **Pro** | `drift recall query <expr> [<file\|dir>...] [--share] [--profiles DIR] [--json]` |
 | [`drift pact`](#drift-pact) | **Pro** | `drift pact offer [<file\|dir>...] --policy FILE --pact-id ID --counterparty AREA --role ROLE [--area NAME] [--authorized-key KEY...] [--out FILE \| --dry-run] [--ssh-sign FILE] [--profiles DIR] [--json]` |
 | [`drift merge`](#drift-merge) | **Pro** | `drift merge <base> <ours> <theirs>` |
@@ -272,6 +273,7 @@ Options:
   --subject-tree DIR      source tree of the measured subject [Pro]
   --run-id ID             identifier of the measured run [Pro]
   --security-lock FILE    security lock receipt to reuse [Pro]
+  --explain-conflicts     explain area conflicts in JSON or Markdown (requires --base) [Enterprise]
 
 Exit status:
   0  success
@@ -466,6 +468,26 @@ Exit status:
   2  usage or input error
 ```
 
+### `drift bridge`
+
+**Tier:** Free
+
+```text
+drift bridge certify --capabilities FILE [--with-verifier] [--timeout-ms N] [--as text|json | --json] -- <adapter-cmd> [args...] [--help | -h]
+
+Options:
+  --capabilities FILE  bridge capabilities descriptor JSON
+  --with-verifier      cross-check adapter shards against offline drift_verify.py
+  --timeout-ms N       per-probe execution timeout in milliseconds
+  --as FORMAT          output: text or json
+  --json               print JSON instead of text
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
 ### `drift eval`
 
 **Tier:** Free
@@ -638,7 +660,7 @@ Exit status:
 **Tier:** Pro
 
 ```text
-drift plan [<file|dir>...] [--events FILE|DIR...] [--pack GROUP|ready|all|speculative] [--overlaps compact|pairs] [--staffing FILE] [--upstream FILE|DIR...] [--profiles DIR] [--json] [--help | -h]
+drift plan [<file|dir>...] [--events FILE|DIR...] [--pack GROUP|ready|all|speculative] [--overlaps compact|pairs] [--staffing FILE] [--upstream FILE|DIR...] [--verify-slice FILE --base REF [--head REF] [--frozen GLOB...]] [--profiles DIR] [--json] [--help | -h]
 
 Options:
   --events FILE|DIR...                proof events (*.jsonl files or directories) [Pro]
@@ -650,10 +672,15 @@ Options:
   --build-graph FILE                  resolved drift.build-graph/1 JSON for module compile edges [Pro]
   --staffing FILE                     agent pools to size the schedule for [Pro]
   --upstream FILE|DIR...              upstream contracts or profiles [Pro]
+  --verify-slice FILE                 verify worker slice commit against base .drift/ closure and pack JSON [Pro]
+  --base REF                          immutable base Git ref for --verify-slice [Pro]
+  --head REF                          target Git ref for --verify-slice (default: HEAD) [Pro]
+  --frozen GLOB...                    additional frozen path glob taking precedence over write grants [Pro]
   --detail LEVEL                      full lists all completed items; guided adds execution context [Pro]
   --shard-dir DIR...                  shard directory of run-local ring and log files [Pro]
   --profiles DIR                      profile directory (default: nearest .drift/profiles) [Pro]
   --json                              print JSON instead of text [Pro]
+  --certificates FILE                 write drift.certificate/1 proof bundle to FILE [Pro]
   --state-dir DIR                     keep area state in DIR outside the repository (shadow mode) [Pro]
   --as FORMAT                         output: text or json [Pro]
 
@@ -831,6 +858,7 @@ Options:
   --simplify [all|hygiene|epistemic]  same as sweep simplify (the tier is optional) [Enterprise]
   --apply                             write the proposed changes [Enterprise]
   --sync-scope                        same as sweep sync-scope [Pro]
+  --certificates FILE                 write drift.certificate/1 proof bundle to FILE [Pro]
   --events FILE|DIR...                proof events for the recall ring [Pro]
   --mutation-events DIR...            mutation run events [Pro]
   --base FILE|DIR|REF                 baseline to compare with (a path or a git ref) [Pro]

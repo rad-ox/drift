@@ -1,7 +1,7 @@
 // Cross-platform UI surface, interaction sequence, and adapter normalization for DRIFT.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { boolOrNull, buildComposePayload, buildUiaPayload, deriveObservedCapabilities, evaluateTaskRecovery, isElementHidden, isFinNum, isPointCoveredByVisualOverlays, optAdapter } from './drift_ui_recovery.mjs';
+import { boolOrNull, buildComposePayload, buildUiaPayload, deriveObservedCapabilities, evaluateTaskRecovery, isElementHidden, isFinNum, isObj, isPointCoveredByVisualOverlays, optAdapter } from './drift_ui_recovery.mjs';
 
 export { isElementHidden };
 const ALLOWED_DRIFT_ENV_KEYS = new Set(['adapter', 'config', 'deps', 'drift', 'policy', 'runner', 'toolchain']);
@@ -13,7 +13,7 @@ const PREDICATE_CAPABILITY = {
   ...Object.fromEntries(['horizontal_overflow_px', 'min_target_px', 'clipped_elements', 'unintentional_clipped_count', 'obscured_focus_elements', 'fully_obscured_focus_count', 'partially_obscured_focus_count', 'notice_precedes_detail'].map((k) => [k, 'geometry'])),
   ...Object.fromEntries(['after_focus_role', 'active_focus', 'trigger_restored', 'unexpected_focus_steals'].map((k) => [k, 'input_focus'])),
 };
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 const finOrNull = (v) => (isFinNum(v) ? Number(v) : null);
 
 export function isElementScrollable(el, axis = 'both') {
@@ -320,27 +320,33 @@ export const adaptPlaywrightSurface = (raw) => observeUiSequence({ ...raw, adapt
 export const adaptComposeSemantics = (raw) => observeUiSequence(buildComposePayload(raw));
 export const adaptUiaSnapshot = (raw) => observeUiSequence(buildUiaPayload(raw));
 
-export function evalPlanCaseImpl(contractId, caseId, planCase, payload, seen, escapePointer, readPointer, checkRelationalLeaf, throwAssertionError) {
+export function evalPlanCaseImpl(contractId, caseId, planCase, payload, seen, escapePointer, readPointer, checkRelationalLeaf, throwAssertionError, whenObs = null, mutRel = null, skipPreds = null) {
   if (!isObj(planCase) || !Array.isArray(planCase.clauses)) return false;
-  const pfx = `${contractId}.${caseId}`;
+  const pfx = `${contractId}.${caseId}`, obsWhen = {};
+  if (isObj(whenObs)) {
+    const putW = (k, v) => { obsWhen[k] = v; obsWhen[`when.${k}`] = v; };
+    for (const [k, v] of Object.entries(whenObs)) putW(k, v);
+    for (const [k, p] of Object.entries(planCase.when_pointers || {})) { const r = readPointer(whenObs, p, true); if (r.found) putW(k, r.value); }
+  }
   for (const cl of planCase.clauses) {
-    if (!isObj(cl) || !isObj(cl.constraint)) continue;
-    const pred = String(cl.pred || ''), ptr = String(cl.pointer || `/${escapePointer(pred)}`), conv = Number(cl.conv ?? 1), rawC = cl.constraint;
-    const peerPtrs = isObj(cl.peer_pointers) ? { ...cl.peer_pointers } : {};
+    if (!isObj(cl)) continue;
+    const pred = String(cl.pred || ''), clName = String(cl.clause || ''), ptr = String(cl.pointer || `/${escapePointer(pred)}`);
+    const rawC = isObj(mutRel) && Object.hasOwn(mutRel, clName) ? mutRel[clName] : cl.rel;
+    if (!isObj(rawC)) throwAssertionError(`${pfx}: missing precompiled rel "${pred}"`);
+    if (skipPreds?.has(pred) && clName.startsWith('then.')) { if (seen) seen.add(pred); continue; }
+    const peerPtrs = { ...cl.peer_pointers };
     for (const [pk, pv] of Object.entries(peerPtrs)) if (pk.startsWith('then.')) peerPtrs[pk.slice(5)] = pv;
-    const whenEnv = { ...(isObj(planCase.when) ? planCase.when : {}), ...(isObj(cl.when_peers) ? cl.when_peers : {}) };
+    const whenEnv = { ...planCase.when, ...cl.when_peers, ...obsWhen };
     for (const [wk, wv] of Object.entries({ ...whenEnv })) if (wk.startsWith('when.')) whenEnv[wk.slice(5)] = wv;
-    const fakeContract = conv !== 1 ? { units: { '__u->target': conv }, schema: { then: { [pred]: { unit: 'target' } } } } : {};
-    const exp = conv !== 1 ? { ...rawC, convert_from: '__u' } : rawC;
     let act;
-    if ((isObj(rawC.keys) || 'allowed_keys' in rawC || 'forbid_keys' in rawC) && ptr === `/${escapePointer(pred)}`) {
-      act = isObj(payload) && isObj(payload[pred]) ? payload[pred] : payload;
+    if (('allowed_keys' in rawC || 'forbid_keys' in rawC) && ptr === `/${escapePointer(pred)}`) {
+      act = isObj(payload) && Object.hasOwn(payload, pred) ? payload[pred] : payload;
     } else {
-      const rd = readPointer(payload, ptr);
+      const rd = readPointer(payload, ptr, true);
       if (!rd.found) throwAssertionError(`${pfx}: missing projected path "${ptr}" for then.${pred}`);
       act = rd.value;
     }
-    checkRelationalLeaf(contractId, caseId, pred, exp, act, payload, peerPtrs, null, whenEnv, fakeContract);
+    checkRelationalLeaf(contractId, caseId, pred, rawC, act, payload, peerPtrs, null, whenEnv, {}, null, true);
     if (seen && String(cl.clause || '').startsWith('then.')) seen.add(pred);
   }
   return true;

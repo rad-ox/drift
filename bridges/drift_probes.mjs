@@ -1,17 +1,9 @@
 // Reusable observable behavioral probes for the DRIFT JavaScript bridge.
-import { isFinNum, isObj, isStr, sidecarHead, throwAssertionError as fail, valuesEqual } from './drift_checks.mjs';
+import { hasKeyRecursive, isFinNum, isFrameMetadataEnvelope, isObj, isStr, sidecarHead, throwAssertionError as fail, valuesEqual } from './drift_checks.mjs';
 
 const DEFAULT_VOLATILE_KEYS = new Set(['request_id', 'timestamp', 'trace_id', 'audit_id']);
 const DEFAULT_ALLOWED_SECOND_WRITES = new Set(['AUDIT_LOG', 'audit_log', 'METRICS', 'metrics']);
-const FRAME_ENTRY_KEYS = new Set(['writes', 'operations', 'events', 'before', 'after', 'observed']);
-
-export function isFrameMetadataEnvelope(v) {
-  if (!isObj(v)) return false;
-  const entries = Object.values(v);
-  if (!entries.length) return true;
-  return entries.every((e) => (typeof e === 'number' && Number.isSafeInteger(e) && e >= 0)
-    || (isObj(e) && Object.keys(e).every((k) => FRAME_ENTRY_KEYS.has(k))));
-}
+export { hasKeyRecursive, isFrameMetadataEnvelope };
 
 export function requiredProbesOf(view, caseId) {
   const cProbes = view?.cases?.[caseId]?.probes;
@@ -21,34 +13,6 @@ export function requiredProbesOf(view, caseId) {
     if (Array.isArray(src)) for (const p of src) if (isStr(p) && p.trim()) out.add(p.trim());
   }
   return [...out];
-}
-
-export function hasKeyRecursive(val, fk, isRoot = true, depth = 0) {
-  if (depth > 64) {
-    fail('observation.incomplete: max_depth_exceeded (> 64)');
-  }
-  if (Array.isArray(val)) {
-    return val.some((item) => hasKeyRecursive(item, fk, false, depth + 1));
-  }
-  if (val !== null && typeof val === 'object') {
-    const proto = Object.getPrototypeOf(val);
-    if (proto !== null && proto !== Object.prototype) {
-      fail('observation.incomplete: non_traversable_object');
-    }
-    if (val._truncated === true || val.__truncated__ === true) {
-      fail('observation.incomplete: truncated_capture');
-    }
-  }
-  if (!isObj(val)) return false;
-  if (Object.hasOwn(val, fk)) {
-    if (!isRoot || fk === '_frame' || !isFrameMetadataEnvelope(val._frame)) return true;
-    if (fk !== '_frame') return true;
-  }
-  for (const [k, v] of Object.entries(val)) {
-    if (isRoot && k === '_frame' && fk !== '_frame' && isFrameMetadataEnvelope(v)) continue;
-    if (hasKeyRecursive(v, fk, false, depth + 1)) return true;
-  }
-  return false;
 }
 
 function unverifiedOrThrow(ctx, caseId, strict, reason, detail) {
@@ -93,15 +57,16 @@ export function runSeamProbe(ctx, caseId, obs) {
   const pfx = `${ctx.contractId}.${caseId}`, strict = !isObj(obs) || obs.strict !== false;
   if (!isObj(obs)) return unverifiedOrThrow(ctx, caseId, strict, 'seam.unobserved', 'unobserved');
   const hasR = 'retryable' in obs || 'maxAttempts' in obs, hasT = obs.timedOut === true, hasQ = 'maxQueries' in obs, isInt = Number.isSafeInteger;
+  const lw = 'lateWrites' in obs ? obs.lateWrites : obs.late_writes;
   if (hasR && isInt(obs.attempts) && obs.attempts > 0) {
     if (obs.retryable === false && obs.attempts > 1) fail(`${pfx}: seam.non_retryable_retried`);
     if (obs.retryable === true && obs.attempts < 2) fail(`${pfx}: seam.retry_missing`);
     if ('maxAttempts' in obs && (!isInt(obs.maxAttempts) || obs.attempts > obs.maxAttempts)) fail(`${pfx}: seam.max_attempts_exceeded`);
   }
-  if (hasT && isInt(obs.lateWrites) && obs.lateWrites > 0) fail(`${pfx}: seam.timeout_late_write`);
+  if (hasT && isInt(lw) && lw > 0) fail(`${pfx}: seam.timeout_late_write`);
   if (hasQ && isInt(obs.queries) && isInt(obs.maxQueries) && obs.queries > obs.maxQueries) fail(`${pfx}: seam.query_budget_exceeded`);
   if (obs.observed === false || (!hasR && !hasT && !hasQ) || (hasR && (!isInt(obs.attempts) || obs.attempts <= 0))) return unverifiedOrThrow(ctx, caseId, strict, 'seam.unobserved', 'unobserved');
-  if (hasT && (!isInt(obs.lateWrites ?? 0) || (obs.lateWrites ?? 0) < 0)) return unverifiedOrThrow(ctx, caseId, strict, 'seam.unobserved', 'invalid lateWrites');
+  if (hasT && (!isInt(lw) || lw < 0)) return unverifiedOrThrow(ctx, caseId, strict, 'seam.unobserved', 'invalid lateWrites');
   if (hasQ && (!isInt(obs.queries) || obs.queries < 0 || !isInt(obs.maxQueries) || obs.maxQueries < 0)) return unverifiedOrThrow(ctx, caseId, strict, 'queries.unobserved', 'unobserved');
   ctx?.reads?.get(caseId)?.add('@probe:seam');
   return { observed: true, reason: '' };
@@ -274,7 +239,7 @@ export async function runCaseMutants(mutCfg, mutOut, ctx, contract, passed, elap
 
 export function buildEnvObj(adapterId, raw, nodeVer, parseJson, envKeys, errFn) {
   const m = /\b(mocha|vitest|jest|playwright)\b/iu.exec(`${process.env.DRIFT_TEST_CMD || ''} ${process.argv[1] || ''}`);
-  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.11.0', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
+  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.12.0', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
   if (raw) {
     const parsed = parseJson(raw);
     if (!isObj(parsed)) errFn('DRIFT_ENV must be a JSON object');
@@ -367,7 +332,7 @@ export function parseMutantsManifest(file, outputTarget, bytes, crypto, parseJso
     for (const m of c.mutants || []) {
       const k = `${c.id}\u0000${m.case}`, isWhen = isStr(m.path) && m.path.startsWith(`/cases/${escapePointer(m.case)}/when/`);
       if (!byCase.has(k)) byCase.set(k, []);
-      byCase.get(k).push({ id: m.id, contract: c.id, digest: c.digest, case: m.case, path: m.path, after: m.after, isWhen, segments: parseMutationSegments(c.id, m.case, m.path, isWhen ? 'when' : 'then') });
+      byCase.get(k).push({ id: m.id, contract: c.id, digest: c.digest, case: m.case, path: m.path, after: m.after, rel: isObj(m.rel) ? m.rel : null, isWhen, segments: parseMutationSegments(c.id, m.case, m.path, isWhen ? 'when' : 'then') });
     }
   }
   return { file, outT: outputTarget, manifestId, byCase };

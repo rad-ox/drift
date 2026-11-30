@@ -61,9 +61,18 @@ fi
 payload_flat=$(printf '%s' "$payload" | tr -d '\r\n')
 tab=$(printf '\t')
 
-# O(|payload|) in-process JSON string extraction without fork/exec per field,
-# preserving escaped quotes (\") and stripping prompt/initialPrompt bodies from
-# metadata lookups so user prompt text cannot spoof top-level hook fields.
+# A quote is escaped only after an odd number of trailing backslashes.
+quote_is_escaped() {
+	tail=$1
+	while [ "${tail%'\\'}" != "$tail" ]; do
+		tail=${tail%'\\'}
+	done
+	case $tail in *\\) return 0 ;; *) return 1 ;; esac
+}
+
+# In-process string extraction without fork/exec per field, preserving escaped
+# quotes (\"). Strip prompt/initialPrompt before metadata lookups so prompt text
+# cannot spoof hook fields.
 extract_str_from() { # haystack key
 	hay=$1
 	key_pat="\"$2\""
@@ -85,13 +94,9 @@ extract_str_from() { # haystack key
 				chunk=${rest%%\"*}
 				val="${val}${chunk}"
 				[ "$rest" != "$chunk" ] || break
-				case $chunk in
-				*\\)
-					val="${val%?}\""
-					rest=${rest#*\"}
-					;;
-				*) break ;;
-				esac
+				quote_is_escaped "$chunk" || break
+				val="${val%?}\""
+				rest=${rest#*\"}
 			done
 			printf '%s' "$val"
 			;;
@@ -121,10 +126,7 @@ strip_str_field() { # json key
 				c=${post%%\"*}
 				[ "$post" != "$c" ] || break
 				post=${post#*\"}
-				case $c in
-				*\\) ;;
-				*) break ;;
-				esac
+				quote_is_escaped "$c" || break
 			done
 			printf '%s"%s":""%s' "$pre" "$2" "$post"
 			return

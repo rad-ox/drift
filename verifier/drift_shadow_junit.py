@@ -4,11 +4,12 @@ import sys
 if sys.version_info < (3, 11):
  sys.stderr.write(f"drift_shadow_junit: Python 3.11+ required (found {sys.version_info.major}.{sys.version_info.minor})\n")
  sys.exit(2)
-import argparse, hashlib, json, os, subprocess, tomllib, xml.etree.ElementTree as ET
+import argparse, hashlib, json, os, subprocess, xml.etree.ElementTree as ET
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drift_verify as dv
 from drift_verify_base import SNAPSHOT_RE, canonical_json
+from proves_bindings import collect_proves_entries, read_proves_table
 from drift_verify_subject import (
     SHADOW_RUN_KEYS,
     SHADOW_RUN_SCHEMA,
@@ -60,25 +61,21 @@ def collect_contract_digests(area_root: Path) -> dict[str, str]:
 def parse_proves_toml(area_root: Path, contract_refs: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
  proves_p = area_root / ".drift" / "proves.toml"
  if not proves_p.is_file(): return {}
- doc = tomllib.loads(proves_p.read_text("utf-8"))
+ doc = read_proves_table(proves_p)
  raw_tests = doc.get("tests") if isinstance(doc.get("tests"), dict) else doc
  bindings: dict[str, list[tuple[str, str]]] = {}
  for k, val in raw_tests.items():
   if not isinstance(val, dict): continue
   tid = str(val.get("test", k)).strip()
   if "#" not in tid: continue
-  entries = val.get("proves", [])
-  if not isinstance(entries, list): raise ValueError(f"invalid proves list for {tid}")
-  pairs: list[tuple[str, str]] = []
-  for item in entries:
-   cid, sep, case_id = str(item).partition(":")
-   if not sep or not cid or not case_id:
+  def validate(item: object, cid: str, case_id: str) -> None:
+   if not cid or not case_id:
     raise ValueError(f"invalid proves entry '{item}' for {tid}")
    if cid not in contract_refs:
     raise ValueError(f"proves entry '{item}' names unknown contract '{cid}'")
-   pairs.append((cid, case_id))
-  if pairs:
-   bindings[tid] = sorted(set(pairs))
+
+  if pairs := collect_proves_entries(val.get("proves", []), tid, validate):
+   bindings[tid] = pairs
  return bindings
 def parse_junit_xml_dir(reports_dir: Path) -> tuple[bool, str, set[str], dict[str, str]]:
  xml_files = sorted(reports_dir.glob("*.xml")) if reports_dir.is_dir() else []
