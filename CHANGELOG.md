@@ -2,6 +2,11 @@
 
 User-visible changes and capabilities by release.
 
+## 0.12.1
+
+- Release `0.12.1`.
+- Gate `verdict_diff_fuzz.py` `--mutants` CLI parity by `effective_edition` (still verifying Free exit-2 and MIT verifier parity) and run it in `free_conformance.py`.
+
 ## 0.12.0
 
 - Release `0.12.0`.

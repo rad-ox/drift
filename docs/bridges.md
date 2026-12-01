@@ -10,8 +10,8 @@ DRIFT ships **11 zero-dependency, MIT-licensed test bridges** covering **12 runt
 
 | Runtime | Artifact | Baseline | CI Verification Status | Proof & Anti-Cheat Capabilities |
 |---|---|---|---|---|
-| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.12.0`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
-| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.12.0`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
+| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.12.1`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
+| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.12.1`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
 | **JavaScript / TypeScript** | `bridges/drift.mjs` | Node.js 24 LTS (18+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `runDriftCase`, `d.check`, `node --test`, Vitest, Jest, in-process mutants |
 | **Python 3** | `bridges/drift.py` | Python 3.14 (3.11+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `run_drift_case`, `d.check`, `pytest`, `unittest`, in-process mutants |
 | **Rust** | `bridges/rust` (`drift_rust`) | Rust Edition 2024 | **Public CI `cargo test`** + Private E2E parity | `#![forbid(unsafe_code)]`, `run_drift_case`, `check_projection`, subprocess mutants |
@@ -53,13 +53,13 @@ drift run -- pytest -q && drift gate .drift/contracts --events .drift-work/event
 
 ### Java (JUnit 5 & Maven Plugin)
 
-Add `drift-junit` and `drift-maven-plugin` (`0.12.0`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
+Add `drift-junit` and `drift-maven-plugin` (`0.12.1`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
 
 ```xml
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.12.0</version>
+  <version>0.12.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -84,11 +84,11 @@ class ItemHttpTest {
 
 ### Java (Gradle + JUnit 5)
 
-Add `drift-junit` (`0.12.0`) as a test dependency alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
+Add `drift-junit` (`0.12.1`) as a test dependency alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
 
 ```kotlin
 dependencies {
-    testImplementation("io.github.rad-ox:drift-junit:0.12.0")
+    testImplementation("io.github.rad-ox:drift-junit:0.12.1")
 }
 
 tasks.withType<Test>().configureEach {
@@ -122,7 +122,7 @@ Operational notes for Gradle / JUnit 5:
 
 ### Scala 3 / sbt (MUnit)
 
-Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.12.0" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
+Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.12.1" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
 
 ```scala
 import drift.Drift

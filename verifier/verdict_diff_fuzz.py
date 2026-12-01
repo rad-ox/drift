@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Seeded differential verdict fuzzer between `drift gate` and `drift_verify.py` (MIT License).
-
-Generates multi-contract 0.3 areas exercising proof floors, opt-in `require_observations`,
-all observation operators (`contains`, `series`, `exact_scale`, `peer.balance`, `tol` on
-`peer`), reruns (`superseded`), stale digests (`ignored`), overlapping and coverage-dropping
-deleted tests (`gone`), and orphans — asserting exact CLI <-> MIT verifier parity with
-automatic minimal shrinking on any divergence.
-"""
+"""Seeded differential verdict fuzzer between `drift gate` and `drift_verify.py` (MIT License)."""
 
 from __future__ import annotations
 
@@ -186,6 +179,10 @@ def _norm_verdict(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _run(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+
+
 def _eval_bucket(
     drift_bin: Path,
     c_dir: Path,
@@ -193,10 +190,7 @@ def _eval_bucket(
     ev_dir: Path,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     env = {**os.environ, "DRIFT_EDITION": "free", "DRIFT_NO_OPS_LOG": "1"}
-    p = subprocess.run(
-        [str(drift_bin), "gate", str(c_dir), "--config", str(cfg_p), "--events", str(ev_dir), "--json"],
-        capture_output=True, text=True, env=env, check=False,
-    )
+    p = _run([str(drift_bin), "gate", str(c_dir), "--config", str(cfg_p), "--events", str(ev_dir), "--json"], env)
     if p.returncode not in (0, 1):
         raise RuntimeError(f"drift gate crashed (exit {p.returncode}): {p.stderr}")
     cli_doc = json.loads(p.stdout)
@@ -268,8 +262,8 @@ peer_z = { type = "any" }
     env = {**os.environ, "DRIFT_EDITION": "free", "DRIFT_NO_OPS_LOG": "1"}
     def compare(vector: str, record: dict[str, Any], expected: int, malformed: bool = False) -> dict[str, Any] | None:
         (ev_dir / "probe.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-        cli = subprocess.run([str(drift_bin), "gate", *args], capture_output=True, text=True, env=env)
-        py = subprocess.run([sys.executable, "-B", str(verifier), *args], capture_output=True, text=True, env=env)
+        cli = _run([str(drift_bin), "gate", *args], env)
+        py = _run([sys.executable, "-B", str(verifier), *args], env)
         if cli.returncode != expected or py.returncode != expected:
             return {"vector": vector, "event": record, "expected_exit": expected, "cli": cli.returncode,
                     "verifier": py.returncode, "cli_output": cli.stdout + cli.stderr,
@@ -321,7 +315,7 @@ peer_z = { type = "any" }
         if want:
             o_file = root / "obs-eval.json"
             o_file.write_text(json.dumps(obs), encoding="utf-8")
-            ev_r = subprocess.run([str(drift_bin), "eval", f"{p_path}#c1", "--observation", str(o_file), "--profiles", str(p_dir), "--json"], capture_output=True, text=True, env=env, check=False)
+            ev_r = _run([str(drift_bin), "eval", f"{p_path}#c1", "--observation", str(o_file), "--profiles", str(p_dir), "--json"], env)
             if ev_r.returncode not in (0, 1):
                 return {"vector": f"eval:{clauses}", "cli": ev_r.returncode, "stderr": ev_r.stderr}
             v_out, py_out = json.loads(ev_r.stdout).get("outcome"), dvo._judge(dv.verify_contract_toml(p_path, p_dir), "c1", obs)
@@ -386,6 +380,13 @@ peer_z = { type = "any" }
     (ev_dir / "probe.jsonl").write_text(json.dumps(event | {"digest": m_dig, "capabilities": CAPS_03}) + "\n", encoding="utf-8")
     mut_dir = root / "mut-ev"
     mut_dir.mkdir(exist_ok=True)
+    env_ent = {k: v for k, v in env.items() if k != "DRIFT_EDITION"}
+    ver_r = _run([str(drift_bin), "version", "--json"], env_ent)
+    has_ent_mutants = (
+        ver_r.returncode == 0
+        and ver_r.stdout.strip() != ""
+        and json.loads(ver_r.stdout).get("effective_edition") == "enterprise"
+    )
     for tag, extra_m, m_out, want_rc in (
         ("mut-rel-ok", {"rel": {"then.status": {"eq": 201}}}, "killed", 0),
         ("mut-rel-survived", {"rel": {"then.status": {"eq": 201}}}, "survived", 1),
@@ -398,9 +399,18 @@ peer_z = { type = "any" }
         m_sha = "sha256:" + hashlib.sha256(m_txt.encode("utf-8")).hexdigest()
         (mut_dir / "r.jsonl").write_text(json.dumps({"manifest": m_sha, "contract": "probe", "digest": m_dig, "mutant": "c1:/cases/c1/then/status", "case": "c1", "outcome": m_out, "control": "passed"}) + "\n", encoding="utf-8")
         m_args = ["gate", str(c_dir), "--config", str(config), "--events", str(ev_dir), "--mutants", str(m_file), "--mutation-events", str(mut_dir), "--json"]
-        env_ent = {k: v for k, v in env.items() if k != "DRIFT_EDITION"}
-        c_r = subprocess.run([str(drift_bin), *m_args], capture_output=True, text=True, env=env_ent)
-        p_r = subprocess.run([sys.executable, "-B", str(verifier), *m_args[1:]], capture_output=True, text=True, env=env_ent)
+        c_r = _run([str(drift_bin), *m_args], env_ent)
+        p_r = _run([sys.executable, "-B", str(verifier), *m_args[1:]], env_ent)
+        if not has_ent_mutants:
+            if c_r.returncode != 2 or "DRIFT Enterprise" not in c_r.stderr:
+                return {"vector": tag, "cli": c_r.returncode, "stderr": c_r.stderr, "expected": "exit 2 (DRIFT Enterprise)"}
+            if want_rc < 0:
+                if p_r.returncode == 0:
+                    return {"vector": tag, "verifier": p_r.returncode}
+                continue
+            if p_r.returncode != want_rc or json.loads(p_r.stdout).get("ok") != (want_rc == 0):
+                return {"vector": tag, "verifier": p_r.returncode, "stdout": p_r.stdout}
+            continue
         if want_rc < 0:
             if c_r.returncode == 0 or p_r.returncode == 0:
                 return {"vector": tag, "cli": c_r.returncode, "verifier": p_r.returncode}
