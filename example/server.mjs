@@ -10,6 +10,7 @@ export function createItemServer() {
     if (!/^[1-9][0-9]*$/u.test(id)) { res.writeHead(400); return res.end(JSON.stringify({ error: 'id must be a positive integer' })); }
     const item = ITEMS.get(id);
     if (!item) { res.writeHead(404); return res.end(JSON.stringify({ error: 'item not found' })); }
-    res.writeHead(200); res.end(JSON.stringify(item));
+    // Regression: drops `name` from the JSON response payload
+    res.writeHead(200); res.end(JSON.stringify({ id: item.id }));
   });
 }
