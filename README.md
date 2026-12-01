@@ -44,7 +44,7 @@ When an agent breaks `GET /items/1` and "fixes" the failing build by weakening o
 
 ## How It Works (One Slice, Four Steps)
 
-Write one compact schema `0.3` contract per slice (CLI release `0.12.1`), seal behaviour (`dr2b:`) and assurance (`dr2a:`) separately, bind tests to cases, and run the gate:
+Write one compact schema `0.3` contract per slice (CLI release `0.12.2`), seal behaviour (`dr2b:`) and assurance (`dr2a:`) separately, bind tests to cases, and run the gate:
 
 ```toml
 drift = "0.3"

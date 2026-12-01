@@ -2,6 +2,11 @@
 
 User-visible changes and capabilities by release.
 
+## 0.12.2
+
+- Release `0.12.2`.
+- Scope `bump_version.py` Maven/Cargo replacements to DRIFT coordinates, pin `central-publishing-maven-plugin` at `0.12.0`, and gate `release-build.yml` on `-Pcentral validate` + `make free-check`.
+
 ## 0.12.1
 
 - Release `0.12.1`.

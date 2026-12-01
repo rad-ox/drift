@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-maven-plugin</artifactId>
-  <version>0.12.1</version>
+  <version>0.12.2</version>
   <packaging>maven-plugin</packaging>
   <name>DRIFT Maven plugin</name>
   <description>Exports the DRIFT contracts before the tests and gates them after, in one Maven build.</description>
@@ -173,7 +173,7 @@
           <plugin>
             <groupId>org.sonatype.central</groupId>
             <artifactId>central-publishing-maven-plugin</artifactId>
-            <version>0.12.1</version>
+            <version>0.12.0</version>
             <extensions>true</extensions>
             <configuration>
               <publishingServerId>central</publishingServerId>
