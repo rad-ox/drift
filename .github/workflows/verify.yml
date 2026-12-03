@@ -35,13 +35,13 @@ jobs:
           python3 release/tuf_verify.py --self-test
           mvn -q -B -f bridges/jvm/drift-junit/pom.xml test install
 
-      - name: Verify Polyglot Bridges (Rust, C++20, COBOL, PHP, C#/.NET)
+      - name: Verify Polyglot Bridges (Rust, C++20, COBOL, PHP, C#/.NET, Go)
         run: |
-          if command -v cargo >/dev/null 2>&1; then
-            cargo test --manifest-path bridges/rust/Cargo.toml --quiet
-          fi
-          if command -v g++ >/dev/null 2>&1; then
-            g++ -std=c++20 -Ibridges -x c++ - -o /tmp/drift-cpp-smoke <<'CPP'
+          for rt in cargo rustc g++ php dotnet go; do
+            command -v "$rt" >/dev/null 2>&1 || { echo "verify: missing required bridge runtime: $rt" >&2; exit 1; }
+          done
+          cargo test --manifest-path bridges/rust/Cargo.toml --quiet
+          g++ -std=c++20 -Ibridges -x c++ - -o /tmp/drift-cpp-smoke <<'CPP'
           #include "drift_cpp.hpp"
           #include <cassert>
           int main() {
@@ -55,8 +55,8 @@ jobs:
             return 0;
           }
           CPP
-            /tmp/drift-cpp-smoke && rm -f /tmp/drift-cpp-smoke
-          fi
+          /tmp/drift-cpp-smoke
+          rm -f /tmp/drift-cpp-smoke
           PYTHONPATH=./bridges python3 - <<'PY'
           import drift_cobol
           layout = drift_cobol.parse_copybook_layout("       01 REC.\n       05 ITEM-ID PIC 9(4).\n       05 ITEM-NAME PIC X(6).\n")
@@ -68,15 +68,12 @@ jobs:
           try: drift_cobol.require_capabilities(["unsupported_cap"]); raise SystemExit("expected error")
           except RuntimeError: pass
           PY
-          if command -v php >/dev/null 2>&1; then
-            php -r 'require "bridges/Drift.php"; Drift\Drift::checkValue("status", 200, ["eq" => 200]); $ok=false; try { Drift\Drift::checkValue("status", 500, ["eq" => 200]); } catch (RuntimeException $e) { $ok=true; } if (!$ok) exit(1); $cap=false; try { Drift\Drift::requireCapabilities(["unsupported_cap"]); } catch (RuntimeException $e) { $cap=true; } if (!$cap) exit(1);'
-          fi
-          if command -v dotnet >/dev/null 2>&1; then
-            mkdir -p /tmp/drift-cs-smoke && cp bridges/Drift.cs /tmp/drift-cs-smoke/
-            cat > /tmp/drift-cs-smoke/Smoke.csproj <<'CSPROJ'
+          php -r 'require "bridges/Drift.php"; Drift\Drift::checkValue("status", 200, ["eq" => 200]); $ok=false; try { Drift\Drift::checkValue("status", 500, ["eq" => 200]); } catch (RuntimeException $e) { $ok=true; } if (!$ok) exit(1); $cap=false; try { Drift\Drift::requireCapabilities(["unsupported_cap"]); } catch (RuntimeException $e) { $cap=true; } if (!$cap) exit(1);'
+          mkdir -p /tmp/drift-cs-smoke && cp bridges/Drift.cs /tmp/drift-cs-smoke/
+          cat > /tmp/drift-cs-smoke/Smoke.csproj <<'CSPROJ'
           <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings></PropertyGroup></Project>
           CSPROJ
-            cat > /tmp/drift-cs-smoke/Program.cs <<'CS'
+          cat > /tmp/drift-cs-smoke/Program.cs <<'CS'
           using System; using Drift;
           class Program { static int Main() {
             DriftBridge.CheckMonotonic("hp", new double[]{1, 2, 3}, "strictly_increasing");
@@ -86,7 +83,13 @@ jobs:
             return cap ? 0 : 1;
           }}
           CS
-            dotnet run --project /tmp/drift-cs-smoke/Smoke.csproj -v q && rm -rf /tmp/drift-cs-smoke
+          dotnet run --project /tmp/drift-cs-smoke/Smoke.csproj -v q
+          rm -rf /tmp/drift-cs-smoke
+          test -d bridges/go || { echo "verify: missing required bridges/go directory" >&2; exit 1; }
+          (cd bridges/go && go test ./...)
+          python3 -B verifier/drift_demo.py --json >/dev/null
+          if [ -f benchmarks/false-green-evals/run_eval.py ]; then
+            python3 -B benchmarks/false-green-evals/run_eval.py --json >/dev/null
           fi
 
       - name: Verify JS/Py Bridge Negatives & Tautology Guards (Pre-Merge)
@@ -357,7 +360,8 @@ jobs:
           printf '{"test":"ci.mjs#bad","contract":"item-get","cases":["found"],"level":"http","outcome":"passed","unknown":1}\n' >> /tmp/drift-ci/bad-events/js.jsonl
           drift gate example/.drift/contracts --config example/.drift/config.toml --events /tmp/drift-ci/bad-events --json > /tmp/drift-ci/g_bad.json 2>/dev/null || true
           python3 verifier/drift_verify.py example/.drift/contracts --config example/.drift/config.toml --events /tmp/drift-ci/bad-events --json > /tmp/drift-ci/v_bad.json || true
-          if command -v rustc >/dev/null 2>&1; then rustc --edition=2024 --crate-name drift_rust --crate-type rlib bridges/rust/src/lib.rs -O -o /tmp/drift-ci/libdrift_rust.rlib; fi
+          command -v rustc >/dev/null 2>&1 || { echo "verify: missing required runtime: rustc" >&2; exit 1; }
+          rustc --edition=2021 --crate-name drift_rust --crate-type rlib bridges/rust/src/lib.rs -O -o /tmp/drift-ci/libdrift_rust.rlib
           python3 - <<'PY'
           import json
           for p in ('/tmp/drift-ci/g_bad.json', '/tmp/drift-ci/v_bad.json'):
@@ -464,26 +468,106 @@ jobs:
           git checkout -q FETCH_HEAD
 
           python verifier/drift_verify.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "drift_verify.py --self-test failed ($LASTEXITCODE)" }
           python release/tuf_verify.py --self-test
-      - name: Verify Windows x64 Release Archive & PowerShell Installer
+          if ($LASTEXITCODE -ne 0) { throw "tuf_verify.py --self-test failed ($LASTEXITCODE)" }
+      - name: Post-Release Smoke — Windows x64 PowerShell Installer, Published Archive & Bridge Certify
         if: ${{ github.event_name != 'pull_request' }}
         shell: pwsh
         run: |
+          $prefix = Join-Path $env:RUNNER_TEMP "drift-win-prefix"
+          $bootOk = $false
+          for ($i = 0; $i -lt 10; $i++) {
+            try {
+              $global:LASTEXITCODE = 0
+              & .\install.ps1 -Prefix $prefix -NoHooks -NoSkill -NoMaven -NoPath -NoUpdateCheck
+              if ($LASTEXITCODE -eq 0) {
+                $bootOk = $true
+                break
+              }
+            } catch {
+              # retry on transient release download propagation
+            }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $bootOk) { throw "install.ps1 bootstrap failed after retries (last exit $LASTEXITCODE)" }
+          $installedExe = Join-Path $prefix "bin\drift.exe"
+          if (-not (Test-Path $installedExe)) { throw "install.ps1 did not install $installedExe" }
+          & $installedExe version
+          if ($LASTEXITCODE -ne 0) { throw "installed drift.exe version failed ($LASTEXITCODE)" }
+          & $installedExe check example\.drift
+          if ($LASTEXITCODE -ne 0) { throw "installed drift.exe check failed ($LASTEXITCODE)" }
+
           $ver = (Get-Content VERSION -TotalCount 1).Trim()
           $pkg = "drift-$ver-windows-x64.zip"
           $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$ver"
+          $dlOk = $false
           for ($i = 0; $i -lt 10; $i++) {
             try {
               Invoke-WebRequest -Uri "$base/$pkg" -OutFile $pkg -UseBasicParsing
               Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile SHA256SUMS -UseBasicParsing
+              $dlOk = $true
               break
             } catch {
               Start-Sleep -Seconds 3
             }
           }
+          if (-not $dlOk) { throw "failed to download $pkg and SHA256SUMS" }
           $expected = (Select-String -Path SHA256SUMS -Pattern "  $pkg$").Line.Split(" ")[0]
           $actual = (Get-FileHash $pkg -Algorithm SHA256).Hash.ToLower()
           if ($expected -ne $actual) { throw "SHA256 mismatch for $pkg" }
           Expand-Archive -Path $pkg -DestinationPath . -Force
           & ".\drift-$ver-windows-x64\bin\drift.exe" version
+          if ($LASTEXITCODE -ne 0) { throw "archive drift.exe version failed ($LASTEXITCODE)" }
           & ".\drift-$ver-windows-x64\bin\drift.exe" check example/.drift
+          if ($LASTEXITCODE -ne 0) { throw "archive drift.exe check failed ($LASTEXITCODE)" }
+
+          $bcDir = Join-Path $env:RUNNER_TEMP "drift-win-certify"
+          New-Item -ItemType Directory -Force -Path $bcDir | Out-Null
+          $capsJson = Join-Path $bcDir "py_caps.json"
+          $harnessPy = Join-Path $bcDir "py_harness.py"
+          python -c "import json, pathlib, sys; sys.path.insert(0, 'bridges'); import drift_security as ds; c = ds.bridge_capabilities(); assert isinstance(c.get('capabilities'), list) and 'case_frames' in c['capabilities']; c['plan_only'] = False; pathlib.Path(sys.argv[1]).write_text(json.dumps(c), encoding='utf-8')" $capsJson
+          if ($LASTEXITCODE -ne 0) { throw "failed to derive Windows python bridge capabilities" }
+          python -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('''import json, os, sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(sys.argv[1])))\nimport drift\ndef dec(v):\n    if isinstance(v, dict) and v.get(chr(36)+'t') == 'i64' and isinstance(v.get('v'), str): return int(v['v'])\n    if isinstance(v, dict): return {k: dec(x) for k, x in v.items()}\n    return [dec(x) for x in v] if isinstance(v, list) else v\nstim = json.loads(Path(os.environ['DRIFT_CERTIFY_STIMULUS']).read_text('utf-8'))\npayload, cid, fm = dec(stim.get('payload') or {}), stim['case'], stim.get('frame_mode', 'empty_writes')\ndef body(d):\n    if not stim.get('unread_when'):\n        for wk in stim.get('read_when') or []: d.when(cid, wk)\n    d.check_projection(cid, payload)\n    if fm == 'empty_writes': d.check_frame(cid, {'DB': {'writes': 0}})\n    elif fm == 'forbidden': d.check_frame(cid, {'DB': {'writes': 1}})\ntry:\n    drift.run_drift_case(contract=stim['contract'], test=stim['raw_test_id'], cases=[cid], level=stim['level'], fn=body, strict_when=bool(stim.get('strict_when')))\n    drift.flush_all_inventories()\n    sys.exit(0)\nexcept Exception:\n    drift.flush_all_inventories()\n    sys.exit(1)\n''', encoding='utf-8')" $harnessPy
+          if ($LASTEXITCODE -ne 0) { throw "failed to write Windows certify harness" }
+          $pyExe = (Get-Command python).Source
+          $bridgesDir = (Resolve-Path bridges).Path
+          Remove-Item Env:DRIFT_VERIFIER -ErrorAction SilentlyContinue
+          $certOut = & $installedExe bridge certify --capabilities $capsJson --with-verifier --as json -- $pyExe $harnessPy $bridgesDir
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { throw "Windows drift bridge certify unexpected exit ($LASTEXITCODE): $certOut" }
+          $certOut | python -c "import json, sys; d = json.loads(sys.stdin.read()); v = d['verifier']; by_id = {p['id']: p for p in d['probes']}; failed = [p for p in d['probes'] if p['status'] == 'failed']; assert v['enabled'] is True and v['ok'] is True and v['mismatches'] == 0 and v['checked'] >= 7 and d['tiers']['L0']['status'] == 'passed' and by_id['l1-frame-writes-pass']['status'] == 'passed' and by_id['l1-frame-writes-forbidden']['status'] == 'passed' and all(p['id'] == 'l1-frame-writes-missing' and p['reason'] == 'missing_observation' for p in failed) and 'case_frames' in d['declared_capabilities'], d"
+          if ($LASTEXITCODE -ne 0) { throw "Windows bridge certify scorecard assertion failed: $certOut" }
+
+          # Native Windows Job Object & exit-code refusal/crash controls
+          $l0Caps = Join-Path $bcDir "l0_caps.json"
+          '{"schema":"drift.bridge-capabilities/1","bridge":"win-job-neg","version":"1.0.0","runtime_baseline":"python-3","plan_only":true,"capabilities":["plan_only"]}' | Set-Content -Path $l0Caps -Encoding utf8
+          $negPy = Join-Path $bcDir "win_job_neg.py"
+          python -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('''import json, os, re, signal, subprocess, sys, time\nfrom pathlib import Path\nmode = sys.argv[1]\nst = json.loads(Path(os.environ['DRIFT_CERTIFY_STIMULUS']).read_text('utf-8'))\npl = json.loads(Path(st['plan_file']).read_text('utf-8'))\nvw = json.loads(Path(st['view_file']).read_text('utf-8'))\ned = Path(os.environ['DRIFT_EVENTS'])\nif mode == 'orphan':\n    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n    Path(sys.argv[2]).write_text(str(p.pid), encoding='utf-8')\n    sys.exit(0)\nelif mode == 'timeout':\n    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n    time.sleep(10)\nelif mode == 'cap':\n    sys.stdout.write('x' * 300000); sys.stdout.flush(); sys.exit(0)\nif pl.get('schema') != 'drift.bridge-plan/2':\n    if mode == 'sigabrt': os.kill(os.getpid(), signal.SIGABRT)\n    if mode == 'ambig42': sys.exit(42)\n    sys.exit(255 if mode == 'refuse255' else 1)\nraw = st['raw_test_id']; can = re.sub(r'\\([^)]*\\)|\\[[^\\]]*\\]', '', raw)\nok = st['probe_id'] != 'l0-binding-fail'\nev = {'test': raw, 'contract': st['contract'], 'cases': [st['case']], 'level': 'unit', 'outcome': 'passed' if ok else 'failed', 'read': [st['case']], 'digest': vw.get('digest', ''), 'schema': '0.3', 'capabilities': ['predicates']}\n(ed / 's.jsonl').write_text(json.dumps(ev) + '\\n', encoding='utf-8')\n(ed / 's.meta.json').write_text(json.dumps({'version': 1, 'classes': ['CertSuite'], 'tests': [can]}), encoding='utf-8')\nsys.exit(0 if ok else (255 if mode == 'refuse255' else 1))\n''', encoding='utf-8')" $negPy
+          if ($LASTEXITCODE -ne 0) { throw "failed to write Windows Job Object negative probe" }
+          $pidFile = Join-Path $bcDir "orphan.pid"
+          & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 2000 --as json -- $pyExe $negPy orphan $pidFile | Out-Null
+          $orphanPid = [int](Get-Content $pidFile -TotalCount 1).Trim()
+          Start-Sleep -Milliseconds 150
+          if (Get-Process -Id $orphanPid -ErrorAction SilentlyContinue) { throw "Win32 Job Object leaked orphan descendant PID $orphanPid after leader exit" }
+          $toOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 400 --as json -- $pyExe $negPy timeout
+          if ($LASTEXITCODE -ne 1) { throw "expected timeout exit 1, got $LASTEXITCODE" }
+          $toOut | python -c "import json, sys; d = json.loads(sys.stdin.read()); assert any(p['reason'] == 'adapter_timeout' for p in d['probes']), d"
+          if ($LASTEXITCODE -ne 0) { throw "expected adapter_timeout reason: $toOut" }
+          $capOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy cap
+          if ($LASTEXITCODE -ne 1) { throw "expected output cap exit 1, got $LASTEXITCODE" }
+          $capOut | python -c "import json, sys; d = json.loads(sys.stdin.read()); assert any(p['reason'] == 'adapter_output_cap_exceeded' for p in d['probes']), d"
+          if ($LASTEXITCODE -ne 0) { throw "expected adapter_output_cap_exceeded reason: $capOut" }
+          foreach ($m in @('refuse1', 'refuse255')) {
+            $rOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy $m
+            if ($LASTEXITCODE -ne 0) { throw "expected clean refusal $m exit 0, got $LASTEXITCODE: $rOut" }
+            $rOut | python -c "import json, sys; by_id = {p['id']: p for p in json.loads(sys.stdin.read())['probes']}; assert by_id['l0-plan-v1-reject']['observed_verdict'] == 'refused_no_evidence', by_id"
+            if ($LASTEXITCODE -ne 0) { throw "expected refused_no_evidence for $m: $rOut" }
+          }
+          $abOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy sigabrt
+          if ($LASTEXITCODE -ne 1) { throw "expected sigabrt exit 1, got $LASTEXITCODE" }
+          $abOut | python -c "import json, sys; by_id = {p['id']: p for p in json.loads(sys.stdin.read())['probes']}; assert by_id['l0-plan-v1-reject']['reason'] == 'adapter_crashed', by_id"
+          if ($LASTEXITCODE -ne 0) { throw "expected adapter_crashed on SIGABRT: $abOut" }
+          $amOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy ambig42
+          if ($LASTEXITCODE -ne 1) { throw "expected ambig42 exit 1, got $LASTEXITCODE" }
+          $amOut | python -c "import json, sys; by_id = {p['id']: p for p in json.loads(sys.stdin.read())['probes']}; assert by_id['l0-plan-v1-reject']['reason'] == 'ambiguous_no_evidence_exit', by_id"
+          if ($LASTEXITCODE -ne 0) { throw "expected ambiguous_no_evidence_exit on exit 42: $amOut" }

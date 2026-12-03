@@ -9,47 +9,81 @@
 <!-- drift:hero:end -->
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#try-on-an-existing-repo-shadow-mode">Shadow Mode</a> ·
-  <a href="#trust-without-taking-our-word-for-it">Trust &amp; Verifier</a> ·
-  <a href="#explore-by-goal">Guides</a> ·
-  <a href="docs/bridges.md">Bridges</a> ·
-  <a href="docs/cli.md">CLI</a> ·
-  <a href="EDITIONS.md">Editions</a> ·
-  🇮🇹 <a href="GUIDE.it.md">Guida</a> · <a href="INSTALL.it.md">Installa</a>
+  <a href="https://github.com/rad-ox/drift/pull/1">Live Blocked PR #1</a> ·
+  <a href="#try-in-60-seconds-zero-binary-install">60s Demo &amp; Codespaces</a> ·
+  <a href="#add-to-github-actions-4-lines-zero-binary-default">GitHub Action</a> ·
+  <a href="#trust-without-taking-our-word-for-it">Verifier-Only CI</a> ·
+  <a href="docs/bridges.md">12 Bridges</a> ·
+  <a href="docs/errors.md">Error Catalog</a> ·
+  <a href="EDITIONS.md">Editions</a>
 </p>
 
 ---
 
-## Caught in the Act: Test Runner vs. DRIFT Gate
+## Caught in the Act: Test Runner vs. DRIFT Gate ([Inspect Live PR #1 →](https://github.com/rad-ox/drift/pull/1))
 
-When an agent breaks `GET /items/1` and "fixes" the failing build by weakening or deleting the test, ordinary runners still exit `0`:
+When an agent breaks `GET /items/1` and "fixes" CI by weakening or deleting the test, ordinary runners still exit `0`:
 
-| What Changed | Standard Test Runner (`node --test` / `pytest` / `mvn test`) | `drift gate` & `verifier/drift_verify.py` |
+| Agent Shortcut | Standard Runner (`pytest` / `node --test` / `go test` / `mvn test`) | `drift gate` & MIT `verifier/drift_verify.py` |
 |---|---|---|
 | **Drops `name` assertion** | **PASS (False Green)** — status `200` passes; runner exits `0`. | **FAIL** — `d.check` throws `no check for then.name`; incomplete reads stay `bound`, never `verified`. |
-| **Edits `then.status = 500` in contract** | **PASS (False Green)** — test reads `500` and passes. | **FAIL (`DR-E601`)** — `dr2b:` behaviour digest changes; stale approval blocks the gate. |
-| **Deletes the failing test** | **PASS (False Green)** — remaining tests pass. | **FAIL (`gone: 1`, when coverage drops)** — `.meta.json` inventory discards orphaned events and blocks the gate whenever remaining evidence no longer covers the requirement. |
+| **Edits `then.status = 500` in `.toml`** | **PASS (False Green)** — test reads `500` and passes. | **FAIL ([`DR-E601`](docs/errors.md#dr-e601))** — `dr2b:` digest changes; stale owner seal blocks the gate. |
+| **Deletes the failing test** | **PASS (False Green)** — remaining tests pass. | **FAIL (`gone: 1`, when coverage drops)** — `.meta.json` inventory discards orphaned events and blocks the unproved case. |
 
 <details>
-<summary>More anti-cheat guards (no-op/tautology callbacks, self-stubbed tests, and proof states)</summary>
+<summary>Anti-cheat guards, real-world showcases (FastAPI, Zod, serde_json, {fmt}, Spring) & proof states</summary>
 
-- **Empty / tautology callbacks** (`(v) => {}`, `() => true`, `(v) => true`, `lambda v: None`, `lambda v: True`) fail immediately with `AssertionError`.
-- **Self-stubbed tests** (`d.buildOutput('found')` fed back into assertions) never record `then.*` reads (`bound` only) and surface `oracle.self_stubbed` in `review` / `gate --explain`.
-- **Strict proof states:** `missing` (never green) → `red` (failed) → `bound` (passed without reading every `then` key) → `verified` (bridge recorded full `then` reads/checks against the approved `dr2b:` digest, independently re-judged when `observations` are attached) → `killed` *(Enterprise: rejected synthetic mutations via `drift mutants`)*.
-- Full threat model and CI adversarial scenarios: **[GUARANTEES.md](GUARANTEES.md)**.
+- **Empty / tautology callbacks** (`(v) => {}`, `() => true`, `(v) => true`, `lambda v: None`, `lambda v: True`) fail immediately with `AssertionError`; self-stubbed `d.buildOutput(...)` checks stay `bound` and surface `oracle.self_stubbed`.
+- **Strict proof progression:** `missing` → `red` → `bound` → `verified` → `killed` *(Enterprise mutants)*. Full threat model & 23-scenario live benchmark: **[GUARANTEES.md](GUARANTEES.md)** · **[Red-Team Benchmark](docs/redteam-benchmark.md)**.
+- **Live real-world showcases:** **[FastAPI](https://github.com/rad-ox/drift-showcase-fastapi)** · **[Zod](https://github.com/rad-ox/drift-showcase-zod)** · **[serde_json](https://github.com/rad-ox/drift-showcase-serde-json)** · **[{fmt}](https://github.com/rad-ox/drift-showcase-fmt)** · **[Spring Petclinic](https://github.com/rad-ox/drift-showcase-spring-petclinic-rest)** · **[Benchmark Suite](https://github.com/rad-ox/drift-realworld)**.
 </details>
 
 ---
 
-## How It Works (One Slice, Four Steps)
+## Try in 60 Seconds (Zero Binary Install)
 
-Write one compact schema `0.3` contract per slice (CLI release `0.12.2`), seal behaviour (`dr2b:`) and assurance (`dr2a:`) separately, bind tests to cases, and run the gate:
+Reproduce all 3 false-green cheats and the verified control using only **Python 3.11+ standard library** (or launch `.devcontainer/` in **[GitHub Codespaces](https://codespaces.new/rad-ox/drift)**):
+
+```bash
+git clone --depth=1 https://github.com/rad-ox/drift.git && cd drift
+./drift-demo                                # Runs 3 false-green cheats vs. MIT verifier in <2s
+python3 benchmarks/false-green-evals/run_eval.py  # Standalone AI-agent eval fixtures (zero DRIFT dep)
+```
+
+---
+
+## Add to GitHub Actions (4 Lines, Zero-Binary Default)
+
+`uses: rad-ox/drift@main` defaults to **`mode: verifier`** (100% inspectable MIT Python stdlib `verifier/drift_verify.py`, zero closed binary in CI), writes a Markdown verdict table to `$GITHUB_STEP_SUMMARY`, and optionally emits **SARIF 2.1.0** (`verifier/drift_sarif.py`) or runs a **Zero-TOML JUnit Ratchet** (`verifier/drift_junit_ratchet.py`) before you write a single `.toml`:
+
+```yaml
+- uses: rad-ox/drift@main
+  with:
+    contracts: .drift/contracts
+    events: .drift-work/events
+    sarif-file: drift.sarif          # Optional: inline PR annotations via Code Scanning
+    junit-base: reports/base.xml     # Optional: fail if tests vanish or turn skipped (no TOML needed)
+    junit-head: reports/head.xml
+```
+
+---
+
+## Trust Without Taking Our Word For It
+
+- **Verifier-Only CI (MIT) + Native V CLI:** The `drift` CLI engine is a fast static compiled V binary (`0` runtime dependencies, CLI release `0.13.1`), while **[`verifier/drift_verify.py`](verifier/drift_verify.py)** (100% Python 3.11+ stdlib, **MIT License**, runnable via `uvx --from git+https://github.com/rad-ox/drift drift-verify`) independently recomputes RFC 8785 `dr2b:`/`dr2a:`/`dr1:` digests and enforces fail-closed gate verdicts offline without invoking `drift`.
+- **Self-Hosted, Fuzz-Tested & Cryptographically Signed:** DRIFT is built under its own gate (**343 self-hosted contracts**), verified by differential CLI↔Python fuzzers (`verifier/json_diff_fuzz.py`, `verifier/verdict_diff_fuzz.py`) and mechanized Lean 4 semantics, and every release archive (`drift-0.13.1-linux-x64.tar.gz`, macOS, Windows) ships with `SHA256SUMS`, OpenSSH `RELEASE_SIGNERS`, **SLSA v1.0** provenance, **Sigstore Cosign** bundles, and **TUF** metadata.
+- **Honest trust boundaries:** Seals detect edits; authenticating *who* approved belongs to Git `CODEOWNERS` on `.drift/**` + signed commits (`--ssh-sign` / `--trust-root`).
+
+---
+
+## How It Works & Quick Start
+
+Declare expected behaviour once in schema `0.3` `.toml`, seal with `drift approve` (or the local **`drift-ask-ui`** Observatory Deck), and bind tests:
 
 ```toml
 drift = "0.3"
 id = "item-get"
-intent = "Return a single catalog item by identifier or 404 when absent."
+intent = "Return catalog item 1 or 404 when absent."
 
 [use]
 profile = "http-json@1"
@@ -60,9 +94,6 @@ writes = []
 reads = ["items"]
 indirect = "none"
 
-[bind]
-code = ["src/main/java/example/items/**"]
-
 [cases.found]
 at = ["http"]
 when.request = "GET /items/1"
@@ -71,21 +102,11 @@ then.name = "lamp"
 ```
 
 ```bash
+./install.sh                                        # Install verified CLI, bridges & agent skills
 drift fmt .drift/contracts/item-get.toml            # 1. Canonical TOML layout
-drift check .drift                                  # 2. Static validation in one pass
+drift check .drift                                  # 2. Static validation
 drift approve .drift/contracts/item-get.toml --by alice  # 3. Human owner seal (dr2b / dr2a)
-drift run --gate -- pytest                          # 4. Export views, run tests & gate (or: drift gate .drift/contracts --events target/drift/events.jsonl)
-```
-
----
-
-## Quick Start
-
-Install the single static binary (Linux `x86_64`, macOS `arm64`/`x86_64`, Windows `x86_64`; verified via `SHA256SUMS` — see **[INSTALL.md](INSTALL.md)** / **[INSTALL.it.md](INSTALL.it.md)**):
-
-```bash
-./install.sh     # Linux / macOS (Windows: .\install.cmd from release archive)
-drift version
+drift run --gate -- pytest                          # 4. Run tests & fail-closed gate
 ```
 
 ### Bootstrap a New Project Area
@@ -93,88 +114,30 @@ drift version
 ```bash
 drift init alice .
 drift approve .drift/config.toml --by alice
-mkdir -p .drift/profiles
-cp ~/.local/share/drift/example/.drift/profiles/http-json@1.toml .drift/profiles/
+drift new .drift/profiles/http-json@1.toml --from http-json@1
 drift new .drift/contracts/health-check.toml --profile http-json@1 --intent "Report service readiness."
 ```
 
-Run `drift doctor` at any point to diagnose missing config, profiles, or events, and `drift explain DR-E601` for exact fixes.
-
-### Try on an Existing Repo (Shadow Mode)
-
-Evaluate DRIFT on any existing or read-only repository **without committing a single file**:
-
-```bash
-drift init alice /path/to/repo --state-dir ~/.drift-shadows/my-service
-drift approve ~/.drift-shadows/my-service/.drift/config.toml --by alice
-drift status /path/to/repo
-```
-
-Credit existing JUnit XML runs (capped at `bound`) with `verifier/drift_shadow_junit.py` and promote in-tree later with `drift init --unshadow` — see **[docs/adopt/existing-repo.md](docs/adopt/existing-repo.md)**.
+Evaluate any existing repository with **zero committed files** via Shadow Mode (`drift init alice /path/to/repo --state-dir ~/.drift-shadows/svc`) — see **[Brownfield & Shadow Mode](docs/adopt/existing-repo.md)** and **[AI Agents, Hooks & `drift-ask-ui`](docs/adopt/ai-agents.md)**.
 
 ---
 
-## Trust Without Taking Our Word For It
-
-- **Native V CLI + open MIT verification:** The `drift` CLI engine is a compiled V binary (proprietary, zero runtime dependencies), while **[`verifier/drift_verify.py`](verifier/drift_verify.py)** (100% Python 3.11+ stdlib, MIT License) independently recomputes `dr2b:`/`dr2a:`/`dr1:` digests, validates `.jsonl` proof events, `drift.observation/1` envelopes, and `.meta.json` inventories, and enforces the single-contract fail-closed gate verdict offline without invoking `drift` (CLI-only area-wide checks such as `policy.sweep = "soundness"` are surfaced explicitly as unevaluated).
-- **Honest trust boundaries:** Approval seals detect content edits; authenticating *who* approved belongs to Git signed commits + `CODEOWNERS` on `.drift/**` (and optional OpenSSH signatures verified against `--trust-root`). Proving tests genuinely ran requires a trusted CI runner. See **[GUARANTEES.md](GUARANTEES.md)** and **[Red-Team Benchmark](docs/redteam-benchmark.md)**.
-
----
-
-## Explore by Goal
-
-| Goal | Start Here |
-|---|---|
-| Learn the core workflow (L0 → L3) | **[GUIDE.md](GUIDE.md)** · **[Guida (IT)](GUIDE.it.md)** |
-| Adopt on an existing repo without committing `.drift/` | **[Shadow Mode & Brownfield](docs/adopt/existing-repo.md)** |
-| Use with AI coding agents, hooks & `drift-ask-ui` | **[AI Agents & Desktop Approval](docs/adopt/ai-agents.md)** |
-| Wire tests across 11 runtimes (Java, Scala, JS, Python, Rust, V, C++, C#, Godot, PHP, COBOL) | **[Polyglot Test Bridges](docs/bridges.md)** |
-| Speed up CI (`select`, `--base` reuse, `@recall`, `plan`, `mutants`, `sweep`) | **[Incremental & Wave Workflows](docs/workflows/incremental-and-waves.md)** |
-| Carve out monoliths, WSDL/COBOL, DB migrations & cutover parity | **[Legacy Cutover](docs/workflows/legacy-cutover.md)** |
-| Gate game/simulation determinism, tolerances & zero-alloc frame budgets | **[Real-Time & Simulation](docs/workflows/realtime-and-simulation.md)** |
-| Gate formal proofs (CBMC/Kani/TLC/Gappa/QCEC), budgets, security & regulated controls | **[Formal & Regulated](docs/workflows/formal-and-regulated.md)** |
-| Verify UI interaction sequences (Playwright, Compose, Windows UIA) | **[UI Sequences](docs/workflows/ui-sequences.md)** |
-| Coordinate clean-room supplier grants, bilateral pacts & federated rollouts | **[Multi-Repo Governance](docs/workflows/multi-repo-governance.md)** |
-| Look up every CLI command, flag & exit code | **[CLI Reference](docs/cli.md)** *(generated)* |
-| Compare Free, Pro & Enterprise capabilities | **[EDITIONS.md](EDITIONS.md)** |
-
----
-
-## Polyglot Test Bridges (11 Runtimes, Zero Lock-In)
-
-Expected values live once in `.toml`. Every bridge is MIT-licensed and zero-dependency (Java/Scala use JUnit Platform):
-
-```js
-// JavaScript / TypeScript (bridges/drift.mjs — node --test, Vitest, Jest)
-import { test } from 'node:test';
-import { runDriftCase } from './drift.mjs';
-
-test('GET /items/1 returns existing item', async (t) => {
-  await runDriftCase({ contract: 'item-get', t, cases: ['found'], level: 'http' }, async (d) => {
-    const res = await send(d.when('found', 'request'));
-    await d.check('found', { status: res.status, name: res.body.name });
-  });
-});
-```
+## Polyglot Test Bridges (12 Bridges, Zero Lock-In)
 
 | Runtimes | CI Verification Tier | Artifacts & Guide |
 |---|---|---|
 | **Java 17–25 (JUnit 5), JS/TS, Python 3** | **Public CI E2E** (live HTTP + CLI/verifier parity) | `drift-junit`, `drift.mjs`, `drift.py` · [Primary](docs/bridges.md#primary-bridges) |
-| **Rust, C++20, C#/.NET, PHP 8.2+, COBOL 85** | **Public CI Smoke & `cargo test`** + Private E2E | `bridges/rust`, `drift_cpp.hpp`, `Drift.cs`, `Drift.php`, `drift_cobol.py` · [Bridges](docs/bridges.md) |
-| **V, Scala 2.12–3.9, JUnit 4, Godot 4** | **Private CI / Shared JVM / Experimental** | `drift_v`, `drift-junit`, `DriftJUnit4.java`, `drift.gd` · [Matrix](docs/bridges.md#bridge-matrix) |
+| **Go 1.22+, Rust, C++20, C#/.NET, PHP 8.2+, COBOL** | **Public CI Smoke, `go test` & `cargo test`** | `bridges/go`, `bridges/rust`, `drift_cpp.hpp`, `Drift.cs`, `Drift.php`, `drift_cobol.py` · [Bridges](docs/bridges.md) |
+| **V, Scala 2.12–3.9, JUnit 4, Godot 4** | **Shared JVM / Experimental** | `drift_v`, `drift-junit`, `DriftJUnit4.java`, `drift.gd` · [Matrix](docs/bridges.md#bridge-matrix) |
 
----
+<details>
+<summary>Guides, Advanced & Regulated Workflows, Editions & Repository Surface</summary>
 
-## Editions & Licensing
-
-| Edition | Focus | Key Capabilities |
-|---|---|---|
-| **DRIFT Free** (`drift`) | Core SDD loop & local assurance | Contracts (`0.3`), `dr2b`/`dr2a` seals, Shadow Mode, `drift run --gate`, `drift bridge certify`, `drift map` & `drift-map-ui`, `drift-ask-ui`, `drift hook`, `drift eval`, all 11 bridges (`drift.bridge-plan/2`), local budget/security/formal/regulated/UI/grant/pact gating, MIT `verifier/drift_verify.py` |
-| **DRIFT Pro** (`drift-pro`) | Team velocity & multi-agent scale | `select --plan/--cmd/--build-graph`, `gate --base` reuse, `impact`, `recall`, `plan --pack/--active/--compile-edges/--verify-slice/--certificates`, `merge`, `review --base`, OpenAPI/AsyncAPI/WSDL/COBOL scaffolding, `export grant`, `drift pact` |
-| **DRIFT Enterprise** (`drift-enterprise`) | Fleet soundness & cryptographic release | `mutants` (`proof = "killed"`), `sweep --flow --simplify --promote --pacts`, `review --base --explain-conflicts`, `gate --attest --ssh-sign --trust-root --allow-break-glass`, `gate --as junit`, `stats --churn-list` |
-
-- **Dual-surface license ([LICENSE](LICENSE)):** Bridges, `verifier/`, `schemas/`, `hooks/`, `ui/`, `map-ui/`, `release/`, `skill/drift/`, `skills/drift/`, `example/`, `assets/`, installers, and docs are **MIT**; CLI binaries are proprietary (**complimentary DRIFT Enterprise grants** are available for public OSI open-source repositories — see `LICENSE` Part III §2).
-- **Support & Security:** **[SUPPORT.md](SUPPORT.md)** · **[SECURITY.md](SECURITY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[CHANGELOG.md](CHANGELOG.md)**
+- **Core Guides:** **[GUIDE.md](GUIDE.md)** · **[INSTALL.md](INSTALL.md)** · **[CLI Reference](docs/cli.md)** · **[Editors & `drift lsp`](docs/editors.md)** · **[CI Governance](docs/ci-governance.md)** · **[Error Catalog (`DR-E*`)](docs/errors.md)** · **[Incremental & Waves](docs/workflows/incremental-and-waves.md)** *(IT: [Guida](GUIDE.it.md) · [Installa](INSTALL.it.md))*
+- **Specialized Workflows:** **[Formal & Regulated](docs/workflows/formal-and-regulated.md)** · **[Legacy Cutover](docs/workflows/legacy-cutover.md)** · **[Real-Time & Simulation](docs/workflows/realtime-and-simulation.md)** · **[UI Sequences](docs/workflows/ui-sequences.md)** · **[Multi-Repo Governance](docs/workflows/multi-repo-governance.md)**
+- **Editions ([EDITIONS.md](EDITIONS.md)):** **Free** (core lifecycle, Shadow Mode, `drift run --gate`, `drift lsp`, `drift-ask-ui`, `drift-map-ui`, all 12 bridges, MIT verifier) · **Pro** (`select`, `gate --base`, `impact`, `recall`, `plan`, `merge`, `pact`, OpenAPI/AsyncAPI scaffolding) · **Enterprise** (`mutants`, `sweep --flow`, `gate --attest`, `stats`; *complimentary grant for public OSI open-source repos*).
+- **Dual-Surface License ([LICENSE](LICENSE) · [LICENSE-BINARY](LICENSE-BINARY)):** Open surface (`bridges/`, `verifier/`, `schemas/`, `profiles/`, `hooks/`, `ui/`, `map-ui/`, `release/`, `skill/drift/`, `skills/drift/`, `example/`, `benchmarks/`, `templates/`, `.devcontainer/`, `assets/`, `action.yml`, `pyproject.toml`, `drift-demo`, installers, docs) is **MIT**; CLI binaries follow [`LICENSE-BINARY`](LICENSE-BINARY). **[SECURITY.md](SECURITY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[SUPPORT.md](SUPPORT.md)** · **[CHANGELOG.md](CHANGELOG.md)**
+</details>
 
 
 

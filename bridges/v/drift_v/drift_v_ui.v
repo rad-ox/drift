@@ -35,38 +35,25 @@ fn required_ui_capability_for(pred string, ptr string) string {
 
 fn check_ui_projection_guards(contract string, case_id string, doc json2.Any, proj_then map[string]string, then_map map[string]json2.Any) ! {
 	dm := j_map(doc) or { return }
-	is_ui_obs := (j_str(dm['schema'] or { json2.Any('') }) or { '' }) == 'drift.ui-observation/1'
-	if !(j_bool(dm['surface_found'] or { json2.Any(true) }) or { true }) || !(j_bool(dm['surfaceFound'] or {
-		json2.Any(true)
-	}) or { true }) {
+	is_ui_obs := str_field(dm, 'schema') == 'drift.ui-observation/1'
+	if !bool_field(dm, 'surface_found', true)
+		|| !bool_field(dm, 'surfaceFound', true)
+		|| (is_ui_obs && !bool_field(dm, 'surface_found', false)
+		&& !bool_field(dm, 'surfaceFound', false)) {
 		return error('${contract}.${case_id}: surface.missing')
 	}
-	if is_ui_obs && !(j_bool(dm['surface_found'] or { json2.Any(false) }) or { false }) && !(j_bool(dm['surfaceFound'] or {
-		json2.Any(false)
-	}) or { false }) {
-		return error('${contract}.${case_id}: surface.missing')
-	}
-	if coll := j_map(dm['collector'] or { json2.Null{} }) {
-		if j_bool(coll['settle_timed_out'] or { json2.Any(false) }) or { false } {
-			return error('${contract}.${case_id}: ui.settle_timeout')
-		}
-	}
-	if ev := j_map(dm['evidence'] or { json2.Null{} }) {
-		if (j_arr(ev['unverifiable_reasons'] or { json2.Null{} }) or { []json2.Any{} }).any(
-			it is string && it.str() == 'ui.settle_timeout')
-		{
-			return error('${contract}.${case_id}: ui.settle_timeout')
-		}
+	if bool_field(map_field(dm, 'collector'), 'settle_timed_out', false)
+		|| arr_field(map_field(dm, 'evidence'), 'unverifiable_reasons').any(it is string
+		&& it.str() == 'ui.settle_timeout') {
+		return error('${contract}.${case_id}: ui.settle_timeout')
 	}
 	mut has_caps := false
 	mut caps := map[string]bool{}
-	if ad := j_map(dm['adapter'] or { json2.Null{} }) {
-		if ca := j_arr(ad['capabilities'] or { json2.Null{} }) {
-			has_caps = true
-			for it in ca {
-				if s := j_str(it) {
-					caps[s] = true
-				}
+	if ca := j_arr(map_field(dm, 'adapter')['capabilities'] or { json2.Null{} }) {
+		has_caps = true
+		for it in ca {
+			if s := j_str(it) {
+				caps[s] = true
 			}
 		}
 	}
@@ -78,10 +65,9 @@ fn check_ui_projection_guards(contract string, case_id string, doc json2.Any, pr
 				return error('${contract}.${case_id}: ui.capability_unverifiable:${req_cap} for then.${pred}')
 			}
 		}
-		if is_ui_obs && exp !is json2.Null {
-			if (resolve_pointer(doc, ptr) or { json2.Any(0) }) is json2.Null {
-				return error('${contract}.${case_id}: unverifiable then.${pred}: unmeasured value at "${ptr}"')
-			}
+		if is_ui_obs && exp !is json2.Null
+			&& (resolve_pointer(doc, ptr) or { json2.Any(0) }) is json2.Null {
+			return error('${contract}.${case_id}: unverifiable then.${pred}: unmeasured value at "${ptr}"')
 		}
 	}
 }

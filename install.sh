@@ -241,7 +241,7 @@ if [ "$action" = uninstall ]; then
 			if [ -f "$path" ]; then
 				bname=${path##*/}
 				case $bname in
-				drift | drift-pro | drift-enterprise | drift-ask-ui | drift-map-ui) remove "$path" "/$bname" ;;
+				drift | drift-pro | drift-enterprise | drift-ask-ui | drift-map-ui | drift-demo) remove "$path" "/$bname" ;;
 				esac
 				ok "removed $(tilde "$path")" "rimosso $(tilde "$path")"
 			fi
@@ -345,7 +345,8 @@ if [ ! -x "$here/bin/drift" ] && [ -f "$here/VERSION" ]; then
 		for tuf_f in tuf-root.json tuf-timestamp.json tuf-snapshot.json tuf-targets.json; do
 			curl -fsSL "$base_u/$tuf_f" -o "$tmp_d/$tuf_f" || { rm -rf "$tmp_d"; die "Missing TUF metadata $tuf_f." "Metadato TUF $tuf_f mancante."; }
 		done
-		python3 "$here/release/tuf_verify.py" verify --root "$here/release/tuf/root.json" --meta-dir "$tmp_d" --target "${pkg_n}.tar.gz" --file "$tmp_d/${pkg_n}.tar.gz" >/dev/null || { rm -rf "$tmp_d"; die "TUF release verification failed." "Verifica TUF della release fallita."; }
+		tuf_state="${DRIFT_TUF_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/drift/tuf-state.json}"
+		python3 "$here/release/tuf_verify.py" verify --root "$here/release/tuf/root.json" --meta-dir "$tmp_d" --state "$tuf_state" --target "${pkg_n}.tar.gz" --file "$tmp_d/${pkg_n}.tar.gz" >/dev/null || { rm -rf "$tmp_d"; die "TUF release verification failed." "Verifica TUF della release fallita."; }
 	elif [ "${DRIFT_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]; then
 		rm -rf "$tmp_d"
 		die "Missing TUF trust root or verifier ($here/release/tuf/root.json, release/tuf_verify.py). Refusing unverified download (set DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 to bypass)." "Ancora o verificatore TUF mancante ($here/release/tuf/root.json, release/tuf_verify.py). Download non verificato rifiutato (imposta DRIFT_ALLOW_UNVERIFIED_DOWNLOAD=1 per forzare)."
@@ -381,7 +382,7 @@ verify_package() (
 		for f in INSTALL.md INSTALL.it.md LICENSE SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md SUPPORT.md configure-pi.py; do
 			[ ! -f "$f" ] || printf '%s\n' "$f"
 		done
-		for d in bin bridges example hooks map-ui maven release schemas skill ui verifier; do
+		for d in bin bridges example hooks map-ui maven profiles release schemas skill ui verifier; do
 			[ ! -d "$d" ] || find "$d" ! -type d || exit 1
 		done
 	) || exit 1
@@ -557,6 +558,22 @@ if [ -f "$here/map-ui/drift-map-ui" ]; then
 	new_bins="$new_bins$bindir/drift-map-ui$tab"
 	ok "drift-map-ui → $(tilde "$bindir/drift-map-ui")" "drift-map-ui → $(tilde "$bindir/drift-map-ui")"
 fi
+demo_src=''
+if [ -f "$here/bin/drift-demo" ]; then
+	demo_src="$here/bin/drift-demo"
+elif [ -f "$here/drift-demo" ]; then
+	demo_src="$here/drift-demo"
+fi
+if [ -n "$demo_src" ]; then
+	if [ -e "$bindir/.drift-demo.new" ] || [ -L "$bindir/.drift-demo.new" ]; then
+		remove "$bindir/.drift-demo.new" "/.drift-demo.new"
+	fi
+	run cp "$demo_src" "$bindir/.drift-demo.new"
+	run chmod 0755 "$bindir/.drift-demo.new"
+	run mv -f "$bindir/.drift-demo.new" "$bindir/drift-demo"
+	new_bins="$new_bins$bindir/drift-demo$tab"
+	ok "drift-demo → $(tilde "$bindir/drift-demo")" "drift-demo → $(tilde "$bindir/drift-demo")"
+fi
 if [ -n "${old_bins:-}" ]; then
 	saved_ifs=$IFS
 	IFS=$tab
@@ -568,7 +585,7 @@ if [ -n "${old_bins:-}" ]; then
 			if [ -f "$b_old" ]; then
 				bname_old=${b_old##*/}
 				case $bname_old in
-				drift | drift-pro | drift-enterprise | drift-ask-ui | drift-map-ui) remove "$b_old" "/$bname_old" ;;
+				drift | drift-pro | drift-enterprise | drift-ask-ui | drift-map-ui | drift-demo) remove "$b_old" "/$bname_old" ;;
 				esac
 			fi
 			;;
@@ -580,6 +597,10 @@ fi
 run mkdir -p "$data"
 remove "$data/example" /example
 run cp -R "$here/example" "$data/example"
+if [ -d "$here/verifier" ]; then
+	remove "$data/verifier" /verifier
+	run cp -R "$here/verifier" "$data/verifier"
+fi
 if [ -d "$here/bridges" ]; then
 	remove "$data/bridges" /bridges
 	run cp -R "$here/bridges" "$data/bridges"
@@ -588,6 +609,10 @@ fi
 if [ -d "$here/schemas" ]; then
 	remove "$data/schemas" /schemas
 	run cp -R "$here/schemas" "$data/schemas"
+fi
+if [ -d "$here/profiles" ]; then
+	remove "$data/profiles" /profiles
+	run cp -R "$here/profiles" "$data/profiles"
 fi
 if [ -d "$here/hooks" ]; then
 	run mkdir -p "$data/hooks"

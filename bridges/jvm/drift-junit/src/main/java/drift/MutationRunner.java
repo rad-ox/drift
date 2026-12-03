@@ -2,14 +2,11 @@ package drift;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.Files.*;
-import static drift.DriftViewChecks.badArg;
-import static drift.DriftViewChecks.badState;
-import static drift.DriftInternal.map;
+import static drift.DriftViewChecks.*;
 import static drift.Json.*;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
@@ -21,7 +18,6 @@ import org.junit.platform.launcher.core.*;
 
 /** Runs current then-value mutants in an isolated JUnit Platform pass. */
 public final class MutationRunner {
-    private static final String MANIFEST_VERSION = "version";
     private static final long MUTATION_BUDGET_FACTOR = 3;
     static final long MIN_MUTANT_NANOS = 250_000_000L;
 
@@ -31,434 +27,292 @@ public final class MutationRunner {
     public static void run(Path manifestFile, Path resolved, Path eventsDirectory, Path resultsDirectory,
             List<String> testClasspath) throws IOException {
         byte[] manifestBytes = readAllBytes(manifestFile);
-        Object value = read(manifestFile);
-        Map<String, Object> manifest = object(value, manifestFile.toString());
-        if (!Long.valueOf(1).equals(manifest.get(MANIFEST_VERSION))) {
-            throw badArg("mutation manifest version must be 1");
-        }
+        Map<String, Object> manifest = object(read(manifestFile), manifestFile.toString());
+        if (!Long.valueOf(1).equals(manifest.get("version"))) throw badArg("mutation manifest version must be 1");
         String manifestId = "sha256:" + sha256(manifestBytes);
         List<Target> targets = targets(manifest);
         List<TestMethod> inventory = testInventory(eventsDirectory);
-        List<CaseKey> cases = cases(targets);
+        List<CaseKey> cases = targets.stream().map(t -> new CaseKey(t.contract, t.caseId)).distinct()
+                .sorted(Comparator.comparing(CaseKey::contract).thenComparing(CaseKey::caseId)).toList();
 
-        ClassLoader previousLoader = Thread.currentThread().getContextClassLoader();
+        ClassLoader prevLoader = Thread.currentThread().getContextClassLoader();
         createDirectories(resultsDirectory);
         Path resultFile = resultsDirectory.resolve("results.jsonl");
         deleteIfExists(resultFile);
 
         List<String> records = new ArrayList<>();
-        try (URLClassLoader loader = classLoader(testClasspath, previousLoader)) {
+        try (URLClassLoader loader = classLoader(testClasspath, prevLoader)) {
             Map<String, List<TestMethod>> testsByCase = taggedTests(inventory, eventsDirectory, loader);
             Thread.currentThread().setContextClassLoader(loader);
             Drift.beginMutationRun(resolved);
             List<TestEngine> engines = new ArrayList<>();
-            for (TestEngine engine : ServiceLoader.load(TestEngine.class, loader)) {
-                engines.add(engine);
-            }
+            ServiceLoader.load(TestEngine.class, loader).forEach(engines::add);
             if (engines.isEmpty()) {
-                String junitEntries = testClasspath.stream().filter(p -> p.contains("junit")
-                        || p.contains("test-classes")).toList().toString();
                 throw new IOException("no JUnit TestEngine providers are visible; test classpath entries: "
-                        + junitEntries);
+                        + testClasspath.stream().filter(p -> p.contains("junit") || p.contains("test-classes")).toList());
             }
-            LauncherConfig launcherConfig = LauncherConfig.builder()
+            LauncherConfig cfg = LauncherConfig.builder()
                     .enableTestEngineAutoRegistration(false)
                     .enableTestExecutionListenerAutoRegistration(false)
-                    .addTestEngines(engines.toArray(TestEngine[]::new))
-                    .build();
-            Map<CaseKey, LauncherDiscoveryRequest> requestsByCase = new HashMap<>();
-
+                    .addTestEngines(engines.toArray(TestEngine[]::new)).build();
+            Map<CaseKey, LauncherDiscoveryRequest> reqs = new HashMap<>();
             Map<CaseKey, Control> controls = new HashMap<>();
             long controlNanos = 0;
             for (CaseKey key : cases) {
                 List<TestMethod> tests = testsByCase.getOrDefault(key.toString(), List.of());
-                if (tests.isEmpty()) {
-                    controls.put(key, new Control(false, 0));
-                    continue;
-                }
-                LauncherDiscoveryRequest request = discoveryRequest(tests);
-                requestsByCase.put(key, request);
-                Execution control = execute(request, launcherConfig);
-                boolean passed = control.passed(tests);
-                controls.put(key, new Control(passed, control.elapsedNanos));
-                controlNanos += control.elapsedNanos;
+                if (tests.isEmpty()) { controls.put(key, new Control(false, 0)); continue; }
+                LauncherDiscoveryRequest req = discoveryRequest(tests);
+                reqs.put(key, req);
+                Execution ctrl = execute(req, cfg);
+                controls.put(key, new Control(ctrl.passed(tests), ctrl.elapsedNanos));
+                controlNanos += ctrl.elapsedNanos;
             }
 
-            long batchBudgetBasis = batchBudgetBasisNanos(controlNanos, cases.size(), targets.size());
-            long mutationStart = System.nanoTime();
-            Map<Integer, Target> quarantinedTargets = new LinkedHashMap<>();
+            long batchBasis = batchBudgetBasisNanos(controlNanos, cases.size(), targets.size());
+            long start = System.nanoTime();
+            Map<Integer, Target> quarantined = new LinkedHashMap<>();
             for (int i = 0; i < targets.size(); i++) {
-                Target target = targets.get(i);
-                CaseKey key = new CaseKey(target.contract, target.caseId);
-                Control control = controls.getOrDefault(key, new Control(false, 0));
+                Target t = targets.get(i);
+                CaseKey key = new CaseKey(t.contract, t.caseId);
+                Control ctrl = controls.getOrDefault(key, new Control(false, 0));
                 String outcome;
-                if (!control.passed || controlNanos <= 0) {
-                    outcome = "inconclusive";
-                } else if (budgetExceeded(System.nanoTime() - mutationStart, batchBudgetBasis)) {
-                    outcome = "inconclusive";
-                    quarantinedTargets.put(i, target);
-                } else {
-                    List<TestMethod> caseTests = testsByCase.getOrDefault(key.toString(), List.of());
-                    LauncherDiscoveryRequest request = requestsByCase.get(key);
-                    Drift.setMutation(target.contract, target.caseId, target.path, target.after, target.rel);
-                    Execution mutated;
-                    try {
-                        mutated = execute(request, launcherConfig);
-                    } finally {
-                        Drift.clearMutation();
-                    }
-                    if (mutantBudgetExceeded(mutated.elapsedNanos, control.elapsedNanos)) {
-                        outcome = "inconclusive";
-                        quarantinedTargets.put(i, target);
-                    } else if (mutated.hasOtherFailure()) {
-                        outcome = "inconclusive";
-                    } else if (mutated.hasAssertionFailure()) {
-                        outcome = "killed";
-                    } else if (mutated.passed(caseTests)) {
-                        outcome = "survived";
-                    } else {
-                        outcome = "inconclusive";
-                    }
+                if (!ctrl.passed || controlNanos <= 0) outcome = "inconclusive";
+                else if (budgetExceeded(System.nanoTime() - start, batchBasis)) { outcome = "inconclusive"; quarantined.put(i, t); }
+                else {
+                    outcome = evalMutant(t, ctrl, testsByCase.getOrDefault(key.toString(), List.of()), reqs.get(key), cfg, quarantined, i);
                 }
-                records.add(eventLine(manifestId, target, outcome,
-                        control.passed ? "passed" : "failed"));
+                records.add(eventLine(manifestId, t, outcome, ctrl.passed ? "passed" : "failed"));
             }
-            for (Map.Entry<Integer, Target> entry : quarantinedTargets.entrySet()) {
-                int idx = entry.getKey();
-                Target target = entry.getValue();
-                CaseKey key = new CaseKey(target.contract, target.caseId);
-                Control control = controls.getOrDefault(key, new Control(false, 0));
-                if (!control.passed) {
-                    continue;
-                }
-                List<TestMethod> caseTests = testsByCase.getOrDefault(key.toString(), List.of());
-                LauncherDiscoveryRequest request = requestsByCase.get(key);
-                Drift.setMutation(target.contract, target.caseId, target.path, target.after, target.rel);
-                Execution retried;
-                try {
-                    retried = execute(request, launcherConfig);
-                } finally {
-                    Drift.clearMutation();
-                }
-                String retryOutcome;
-                if (mutantBudgetExceeded(retried.elapsedNanos, control.elapsedNanos)) {
-                    retryOutcome = "inconclusive";
-                } else if (retried.hasOtherFailure()) {
-                    retryOutcome = "inconclusive";
-                } else if (retried.hasAssertionFailure()) {
-                    retryOutcome = "killed";
-                } else if (retried.passed(caseTests)) {
-                    retryOutcome = "survived";
-                } else {
-                    retryOutcome = "inconclusive";
-                }
-                records.set(idx, eventLine(manifestId, target, retryOutcome,
-                        control.passed ? "passed" : "failed"));
+            for (var entry : quarantined.entrySet()) {
+                Target t = entry.getValue();
+                CaseKey key = new CaseKey(t.contract, t.caseId);
+                Control ctrl = controls.getOrDefault(key, new Control(false, 0));
+                if (!ctrl.passed) continue;
+                String outcome = evalMutant(t, ctrl, testsByCase.getOrDefault(key.toString(), List.of()), reqs.get(key), cfg, null, -1);
+                records.set(entry.getKey(), eventLine(manifestId, t, outcome, "passed"));
             }
         } finally {
             Drift.endMutationRun();
-            Thread.currentThread().setContextClassLoader(previousLoader);
+            Thread.currentThread().setContextClassLoader(prevLoader);
         }
-        writeString(resultFile, String.join("\n", records) + (records.isEmpty() ? "" : "\n"),
-                UTF_8);
+        writeString(resultFile, String.join("\n", records) + (records.isEmpty() ? "" : "\n"), UTF_8);
+    }
+
+    private static String evalMutant(Target t, Control ctrl, List<TestMethod> tests, LauncherDiscoveryRequest req,
+            LauncherConfig cfg, Map<Integer, Target> quarantine, int idx) {
+        Drift.setMutation(t.contract, t.caseId, t.path, t.after, t.rel);
+        Execution ex;
+        try { ex = execute(req, cfg); } finally { Drift.clearMutation(); }
+        if (mutantBudgetExceeded(ex.elapsedNanos, ctrl.elapsedNanos)) {
+            if (quarantine != null) quarantine.put(idx, t);
+            return "inconclusive";
+        }
+        if (ex.hasOtherFailure()) return "inconclusive";
+        if (ex.hasAssertionFailure()) return "killed";
+        return ex.passed(tests) ? "survived" : "inconclusive";
     }
 
     private static List<Target> targets(Map<String, Object> manifest) {
-        List<?> contractValues = list(manifest.get("contracts"), "contracts");
-        List<Target> targets = new ArrayList<>();
-        for (Object contractValue : contractValues) {
-            Map<String, Object> contract = object(contractValue, "contracts[]");
-            String id = string(contract.get("id"), "contracts[].id");
-            String digest = string(contract.get("digest"), "contracts[].digest");
-            for (Object mutantValue : list(contract.get("mutants"), "mutants")) {
-                Map<String, Object> mutant = object(mutantValue, "mutants[]");
-                Map<String, Object> rel = mutant.get("rel") instanceof Map<?, ?> ? object(mutant.get("rel"), "mutants[].rel") : null;
-                targets.add(new Target(
-                        string(mutant.get("id"), "mutants[].id"),
-                        id,
-                        digest,
-                        string(mutant.get("case"), "mutants[].case"),
-                        string(mutant.get("path"), "mutants[].path"),
-                        mutant.get("after"),
-                        rel));
+        List<Target> out = new ArrayList<>();
+        for (Object cv : arr(manifest.get("contracts"), "contracts")) {
+            Map<String, Object> c = object(cv, "contracts[]");
+            String id = string(c.get("id"), "contracts[].id"), dig = string(c.get("digest"), "contracts[].digest");
+            for (Object mv : arr(c.get("mutants"), "mutants")) {
+                Map<String, Object> m = object(mv, "mutants[]");
+                Map<String, Object> rel = m.get("rel") instanceof Map<?, ?> ? object(m.get("rel"), "mutants[].rel") : null;
+                out.add(new Target(string(m.get("id"), "mutants[].id"), id, dig,
+                        string(m.get("case"), "mutants[].case"), string(m.get("path"), "mutants[].path"), m.get("after"), rel));
             }
         }
-        targets.sort(Comparator.comparing(Target::contract).thenComparing(Target::id));
-        return List.copyOf(targets);
+        out.sort(Comparator.comparing(Target::contract).thenComparing(Target::id));
+        return List.copyOf(out);
     }
 
-    private static List<CaseKey> cases(List<Target> targets) {
-        return targets.stream().map(t -> new CaseKey(t.contract, t.caseId)).distinct()
-                .sorted(Comparator.comparing(CaseKey::contract).thenComparing(CaseKey::caseId)).toList();
+    private static String[] splitTestId(String val) {
+        int h = val.indexOf('#');
+        if (h <= 0 || h + 1 >= val.length()) return null;
+        String m = val.substring(h + 1);
+        int inv = m.indexOf('[');
+        return new String[] {val.substring(0, h), inv >= 0 ? m.substring(0, inv) : m};
     }
 
-    private static List<TestMethod> testInventory(Path eventsDirectory) throws IOException {
-        if (!isDirectory(eventsDirectory)) {
-            return List.of();
-        }
+    private static List<TestMethod> testInventory(Path eventsDir) throws IOException {
+        if (!isDirectory(eventsDir)) return List.of();
         List<Path> sidecars;
-        try (var paths = Files.list(eventsDirectory)) {
-            sidecars = paths.filter(p -> p.getFileName().toString().endsWith(".meta.json"))
-                    .sorted().toList();
-        }
+        try (var ps = list(eventsDir)) { sidecars = ps.filter(p -> p.getFileName().toString().endsWith(".meta.json")).sorted().toList(); }
         Map<String, TestMethod> methods = new TreeMap<>();
-        for (Path sidecar : sidecars) {
-            Map<String, Object> inventory = object(read(sidecar), sidecar.toString());
-            for (Object entry : list(inventory.get("tests"), sidecar + ".tests")) {
-                String value = string(entry, sidecar + ".tests[]");
-                int hash = value.indexOf('#');
-                if (hash <= 0 || hash + 1 >= value.length()) {
-                    throw badArg(sidecar + " has an invalid tagged test " + value);
-                }
-                String className = value.substring(0, hash);
-                String methodName = value.substring(hash + 1);
-                int invocation = methodName.indexOf('[');
-                if (invocation >= 0) {
-                    methodName = methodName.substring(0, invocation);
-                }
-                methods.put(className + "#" + methodName, new TestMethod(className, methodName, true));
+        for (Path sc : sidecars) {
+            Map<String, Object> inv = object(read(sc), sc.toString());
+            for (Object entry : arr(inv.get("tests"), sc + ".tests")) {
+                String v = string(entry, sc + ".tests[]");
+                String[] parts = splitTestId(v);
+                if (parts == null) throw badArg(sc + " has an invalid tagged test " + v);
+                methods.put(parts[0] + "#" + parts[1], new TestMethod(parts[0], parts[1], true));
             }
         }
         return List.copyOf(methods.values());
     }
 
-    private static Map<String, List<TestMethod>> taggedTests(List<TestMethod> inventory,
-            Path eventsDirectory, ClassLoader loader) throws IOException {
-        Map<String, List<TestMethod>> result = new HashMap<>();
-        Map<String, Class<?>> loadedClasses = new HashMap<>();
-        for (TestMethod test : inventory) {
-            Class<?> testClass = loadedClasses.get(test.className);
-            if (testClass == null) {
-                try {
-                    testClass = Class.forName(test.className, false, loader);
-                    loadedClasses.put(test.className, testClass);
-                } catch (ClassNotFoundException e) {
-                    throw new IOException("tagged test class is missing from the test classpath: " + test.className, e);
-                }
+    private static Map<String, List<TestMethod>> taggedTests(List<TestMethod> inv, Path eventsDir, ClassLoader loader)
+            throws IOException {
+        Map<String, List<TestMethod>> out = new HashMap<>();
+        Map<String, Class<?>> loaded = new HashMap<>();
+        for (TestMethod t : inv) {
+            Class<?> cls = loaded.get(t.className);
+            if (cls == null) {
+                try { cls = Class.forName(t.className, false, loader); loaded.put(t.className, cls); }
+                catch (ClassNotFoundException e) { throw new IOException("tagged test class is missing from the test classpath: " + t.className, e); }
             }
-            Method method = findMethod(testClass, test.methodName);
-            DriftCase tag = method.getAnnotation(DriftCase.class);
-            if (tag == null) {
-                continue;
-            }
-            TestMethod resolved = new TestMethod(test.className, test.methodName, method.getParameterCount() == 0);
-            for (String caseId : tag.cases()) {
-                result.computeIfAbsent(new CaseKey(tag.contract(), caseId).toString(),
-                        ignored -> new ArrayList<>()).add(resolved);
-            }
+            Method m = findMethod(cls, t.methodName);
+            DriftCase tag = m.getAnnotation(DriftCase.class);
+            if (tag == null) continue;
+            TestMethod res = new TestMethod(t.className, t.methodName, m.getParameterCount() == 0);
+            for (String cid : tag.cases()) out.computeIfAbsent(new CaseKey(tag.contract(), cid).toString(), k -> new ArrayList<>()).add(res);
         }
-        if (isDirectory(eventsDirectory)) {
-            try (var paths = Files.list(eventsDirectory)) {
-                for (Path evFile : paths.filter(p -> p.getFileName().toString().endsWith(".jsonl")).sorted().toList()) {
-                    for (String line : readAllLines(evFile, UTF_8)) {
-                        String trimmed = line.trim();
-                        if (trimmed.isEmpty()) continue;
+        if (isDirectory(eventsDir)) {
+            try (var ps = list(eventsDir)) {
+                for (Path f : ps.filter(p -> p.getFileName().toString().endsWith(".jsonl")).sorted().toList()) {
+                    for (String line : readAllLines(f, UTF_8)) {
+                        String tr = line.trim();
+                        if (tr.isEmpty()) continue;
                         try {
-                            Map<String, Object> ev = object(parse(trimmed), evFile.toString());
+                            Map<String, Object> ev = object(parse(tr), f.toString());
                             if (!(ev.get("contract") instanceof String cid) || !(ev.get("test") instanceof String tid)) continue;
-                            int hash = tid.indexOf('#');
-                            if (hash <= 0 || hash + 1 >= tid.length()) continue;
-                            String cls = tid.substring(0, hash);
-                            String mth = tid.substring(hash + 1);
-                            int inv = mth.indexOf('[');
-                            if (inv >= 0) mth = mth.substring(0, inv);
-                            Class<?> loaded = loadedClasses.get(cls);
-                            if (loaded == null) {
-                                loaded = Class.forName(cls, false, loader);
-                                loadedClasses.put(cls, loaded);
-                            }
-                            TestMethod tm = new TestMethod(cls, mth, hasZeroArgMethod(loaded, mth));
+                            String[] parts = splitTestId(tid);
+                            if (parts == null) continue;
+                            Class<?> cls = loaded.get(parts[0]);
+                            if (cls == null) { cls = Class.forName(parts[0], false, loader); loaded.put(parts[0], cls); }
+                            TestMethod tm = new TestMethod(parts[0], parts[1], hasZeroArgMethod(cls, parts[1]));
                             if (ev.get("cases") instanceof List<?> cs) {
-                                for (Object cObj : cs) {
-                                    if (cObj instanceof String cStr && !cStr.isBlank()) {
-                                        result.computeIfAbsent(new CaseKey(cid, cStr).toString(), ignored -> new ArrayList<>()).add(tm);
-                                    }
+                                for (Object c : cs) if (c instanceof String s && !s.isBlank()) {
+                                    out.computeIfAbsent(new CaseKey(cid, s).toString(), k -> new ArrayList<>()).add(tm);
                                 }
                             }
-                        } catch (RuntimeException | ClassNotFoundException ignored) {
-                        }
+                        } catch (RuntimeException | ClassNotFoundException ignored) {}
                     }
                 }
             }
         }
-        result.replaceAll((key, methods) -> methods.stream().distinct()
-                .sorted(Comparator.comparing(TestMethod::id)).toList());
-        return result;
+        out.replaceAll((k, ms) -> ms.stream().distinct().sorted(Comparator.comparing(TestMethod::id)).toList());
+        return out;
     }
 
-    private static boolean hasZeroArgMethod(Class<?> testClass, String name) {
-        for (Class<?> cur = testClass; cur != null; cur = cur.getSuperclass()) {
-            for (Method m : cur.getDeclaredMethods()) {
-                if (m.getName().equals(name) && m.getParameterCount() == 0) {
-                    return true;
-                }
-            }
+    private static boolean hasZeroArgMethod(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) if (m.getName().equals(name) && m.getParameterCount() == 0) return true;
         }
         return false;
     }
 
-    private static Method findMethod(Class<?> testClass, String name) throws IOException {
-        for (Class<?> current = testClass; current != null; current = current.getSuperclass()) {
-            for (Method method : current.getDeclaredMethods()) {
-                if (method.getName().equals(name) && method.getAnnotation(DriftCase.class) != null) {
-                    return method;
-                }
-            }
+    private static Method findMethod(Class<?> cls, String name) throws IOException {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) if (m.getName().equals(name) && m.getAnnotation(DriftCase.class) != null) return m;
         }
-        throw new IOException("tagged test method is missing or untagged: " + testClass.getName() + "#" + name);
+        throw new IOException("tagged test method is missing or untagged: " + cls.getName() + "#" + name);
     }
 
     private static LauncherDiscoveryRequest discoveryRequest(List<TestMethod> tests) {
-        List<org.junit.platform.engine.DiscoverySelector> selectors = new ArrayList<>(tests.size());
+        List<DiscoverySelector> sels = new ArrayList<>(tests.size());
         for (TestMethod t : tests) {
-            selectors.add(t.zeroArg ? DiscoverySelectors.selectMethod(t.className, t.methodName) : DiscoverySelectors.selectClass(t.className));
+            sels.add(t.zeroArg ? DiscoverySelectors.selectMethod(t.className, t.methodName) : DiscoverySelectors.selectClass(t.className));
         }
-        return LauncherDiscoveryRequestBuilder.request()
-                .selectors(selectors)
-                .configurationParameter("junit.jupiter.execution.parallel.enabled", "false")
-                .build();
+        return LauncherDiscoveryRequestBuilder.request().selectors(sels)
+                .configurationParameter("junit.jupiter.execution.parallel.enabled", "false").build();
     }
 
-    private static Execution execute(LauncherDiscoveryRequest request, LauncherConfig launcherConfig) {
-        if (request == null) {
-            return new Execution(Map.of(), 0);
-        }
+    private static Execution execute(LauncherDiscoveryRequest req, LauncherConfig cfg) {
+        if (req == null) return new Execution(Map.of(), 0);
         long start = System.nanoTime();
-        Launcher launcher = LauncherFactory.create(launcherConfig);
-        ResultListener listener = new ResultListener();
-        try {
-            launcher.execute(request, new DriftListener(), listener);
-        } finally {
-            Drift.clearMutation();
-        }
-        return new Execution(listener.results, System.nanoTime() - start);
+        ResultListener rl = new ResultListener();
+        try { LauncherFactory.create(cfg).execute(req, new DriftListener(), rl); } finally { Drift.clearMutation(); }
+        return new Execution(rl.results, System.nanoTime() - start);
     }
 
-    private static URLClassLoader classLoader(List<String> classpath, ClassLoader parent) throws IOException {
-        List<URL> urls = new ArrayList<>();
-        for (String path : classpath) {
-            urls.add(Path.of(path).toAbsolutePath().normalize().toUri().toURL());
-        }
+    private static URLClassLoader classLoader(List<String> cp, ClassLoader parent) throws IOException {
+        List<URL> urls = new ArrayList<>(cp.size());
+        for (String p : cp) urls.add(Path.of(p).toAbsolutePath().normalize().toUri().toURL());
         return new URLClassLoader(urls.toArray(URL[]::new), parent);
     }
 
-    private static String eventLine(String manifest, Target target, String outcome, String control) {
-        StringBuilder line = new StringBuilder("{");
-        field(line, "manifest", manifest).append(',');
-        field(line, "contract", target.contract).append(',');
-        field(line, "digest", target.digest).append(',');
-        field(line, "mutant", target.id).append(',');
-        field(line, "case", target.caseId).append(',');
-        field(line, "outcome", outcome).append(',');
-        field(line, "control", control);
-        return line.append('}').toString();
+    private static String eventLine(String manifest, Target t, String outcome, String control) {
+        StringBuilder b = new StringBuilder("{");
+        field(b, "manifest", manifest).append(',');
+        field(b, "contract", t.contract).append(',');
+        field(b, "digest", t.digest).append(',');
+        field(b, "mutant", t.id).append(',');
+        field(b, "case", t.caseId).append(',');
+        field(b, "outcome", outcome).append(',');
+        return field(b, "control", control).append('}').toString();
     }
 
     private static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw badState("SHA-256 is unavailable", e);
-        }
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (NoSuchAlgorithmException e) { throw badState("SHA-256 is unavailable", e); }
     }
 
-    static boolean budgetExceeded(long mutationNanos, long controlNanos) {
-        if (mutationNanos < 0 || controlNanos <= 0) {
-            return true;
-        }
-        long budget = controlNanos > Long.MAX_VALUE / MUTATION_BUDGET_FACTOR
-                ? Long.MAX_VALUE : controlNanos * MUTATION_BUDGET_FACTOR;
-        return mutationNanos >= budget;
+    static boolean budgetExceeded(long mutNs, long ctrlNs) {
+        if (mutNs < 0 || ctrlNs <= 0) return true;
+        return mutNs >= (ctrlNs > Long.MAX_VALUE / MUTATION_BUDGET_FACTOR ? Long.MAX_VALUE : ctrlNs * MUTATION_BUDGET_FACTOR);
     }
 
-    static boolean mutantBudgetExceeded(long mutantElapsedNanos, long caseControlNanos) {
-        if (mutantElapsedNanos < 0 || caseControlNanos <= 0) {
-            return true;
-        }
-        long scaled = caseControlNanos > Long.MAX_VALUE / MUTATION_BUDGET_FACTOR
-                ? Long.MAX_VALUE : caseControlNanos * MUTATION_BUDGET_FACTOR;
-        long budget = Math.max(MIN_MUTANT_NANOS, scaled);
-        return mutantElapsedNanos >= budget;
+    static boolean mutantBudgetExceeded(long mutNs, long ctrlNs) {
+        if (mutNs < 0 || ctrlNs <= 0) return true;
+        long scaled = ctrlNs > Long.MAX_VALUE / MUTATION_BUDGET_FACTOR ? Long.MAX_VALUE : ctrlNs * MUTATION_BUDGET_FACTOR;
+        return mutNs >= Math.max(MIN_MUTANT_NANOS, scaled);
     }
 
-    static long batchBudgetBasisNanos(long totalControlNanos, int caseCount, int mutantCount) {
-        if (totalControlNanos <= 0) {
-            return 0;
-        }
-        long meanCaseNanos = caseCount > 0 ? Math.max(1L, totalControlNanos / caseCount) : totalControlNanos;
-        long scaledBasis = mutantCount > 0 && meanCaseNanos > Long.MAX_VALUE / mutantCount
-                ? Long.MAX_VALUE : meanCaseNanos * Math.max(1, mutantCount);
-        long minBasis = mutantCount > 0 ? (MIN_MUTANT_NANOS / MUTATION_BUDGET_FACTOR) * mutantCount : totalControlNanos;
-        return Math.max(totalControlNanos, Math.max(scaledBasis, minBasis));
+    static long batchBudgetBasisNanos(long totalCtrlNs, int cases, int mutants) {
+        if (totalCtrlNs <= 0) return 0;
+        long mean = cases > 0 ? Math.max(1L, totalCtrlNs / cases) : totalCtrlNs;
+        long scaled = mutants > 0 && mean > Long.MAX_VALUE / mutants ? Long.MAX_VALUE : mean * Math.max(1, mutants);
+        long minBasis = mutants > 0 ? (MIN_MUTANT_NANOS / MUTATION_BUDGET_FACTOR) * mutants : totalCtrlNs;
+        return Math.max(totalCtrlNs, Math.max(scaled, minBasis));
     }
 
-    private static Map<String, Object> object(Object value, String where) {
-        if (value instanceof Map<?, ?> map) {
-            Map<String, Object> result = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (!(entry.getKey() instanceof String key)) {
-                    throw badArg(where + " has a non-string key");
-                }
-                result.put(key, entry.getValue());
+    private static Map<String, Object> object(Object v, String where) {
+        if (v instanceof Map<?, ?> map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (var e : map.entrySet()) {
+                if (!(e.getKey() instanceof String k)) throw badArg(where + " has a non-string key");
+                out.put(k, e.getValue());
             }
-            return result;
+            return out;
         }
         throw badArg(where + " is not a JSON object");
     }
 
-    private static List<?> list(Object value, String where) {
-        if (value instanceof List<?> list) {
-            return list;
-        }
+    private static List<?> arr(Object v, String where) {
+        if (v instanceof List<?> l) return l;
         throw badArg(where + " is not a JSON array");
     }
 
-    private static String string(Object value, String where) {
-        if (value instanceof String text && !text.isBlank()) {
-            return text;
-        }
+    private static String string(Object v, String where) {
+        if (v instanceof String s && !s.isBlank()) return s;
         throw badArg(where + " is not a non-empty string");
     }
 
     private record Target(String id, String contract, String digest, String caseId, String path, Object after, Map<String, Object> rel) {}
-
-    private record TestMethod(String className, String methodName, boolean zeroArg) {
-        String id() {
-            return className + "#" + methodName;
-        }
-    }
-
-    private record CaseKey(String contract, String caseId) {
-        public String toString() {
-            return contract + "\u0000" + caseId;
-        }
-    }
-
+    private record TestMethod(String className, String methodName, boolean zeroArg) { String id() { return className + "#" + methodName; } }
+    private record CaseKey(String contract, String caseId) { public String toString() { return contract + "\0" + caseId; } }
     private record Control(boolean passed, long elapsedNanos) {}
 
     private record Execution(Map<String, List<TestExecutionResult>> results, long elapsedNanos) {
+        private static boolean isAssertionFail(TestExecutionResult r) {
+            return r.getStatus() == TestExecutionResult.Status.FAILED && r.getThrowable().orElse(null) instanceof AssertionError;
+        }
+
         boolean passed(List<TestMethod> tests) {
-            for (TestMethod test : tests) {
-                List<TestExecutionResult> outcomes = results.get(test.id());
-                if (outcomes == null || outcomes.isEmpty()
-                        || outcomes.stream().anyMatch(r -> r.getStatus() != TestExecutionResult.Status.SUCCESSFUL)) {
-                    return false;
-                }
+            for (TestMethod t : tests) {
+                var os = results.get(t.id());
+                if (os == null || os.isEmpty() || os.stream().anyMatch(r -> r.getStatus() != TestExecutionResult.Status.SUCCESSFUL)) return false;
             }
             return true;
         }
 
-        boolean hasAssertionFailure() {
-            return results.values().stream().flatMap(List::stream)
-                    .anyMatch(r -> r.getStatus() == TestExecutionResult.Status.FAILED
-                            && r.getThrowable().orElse(null) instanceof AssertionError);
-        }
-
+        boolean hasAssertionFailure() { return results.values().stream().flatMap(List::stream).anyMatch(Execution::isAssertionFail); }
         boolean hasOtherFailure() {
             return results.values().stream().flatMap(List::stream)
-                    .anyMatch(r -> r.getStatus() != TestExecutionResult.Status.SUCCESSFUL
-                            && !(r.getStatus() == TestExecutionResult.Status.FAILED
-                                    && r.getThrowable().orElse(null) instanceof AssertionError));
+                    .anyMatch(r -> r.getStatus() != TestExecutionResult.Status.SUCCESSFUL && !isAssertionFail(r));
         }
     }
 
@@ -466,42 +320,19 @@ public final class MutationRunner {
         private TestPlan plan;
         private final Map<String, List<TestExecutionResult>> results = new TreeMap<>();
 
-        @Override
-        public void testPlanExecutionStarted(TestPlan plan) {
-            this.plan = plan;
+        @Override public void testPlanExecutionStarted(TestPlan plan) { this.plan = plan; }
+        @Override public void executionSkipped(TestIdentifier id, String reason) {
+            if (id.isTest()) add(id, TestExecutionResult.aborted(new IllegalStateException("test skipped: " + reason)));
         }
+        @Override public void executionFinished(TestIdentifier id, TestExecutionResult r) { if (id.isTest()) add(id, r); }
 
-        @Override
-        public void executionSkipped(TestIdentifier id, String reason) {
-            if (id.isTest()) {
-                add(id, TestExecutionResult.aborted(new IllegalStateException("test skipped: " + reason)));
-            }
-        }
-
-        @Override
-        public void executionFinished(TestIdentifier id, TestExecutionResult result) {
-            if (id.isTest()) {
-                add(id, result);
-            }
-        }
-
-        private void add(TestIdentifier id, TestExecutionResult result) {
-            String method = methodId(id, plan);
-            if (method != null) {
-                results.computeIfAbsent(method, ignored -> new ArrayList<>()).add(result);
-            }
-        }
-
-        private static String methodId(TestIdentifier id, TestPlan plan) {
-            TestIdentifier current = id;
-            while (current != null) {
-                TestSource source = current.getSource().orElse(null);
-                if (source instanceof MethodSource method) {
-                    return method.getClassName() + "#" + method.getMethodName();
+        private void add(TestIdentifier id, TestExecutionResult r) {
+            for (TestIdentifier cur = id; cur != null; cur = plan.getParent(cur).orElse(null)) {
+                if (cur.getSource().orElse(null) instanceof MethodSource ms) {
+                    results.computeIfAbsent(ms.getClassName() + "#" + ms.getMethodName(), k -> new ArrayList<>()).add(r);
+                    return;
                 }
-                current = plan.getParent(current).orElse(null);
             }
-            return null;
         }
     }
 }

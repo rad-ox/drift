@@ -11,6 +11,17 @@ from typing import Any
 
 _OPS = {"eq", "min", "max", "in", "not_in", "contains", "len", "prefix", "suffix", "keys", "peer", "series", "tol", "convert_from", "exact_scale"}
 _ABS = object()
+_I64_MIN, _I64_MAX, _U64_MAX = -(1 << 63), (1 << 63) - 1, (1 << 64) - 1
+
+
+class _U64(int):
+    pass
+
+
+class _F32(float):
+    pass
+
+
 _d = lambda x: D(repr(x)) if isinstance(x, float) else D(x)
 _nm = lambda x: isinstance(x, (int, float, D)) and not isinstance(x, bool)
 _dec_scale = lambda d: (-d.as_tuple().exponent if isinstance(d.as_tuple().exponent, int) and d.as_tuple().exponent < 0 else 0)
@@ -20,18 +31,25 @@ def _ob(v: Any) -> Any:
     if isinstance(v, list):
         return [_ob(x) for x in v]
     if not isinstance(v, dict):
+        if isinstance(v, int) and not isinstance(v, bool) and not (_I64_MIN <= v <= _I64_MAX):
+            raise ValueError("i64")
         return v
     if "$t" in v:
         t, x = v["$t"], v.get("v")
         if t in ("absent", "null"):
             return _ABS if t == "absent" else None
         if t in ("i64", "u64"):
-            n = int(x) if isinstance(x, (int, str)) and not isinstance(x, bool) else int("x")
-            if not (-2**63 if t == "i64" else 0) <= n < (2**63 if t == "i64" else 2**64):
+            if isinstance(x, int) and not isinstance(x, bool) and not (_I64_MIN <= x <= _I64_MAX):
                 raise ValueError(t)
-            return n
-        if t == "dec" and isinstance(x, str) and re.fullmatch(r"[+-]?(?=\.?\d)\d*\.?\d*", x.strip()):
-            return D(x.strip())
+            n = int(x) if isinstance(x, (int, str)) and not isinstance(x, bool) else int("x")
+            if not (_I64_MIN if t == "i64" else 0) <= n <= (_I64_MAX if t == "i64" else _U64_MAX):
+                raise ValueError(t)
+            return _U64(n) if t == "u64" else n
+        if t == "dec" and isinstance(x, str) and re.fullmatch(r"[+-]?(?=\.?\d)\d*\.?\d*", s := x.strip()):
+            coeff = int(s.replace(".", ""))
+            if not (_I64_MIN <= coeff <= _I64_MAX):
+                raise ValueError("dec")
+            return D(s)
         if t in ("f32", "f64"):
             if "bits" in v:
                 bs = v["bits"]
@@ -41,7 +59,8 @@ def _ob(v: Any) -> Any:
                 if not re.fullmatch(r"[0-9a-fA-F]{1," + ("8" if t == "f32" else "16") + r"}", hs):
                     raise ValueError(t)
                 nbytes = 4 if t == "f32" else 8
-                return struct.unpack(">f" if t == "f32" else ">d", int(hs, 16).to_bytes(nbytes, "big"))[0]
+                val = struct.unpack(">f" if t == "f32" else ">d", int(hs, 16).to_bytes(nbytes, "big"))[0]
+                return _F32(val) if t == "f32" else val
             if "v" not in v or isinstance(x, bool):
                 raise ValueError(t)
             if isinstance(x, str):
@@ -58,14 +77,16 @@ def _ob(v: Any) -> Any:
                 else:
                     f = float(x)
             elif isinstance(x, (int, float)):
+                if isinstance(x, int) and not (_I64_MIN <= x <= _I64_MAX):
+                    raise ValueError(t)
                 f = float(x)
             else:
                 raise ValueError(t)
             if t == "f32":
                 try:
-                    return struct.unpack(">f", struct.pack(">f", f))[0]
+                    return _F32(struct.unpack(">f", struct.pack(">f", f))[0])
                 except OverflowError:
-                    return math.copysign(math.inf, f)
+                    return _F32(math.copysign(math.inf, f))
             return f
         if t == "bytes":
             return bytes.fromhex(x)
@@ -167,6 +188,20 @@ def _contains(cont: Any, o: Any, exact_scale: bool) -> bool:
     return False
 
 
+def _obs_eq(a: Any, b: Any, exact_scale: bool) -> bool:
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return not (math.isnan(a) or math.isnan(b)) and a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
+    if isinstance(a, D):
+        return not (a.is_nan() or b.is_nan()) and a == b and (not exact_scale or _dec_scale(a) == _dec_scale(b))
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_obs_eq(x, y, exact_scale) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_obs_eq(a[k], b[k], exact_scale) for k in a)
+    return a == b
+
+
 def _linear_peer(o: Any, add_refs: list[str], sub_refs: list[str], g: Any, has_tol: bool, tol: tuple[Any, Any]) -> bool:
     if not _nm(o) or _d(o).is_nan():
         return False
@@ -177,8 +212,8 @@ def _linear_peer(o: Any, add_refs: list[str], sub_refs: list[str], g: Any, has_t
             if po is _ABS or not _nm(po) or _d(po).is_nan():
                 return False
             dst.append(po)
-    if not has_tol and type(o) is int:
-        return all(type(x) is int for x in (*adds, *subs)) and o == sum(adds) - sum(subs)
+    if not has_tol and type(o) in (int, _U64):
+        return all(type(x) is type(o) for x in (*adds, *subs)) and o == sum(adds) - sum(subs)
     if not has_tol and isinstance(o, D):
         return all(isinstance(x, D) for x in (*adds, *subs)) and o == sum(adds, D(0)) - sum(subs, D(0))
     obs_n, s_tot, mag = float(o), 0.0, 0.0
@@ -212,10 +247,7 @@ def _peer(pm: dict[str, Any], o: Any, g: Any, has_tol: bool = False, tol: tuple[
             a, b = _obs_float(o), _obs_float(po)
             if not abs(a - b) <= tol[0] + tol[1] * abs(b):
                 return False
-        elif _nm(o) and _nm(po):
-            if _d(o) != _d(po) or (exact_scale and isinstance(o, D) and isinstance(po, D) and _dec_scale(o) != _dec_scale(po)):
-                return False
-        elif o != po:
+        elif not _obs_eq(o, po, exact_scale):
             return False
     if "sum" in pm:
         if not isinstance(pm["sum"], list) or not _linear_peer(o, pm["sum"], [], g, has_tol, tol):
@@ -334,7 +366,7 @@ def _judge(c: dict[str, Any], cid: str, e: Any, dec: Any = None) -> str:
         for k in {*th, *cx["proj"]}:
             peers[f"then.{k}"] = peers[k] = at(k)
     rs = {_cl(n, at(k), ptr(k), pres, cx["units"], cx["unit"].get(k, ""), lambda r: peers.get(r, _ABS)) for k, n in th.items()}
-    if not has_fr and isinstance(cw, list) and any(not wp(w) for w in cx["w"]):
+    if not has_fr and isinstance(cw, list) and any(not wp(w) for w in cx.get("sw", cx["w"])):
         rs.add("inconclusive")
     return "violated" if "violated" in rs else ("inconclusive" if "inconclusive" in rs else "passed")
 

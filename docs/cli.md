@@ -13,18 +13,18 @@
 
 | Command | Tier | Synopsis |
 |---|---|---|
-| [`drift check`](#drift-check) | **Free** | `drift check <file\|dir>... [--profiles DIR] [--json]` |
+| [`drift check`](#drift-check) | **Free** | `drift check <file\|dir>... [--profiles DIR] [--json \| --as text\|json\|diagnostics] [--stdin --stdin-path FILE]` |
 | [`drift status`](#drift-status) | **Free** | `drift status [<file\|dir>...] [--events FILE\|DIR...] [--profiles DIR] [--config FILE] [--json \| --as summary]` |
 | [`drift show`](#drift-show) | **Free** | `drift show [<file\|dir>...] [--as json\|text\|md] [--out DIR] [--profiles DIR]` |
 | [`drift export`](#drift-export) | **Free** | `drift export views [<file\|dir>...] --out DIR [--profiles DIR]` |
-| [`drift fmt`](#drift-fmt) | **Free** | `drift fmt <file\|dir>... [--check] [--sync-vocab] [--profiles DIR]` |
+| [`drift fmt`](#drift-fmt) | **Free** | `drift fmt <file\|dir>... [--check] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR]` |
 | [`drift diff`](#drift-diff) | **Free** | `drift diff <a\|ref\|approved> <b> [--json]` |
 | [`drift approve`](#drift-approve) | **Free** | `drift approve <file\|dir>... --by OWNER [--at TIME] [--pin-sources] [--profiles DIR]` |
 | [`drift explain`](#drift-explain) | **Free** | `drift explain <code>` |
 | [`drift version`](#drift-version) | **Free** | `drift version` |
 | [`drift review`](#drift-review) | **Free** | `drift review <file\|dir>... [--brief] [--base <file\|dir\|ref> [--delta]] [--upstream FILE\|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE\|DIR...] [--as json\|md\|summary]` |
 | [`drift new`](#drift-new) | **Free** | `drift new <file> [--profile REF] [--from FILE \| --openapi FILE \| --from-upstream FILE\|DIR [--resource RES] \| --from-recall ID] [--code PATH...] [--intent TEXT] [--profiles DIR]` |
-| [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--observed] [--taplo]` |
+| [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--bound] [--taplo]` |
 | [`drift case`](#drift-case) | **Free** | `drift case add <file> [<id>] [--case ID --ask TEXT [--blocks PHASE] \| --from-intent] [--profiles DIR]` |
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
@@ -35,6 +35,7 @@
 | [`drift doctor`](#drift-doctor) | **Free** | `drift doctor [<dir>] [--json]` |
 | [`drift hook`](#drift-hook) | **Free** | `drift hook <session\|prompt\|stop\|notify>` |
 | [`drift completion`](#drift-completion) | **Free** | `drift completion <bash\|zsh\|fish\|pwsh>` |
+| [`drift lsp`](#drift-lsp) | **Free** | `drift lsp [--stdio] [--worker OP --root DIR... --path FILE --line N --char N --query TEXT]` |
 | [`drift select`](#drift-select) | **Pro** | `drift select [<base>] <file\|dir> --events FILE\|DIR... [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE] [--changed-root DIR] [--upstream-base FILE\|DIR [--upstream FILE\|DIR...]] [--area DIR] [--profiles DIR] [--files] [--explain] [--json]` |
 | [`drift impact`](#drift-impact) | **Pro** | `drift impact [<file\|dir\|code>...] [--resource RES...] [--writes RES...] [--reads RES...] [--code PATH...] [--source TEXT...] [--surface TEXT...] [--profile REF...] [--owner OWNER...] [--query TEXT...] [--top N] [--toc] [--transitive] [--depth N] [--upstream FILE\|DIR...] [--profiles DIR] [--json]` |
 | [`drift plan`](#drift-plan) | **Pro** | `drift plan [<file\|dir>...] [--events FILE\|DIR...] [--pack GROUP\|ready\|all\|speculative] [--overlaps compact\|pairs] [--staffing FILE] [--upstream FILE\|DIR...] [--verify-slice FILE --base REF [--head REF] [--frozen GLOB...]] [--profiles DIR] [--json]` |
@@ -54,13 +55,15 @@
 **Tier:** Free
 
 ```text
-drift check <file|dir>... [--profiles DIR] [--json] [--help | -h]
+drift check <file|dir>... [--profiles DIR] [--json | --as text|json|diagnostics] [--stdin --stdin-path FILE] [--help | -h]
 
 Options:
-  --profiles DIR   profile directory (default: nearest .drift/profiles)
-  --json           print JSON instead of text
-  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
-  --as FORMAT      output: text or json
+  --profiles DIR     profile directory (default: nearest .drift/profiles)
+  --json             print JSON instead of text
+  --as FORMAT        output: text, json or diagnostics
+  --stdin            read TOML buffer from stdin (requires --stdin-path)
+  --stdin-path FILE  logical file path for --stdin buffer
+  --state-dir DIR    keep area state in DIR outside the repository (shadow mode)
 
 Exit status:
   0  success
@@ -152,14 +155,16 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift fmt <file|dir>... [--check] [--sync-vocab] [--profiles DIR] [--help | -h]
+drift fmt <file|dir>... [--check] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR] [--help | -h]
 
 Options:
-  --check          report files that need formatting, change nothing
-  --diff           print unified diff of formatting changes without writing
-  --sync-vocab     sync the profile vocabulary into the contracts
-  --profiles DIR   profile directory (default: nearest .drift/profiles)
-  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+  --check            report files that need formatting, change nothing
+  --diff             print unified diff of formatting changes without writing
+  --sync-vocab       sync the profile vocabulary into the contracts
+  --stdin            format TOML buffer from stdin to stdout without writing disk
+  --stdin-path FILE  logical file path for --stdin buffer
+  --profiles DIR     profile directory (default: nearest .drift/profiles)
+  --state-dir DIR    keep area state in DIR outside the repository (shadow mode)
 
 Exit status:
   0  success
@@ -199,7 +204,8 @@ Options:
   --pin-sources        pin the digest of each bound source
   --reviewed FILE      review snapshot to approve
   --expect-review REF  sha256 reference the snapshot must match
-  --ssh-sign FILE      sign the approval with an OpenSSH key (with --reviewed)
+  --ssh-sign FILE      sign approval with an OpenSSH key (with --reviewed or --sig-out)
+  --sig-out DIR        write owner_approval .sig.json envelope(s) with --ssh-sign
   --profiles DIR       profile directory (default: nearest .drift/profiles)
   --state-dir DIR      keep area state in DIR outside the repository (shadow mode)
 
@@ -316,10 +322,10 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift init <owner> [dir] [--observed] [--taplo] [--help | -h]
+drift init <owner> [dir] [--bound] [--taplo] [--help | -h]
 
 Options:
-  --observed       scaffold core@1 policy with proof = "verified" and require_observations = true
+  --bound          scaffold core@1 policy with proof = "bound" (for shadow/JUnit onboarding)
   --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
   --unshadow       unregister the shadow area of DIR
   --graduate       promote a shadow area into tracked .drift/
@@ -582,6 +588,29 @@ Exit status:
 
 ```text
 drift completion <bash|zsh|fish|pwsh> [--help | -h]
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift lsp`
+
+**Tier:** Free
+
+```text
+drift lsp [--stdio] [--worker OP --root DIR... --path FILE --line N --char N --query TEXT] [--help | -h]
+
+Options:
+  --stdio          serve LSP 3.17 over stdio
+  --worker OP      internal 1-shot worker op
+  --root DIR...    workspace root for worker
+  --path FILE      document path for worker
+  --line N         0-based line for worker
+  --char N         0-based UTF-16 char for worker
+  --query TEXT     workspace symbol query
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
 
 Exit status:
   0  success

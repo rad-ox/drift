@@ -12,23 +12,10 @@ final class DriftWhen {
 
     private DriftWhen() {}
 
-    static void clear() {
-        READS.get().clear();
-        TABLES.get().clear();
-        CHECKED.remove();
-    }
-
-    static void register(String c, String id, Map<String, Object> when) {
-        TABLES.get().put(c + "\0" + id, when);
-    }
-
-    static void mark(String c, String id, String key) {
-        READS.get().computeIfAbsent(c + "\0" + id, k -> new HashSet<>()).add(key);
-    }
-
-    static void markAll(String c, String id, Map<String, Object> when) {
-        if (when != null && !when.isEmpty()) READS.get().computeIfAbsent(c + "\0" + id, k -> new HashSet<>()).addAll(when.keySet());
-    }
+    static void clear() { READS.get().clear(); TABLES.get().clear(); CHECKED.remove(); }
+    static void register(String c, String id, Map<String, Object> when) { TABLES.get().put(c + "\0" + id, when); }
+    static void mark(String c, String id, String key) { READS.get().computeIfAbsent(c + "\0" + id, k -> new HashSet<>()).add(key); }
+    static void markAll(String c, String id, Map<String, Object> when) { if (when != null && !when.isEmpty()) READS.get().computeIfAbsent(c + "\0" + id, k -> new HashSet<>()).addAll(when.keySet()); }
 
     static List<String> unread(String c, String id, Map<String, Object> when) {
         if (when == null || when.isEmpty()) return List.of();
@@ -39,16 +26,10 @@ final class DriftWhen {
         return out;
     }
 
-    private static boolean isTrue(String v) {
-        if (v == null) return false;
-        String s = v.trim();
-        return "1".equals(s) || "true".equals(s);
-    }
+    private static boolean isTrue(String v) { return v != null && ("1".equals(v.trim()) || "true".equals(v.trim())); }
 
     static boolean isStrict(DriftCase tag) {
-        return (tag != null && tag.strictWhen())
-                || isTrue(System.getProperty("drift.strictWhen"))
-                || isTrue(System.getenv("DRIFT_STRICT_WHEN"));
+        return (tag != null && tag.strictWhen()) || isTrue(System.getProperty("drift.strictWhen")) || isTrue(System.getenv("DRIFT_STRICT_WHEN"));
     }
 
     static void requireCase(Drift.Case c) {
@@ -85,11 +66,8 @@ final class DriftWhen {
     }
 
     static void runStandaloneCase(String contract, String caseId, String level, Consumer<Drift.Case> action) {
-        if (action == null) throw new IllegalArgumentException("action must not be null");
-        if (Boolean.TRUE.equals(Drift.inTest()) || Drift.mutationRun()) {
-            action.accept(Drift.expect(contract, caseId, level));
-            return;
-        }
+        if (action == null) throw DriftViewChecks.badArg("action must not be null");
+        if (Boolean.TRUE.equals(Drift.inTest()) || Drift.mutationRun()) { action.accept(Drift.expect(contract, caseId, level)); return; }
         Drift.resetStandalone();
         IN_RUN.set(Boolean.TRUE);
         Drift.Case c = null;
@@ -100,14 +78,9 @@ final class DriftWhen {
             action.accept(c);
             if (isStrict(null)) c.requireWhenRead();
         } catch (Throwable err) {
-            if (c != null) {
-                DriftObservations.clearCase(c.contract(), c.id());
-                DriftVerify.emitStandalone(testId, c, false, false);
-            }
+            if (c != null) { DriftObservations.clearCase(c.contract(), c.id()); DriftVerify.emitStandalone(testId, c, false, false); }
             throw err;
-        } finally {
-            IN_RUN.remove();
-        }
+        } finally { IN_RUN.remove(); }
         DriftVerify.emitStandalone(testId, c, true, false);
     }
 }

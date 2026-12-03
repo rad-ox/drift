@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drift-verify"
+version = "0.13.1"
+description = "Zero-dependency MIT proof verifier, SARIF reporter, JUnit test-erosion ratchet, and live false-green showcase for DRIFT 0.3 contracts."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Lukasz Radkiewicz", email = "rad-ox@users.noreply.github.com" }]
+keywords = ["ai-agents", "coding-agents", "test-integrity", "release-gate", "sarif", "verification"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/rad-ox/drift"
+Repository = "https://github.com/rad-ox/drift"
+Documentation = "https://github.com/rad-ox/drift/blob/main/GUIDE.md"
+Issues = "https://github.com/rad-ox/drift/issues"
+
+[project.scripts]
+drift-verify = "drift_cli_entry:main"
+drift-sarif = "drift_sarif:main"
+drift-junit-ratchet = "drift_junit_ratchet:main"
+drift-demo = "drift_demo:main"
+
+[tool.setuptools]
+package-dir = { "" = "verifier" }
+py-modules = [
+  "drift_verify",
+  "drift_verify_03",
+  "drift_verify_base",
+  "drift_verify_cert",
+  "drift_verify_dist",
+  "drift_verify_eval",
+  "drift_verify_events",
+  "drift_verify_formal",
+  "drift_verify_grant",
+  "drift_verify_mig",
+  "drift_verify_mutation",
+  "drift_verify_obs",
+  "drift_verify_pact",
+  "drift_verify_pact_cells",
+  "drift_verify_pact_io",
+  "drift_verify_parity",
+  "drift_verify_perf",
+  "drift_verify_ra",
+  "drift_verify_ra_io",
+  "drift_verify_sec",
+  "drift_verify_selftest",
+  "drift_verify_sim",
+  "drift_verify_ssh",
+  "drift_verify_subject",
+  "drift_sarif",
+  "drift_junit_ratchet",
+  "drift_demo",
+  "drift_shadow_junit",
+  "drift_build_graph",
+  "proves_bindings",
+  "drift_cli_entry",
+]

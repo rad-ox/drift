@@ -1,0 +1,15 @@
+drift = "0.3"
+profile = "http-json@1"
+
+[schema.when]
+request = { type = "string" }
+method = { type = "string", enum = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] }
+path = { type = "string" }
+headers = { type = "map" }
+body = { type = "any" }
+
+[schema.then]
+status = { type = "int", min = 100, max = 599, ptr = "/status" }
+body = { type = "any", ptr = "/body" }
+error = { type = "string", ptr = "/body/error" }
+headers = { type = "map", ptr = "/headers" }

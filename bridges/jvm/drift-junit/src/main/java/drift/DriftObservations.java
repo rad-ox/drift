@@ -1,6 +1,7 @@
 package drift;
 
-import java.nio.charset.StandardCharsets;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static drift.Json.*;
 import java.util.*;
 
 /**
@@ -14,20 +15,9 @@ final class DriftObservations {
 
     private DriftObservations() {}
 
-    static void clear() {
-        PAYLOADS.get().clear();
-        FRAMES.get().clear();
-    }
-
-    static void clearCase(String contract, String caseId) {
-        String key = contract + "\0" + caseId;
-        PAYLOADS.get().remove(key);
-        FRAMES.get().remove(key);
-    }
-
-    static void clearFrame(Drift.Case c) {
-        FRAMES.get().remove(c.contract() + "\0" + c.id());
-    }
+    static void clear() { PAYLOADS.get().clear(); FRAMES.get().clear(); }
+    static void clearCase(String c, String id) { String k = c + "\0" + id; PAYLOADS.get().remove(k); FRAMES.get().remove(k); }
+    static void clearFrame(Drift.Case c) { FRAMES.get().remove(c.contract() + "\0" + c.id()); }
 
     private static void addNeed(Set<String> n, Object x) {
         if (x instanceof String s && !s.startsWith("when.")) n.add(s.startsWith("then.") ? s.substring(5) : s);
@@ -63,12 +53,12 @@ final class DriftObservations {
             boolean req = tt.contains(k);
             String ptr = proj.get(k);
             if (ptr != null) {
-                var lk = Json.readJsonPointer(pay, ptr);
-                if (lk.found()) out = Json.writeJsonPointer(out, ptr, lk.value());
-                else if (req && pay instanceof Map<?, ?> m && m.containsKey(k)) out = Json.writeJsonPointer(out, ptr, m.get(k));
+                var lk = readJsonPointer(pay, ptr);
+                if (lk.found()) out = writeJsonPointer(out, ptr, lk.value());
+                else if (req && pay instanceof Map<?, ?> m && m.containsKey(k)) out = writeJsonPointer(out, ptr, m.get(k));
                 else if (req) return null;
             } else if (pay instanceof Map<?, ?> m && m.containsKey(k)) {
-                out = Json.writeJsonPointer(out, "/" + k.replace("~", "~0").replace("/", "~1"), m.get(k));
+                out = writeJsonPointer(out, "/" + k.replace("~", "~0").replace("/", "~1"), m.get(k));
             } else if (req) return null;
         }
         return encodeBounded(out);
@@ -78,13 +68,11 @@ final class DriftObservations {
         StringBuilder sb = new StringBuilder();
         if (!writeVal(sb, v, 0)) return null;
         String s = sb.toString();
-        return s.getBytes(StandardCharsets.UTF_8).length <= 4096 ? s : null;
+        return s.getBytes(UTF_8).length <= 4096 ? s : null;
     }
 
-    static void recordFrame(Drift.Case c, List<String> observedWrites) {
-        String key = c.contract() + "\0" + c.id();
-        if (Drift.mutationRun()) return;
-        FRAMES.get().put(key, observedWrites == null ? List.of() : List.copyOf(observedWrites));
+    static void recordFrame(Drift.Case c, List<String> obs) {
+        if (!Drift.mutationRun()) FRAMES.get().put(c.contract() + "\0" + c.id(), obs == null ? List.of() : List.copyOf(obs));
     }
 
     static boolean entryWrote(Object obs) {
@@ -94,47 +82,34 @@ final class DriftObservations {
         }
         if (obs instanceof Map<?, ?> om) {
             for (String wk : new String[] {"writes", "operations", "events"}) {
-                if (!om.containsKey(wk)) continue;
                 Object wv = om.get(wk);
                 if (wv instanceof Number n && Double.isFinite(n.doubleValue()) && n.longValue() > 0L) return true;
                 if (wv instanceof List<?> wl && !wl.isEmpty()) return true;
             }
-            if (om.containsKey("before") && om.containsKey("after")
-                    && !Json.valuesEqual(om.get("before"), om.get("after"))) {
-                return true;
-            }
+            if (om.containsKey("before") && om.containsKey("after") && !valuesEqual(om.get("before"), om.get("after"))) return true;
         }
         return false;
     }
 
     static void appendField(StringBuilder line, String contract, String outcome, List<String> read) {
-        if (!"passed".equals(outcome) || read == null || read.isEmpty() || !Drift.isSchema03(contract) || Drift.hasSelfStub(contract)) {
-            return;
-        }
+        if (!"passed".equals(outcome) || read == null || read.isEmpty() || !Drift.isSchema03(contract) || Drift.hasSelfStub(contract)) return;
         Map<String, Object> view = Drift.view(contract);
         Map<String, String> payloads = PAYLOADS.get();
         Map<String, List<String>> frames = FRAMES.get();
         StringBuilder out = new StringBuilder("{");
         boolean any = false;
         for (String cid : read) {
-            String key = contract + "\0" + cid;
-            String pay = payloads.get(key);
+            String key = contract + "\0" + cid, pay = payloads.get(key);
             if (pay == null) continue;
             List<String> fw = frames.get(key);
             if (!DriftUiChecks.forbiddenWritesOf(view, cid).isEmpty() && fw == null) continue;
             if (any) out.append(',');
             any = true;
-            Json.quote(out, cid)
-                    .append(":{\"schema\":\"drift.observation/1\",\"outcome\":\"returned\",\"payload\":")
-                    .append(pay);
-            if (fw != null) {
-                Json.field(out.append(",\"frame\":{"), "writes", fw).append('}');
-            }
+            quote(out, cid).append(":{\"schema\":\"drift.observation/1\",\"outcome\":\"returned\",\"payload\":").append(pay);
+            if (fw != null) field(out.append(",\"frame\":{"), "writes", fw).append('}');
             out.append('}');
         }
-        if (any) {
-            line.append(",\"observations\":").append(out.append('}'));
-        }
+        if (any) line.append(",\"observations\":").append(out.append('}'));
     }
 
     static String serialize(Map<String, Object> payload, Set<String> thenKeys) {
@@ -154,8 +129,7 @@ final class DriftObservations {
 
     private static boolean writeVal(StringBuilder b, Object v, int depth) {
         if (depth > 6) return false;
-        if (v == null) { b.append("null"); return true; }
-        if (v instanceof Boolean bl) { b.append(bl ? "true" : "false"); return true; }
+        if (v == null || v instanceof Boolean) { b.append(v); return true; }
         if (v instanceof Byte || v instanceof Short || v instanceof Integer || v instanceof Long) {
             long n = ((Number) v).longValue();
             if (n < -MAX_SAFE_INT || n > MAX_SAFE_INT) return false;
@@ -165,16 +139,12 @@ final class DriftObservations {
         if (v instanceof Float || v instanceof Double) {
             double x = ((Number) v).doubleValue();
             if (!Double.isFinite(x)) return false;
-            if (x == 0.0) b.append("0");
+            if (x == 0.0) b.append('0');
             else if (x == Math.rint(x) && x >= -MAX_SAFE_INT && x <= MAX_SAFE_INT) b.append((long) x);
             else b.append(x);
             return true;
         }
-        if (v instanceof String s) {
-            if (!validStr(s, true)) return false;
-            Json.quote(b, s);
-            return true;
-        }
+        if (v instanceof String s) { if (!validStr(s, true)) return false; quote(b, s); return true; }
         if (v instanceof List<?> l) {
             if (l.size() > 64) return false;
             b.append('[');
@@ -188,7 +158,7 @@ final class DriftObservations {
         if (v instanceof Map<?, ?> m) {
             if (m.size() > 64) return false;
             TreeMap<String, Object> sm = new TreeMap<>();
-            for (Map.Entry<?, ?> e : m.entrySet()) {
+            for (var e : m.entrySet()) {
                 if (!(e.getKey() instanceof String rk) || !validStr(rk, false)) return false;
                 sm.put(rk.startsWith("$") ? "$" + rk : rk, e.getValue());
             }
@@ -197,7 +167,7 @@ final class DriftObservations {
             for (var e : sm.entrySet()) {
                 if (!first) b.append(',');
                 first = false;
-                Json.quote(b, e.getKey()).append(':');
+                quote(b, e.getKey()).append(':');
                 if (!writeVal(b, e.getValue(), depth + 1)) return false;
             }
             b.append('}');

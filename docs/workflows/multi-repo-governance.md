@@ -20,7 +20,7 @@ drift init supplier-team ./supplier-repo --grant dist/orders-grant
 
 # Grantor acceptance CI (Free or MIT verifier): verify against Grantor's external lock
 drift gate ./supplier-repo/.drift/contracts --events ./supplier-repo/events \
-  --grant-lock dist/orders-grant/.drift/grant.lock.json --trust-root .drift/allowed_signers
+  --grant-lock dist/orders-grant/.drift/grant.lock.json --trust-root ci/allowed_signers
 python3 verifier/drift_verify.py ./supplier-repo/.drift/contracts --config ./supplier-repo/.drift/config.toml \
   --events ./supplier-repo/events --grant-lock dist/orders-grant/.drift/grant.lock.json --json
 ```
@@ -66,3 +66,42 @@ drift export boundary .drift/contracts --out target/drift/boundary.json
 # Audit directional AsyncAPI compatibility across retained epochs (Enterprise)
 drift sweep check .drift/contracts --root . --flow --asyncapi asyncapi.json --epoch-manifest epochs.json
 ```
+
+---
+
+## 4. Offline Signed Enterprise Profile Bundles (`drift.profile-lock/1`)
+
+For homogeneous repositories where every contract uses centralized profiles directly, protected CI can already point `drift gate --profiles <org-profiles-dir>` (or `verifier/drift_verify.py --profiles <org-profiles-dir>`) at a pinned standards checkout with zero additional tooling.
+
+When repositories mix **organization-wide profiles** with **repo-local profiles** (such as local profiles using `extends = ["acme-http@1"]`), use the zero-TCB MIT companion `verifier/drift_profile_lock.py` (`drift.profile-lock/1`, `dr2k:sha256:`):
+
+```bash
+# 1. Organization standards repo: seal flat 0.3 profiles (no `extends`) and sign with publisher key
+python3 verifier/drift_profile_lock.py seal \
+  --profiles ./standards/.drift/profiles \
+  --bundle-id acme-standards --revision 1 \
+  --out dist/acme-standards-r1 \
+  --ssh-sign ~/.ssh/org_publisher_ed25519
+
+# 2. Additive revision 2: --prev-lock rejects in-place mutation of @1 and requires @2 for changes
+python3 verifier/drift_profile_lock.py seal \
+  --profiles ./standards/.drift/profiles \
+  --bundle-id acme-standards --revision 2 \
+  --prev-lock dist/acme-standards-r1/.drift/profile-locks/acme-standards.lock.json \
+  --out dist/acme-standards-r2 \
+  --ssh-sign ~/.ssh/org_publisher_ed25519
+
+# 3. Consumer brownfield preview (zero new CLI commands)
+drift check .drift/contracts --profiles dist/acme-standards-r2/.drift/profiles
+
+# 4. Protected CI verification (require external trust anchor: --expect-digest and/or --trust-root)
+python3 verifier/drift_profile_lock.py verify \
+  --lock .drift/profile-locks/acme-standards.lock.json \
+  --profiles .drift/profiles \
+  --trust-root ci/org_publisher_allowed_signers \
+  --verify-time 20261203180000Z
+```
+
+- **Exact distributed bytes & flat `0.3` profiles:** every locked profile is hashed over its exact distributed TOML bytes (rejecting symlinks, ID/path mismatches, and `extends` inside published bundles) while allowing additional repo-local profiles to coexist in `.drift/profiles/`.
+- **Separate trust modes & rollback honesty:** `--expect-digest dr2k:sha256:...` authenticates integrity against a protected digest pin (`integrity_only`); `--trust-root` + compact UTC `--verify-time YYYYMMDDhhmmssZ` authenticates a dedicated publisher key under OpenSSH namespace `drift-profile-lock@v1` (`publisher_authenticated`). Offline `revision`/`supersedes` records producer lineage only and does not prove freshness against rollback unless CI pins `--expect-digest` or compares against a protected predecessor.
+

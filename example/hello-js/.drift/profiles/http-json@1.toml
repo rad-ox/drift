@@ -1,0 +1,10 @@
+drift = "0.3"
+profile = "http-json@1"
+
+[schema.when]
+request = { type = "string" }
+
+[schema.then]
+status = { type = "int" }
+name = { type = "string" }
+error = { type = "string" }

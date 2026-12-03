@@ -4,10 +4,10 @@ Thank you for your interest in contributing to DRIFT.
 
 ## Dual-Surface Repository Model
 
-DRIFT is distributed under a dual-surface license model (see [`LICENSE`](LICENSE)):
+DRIFT is distributed under a dual-surface license model (see [`LICENSE`](LICENSE) and [`LICENSE-BINARY`](LICENSE-BINARY)):
 
-1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier (`verifier/`), agent and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), editor JSON Schemas (`schemas/`), the Free agent skill (`skill/drift/`, `skills/drift/`), the synthetic example service (`example/`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation (`*.md`, `docs/`).
-2. **DRIFT CLI Engine (`drift` / `drift.exe`)** — The precompiled CLI binary is proprietary software governed by the DRIFT Free Edition License.
+1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier and CI companions (`verifier/`), agent and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), editor JSON Schemas (`schemas/`), starter profiles (`profiles/`), the Free agent skill (`skill/drift/`, `skills/drift/`), the synthetic example service (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`), CI and governance templates (`templates/`), Codespaces configuration (`.devcontainer/`), GitHub Action and Python packaging manifests (`action.yml`, `pyproject.toml`), live showcase wrapper (`drift-demo`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation (`*.md`, `docs/`).
+2. **DRIFT CLI Engine (`drift` / `drift.exe`)** — The precompiled CLI binary is proprietary software governed by [`LICENSE-BINARY`](LICENSE-BINARY).
 
 ## Release Mirror & Contribution Workflow
 

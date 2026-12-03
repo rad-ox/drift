@@ -21,6 +21,7 @@ import drift_verify as dv  # noqa: E402
 import drift_verify_obs as dvo  # noqa: E402
 from redteam_false_green_fixtures import _config_toml as fixture_config_toml  # noqa: E402
 from verdict_receipt_parity import run_receipt_parity_matrix  # noqa: E402
+from verdict_sig_parity import check_d503_obs_default_parity  # noqa: E402
 
 PROFILE_TOML = """drift = "0.3"
 profile = "fuzz@1"
@@ -42,11 +43,11 @@ fee = { type = "int" }
 OPERATORS = ("eq", "contains_str", "contains_list", "dec_eq", "series", "peer_balance", "peer_tol", "frame_restricted", "frame_unrestricted")
 
 
-def _config_toml(proof: str, req_obs: bool) -> str:
+def _config_toml(proof: str, req_obs: bool | None) -> str:
     return fixture_config_toml(proof, owner="fuzz-owner", require_observations=req_obs)
 
 
-def _sealed_fixture_config(proof: str, req_obs: bool) -> str:
+def _sealed_fixture_config(proof: str, req_obs: bool | None) -> str:
     return _seal_config(_config_toml(proof, req_obs))
 
 
@@ -426,15 +427,9 @@ peer_z = { type = "any" }
 def run_fuzz(drift_bin: Path, cases: int, seed: int) -> dict[str, Any]:
     t0 = time.monotonic()
     rng = random.Random(seed)
-    buckets = [
-        ("bound", False),
-        ("verified", False),
-        ("bound", True),
-        ("verified", True),
-    ]
+    buckets: list[tuple[str, bool | None]] = [("bound", None), ("bound", False), ("bound", True), ("verified", None), ("verified", False), ("verified", True)]
     per_bucket = max(1, (cases + len(buckets) - 1) // len(buckets))
     checked = 0
-
     with tempfile.TemporaryDirectory(prefix="drift-verdict-fuzz-") as td:
         tp = Path(td)
         for bi, (proof, req_obs) in enumerate(buckets):
@@ -442,31 +437,22 @@ def run_fuzz(drift_bin: Path, cases: int, seed: int) -> dict[str, Any]:
             c_dir, p_dir, ev_dir = bdir / ".drift/contracts", bdir / ".drift/profiles", bdir / "events"
             for d in (c_dir, p_dir, ev_dir):
                 d.mkdir(parents=True)
-            prof_p = p_dir / "fuzz@1.toml"
+            prof_p, cfg_p = p_dir / "fuzz@1.toml", bdir / ".drift/config.toml"
             prof_p.write_text(PROFILE_TOML, encoding="utf-8")
-            cfg_p = bdir / ".drift/config.toml"
             cfg_p.write_text(_sealed_fixture_config(proof, req_obs), encoding="utf-8")
-
             specs: dict[str, tuple[str, list[dict[str, Any]], list[str]]] = {}
             for ci in range(per_bucket):
                 if checked >= cases:
                     break
                 cid = f"c{bi}-{ci:02d}"
-                op_kind = OPERATORS[(bi * per_bucket + ci) % len(OPERATORS)]
-                raw_toml, good_pay, bad_pay = _make_contract_and_obs(cid, op_kind)
+                raw_toml, good_pay, bad_pay = _make_contract_and_obs(cid, OPERATORS[(bi * per_bucket + ci) % len(OPERATORS)])
                 sealed, dig = _approve_in_memory(raw_toml, prof_p)
                 (c_dir / f"{cid}.toml").write_text(sealed, encoding="utf-8")
-                evs, disc = _gen_events_for_contract(rng, cid, dig, good_pay, bad_pay)
-                specs[cid] = (sealed, evs, disc)
+                specs[cid] = (sealed, *_gen_events_for_contract(rng, cid, dig, good_pay, bad_pay))
                 checked += 1
-
-            all_evs: list[dict[str, Any]] = []
-            all_tests: list[str] = []
-            all_classes: set[str] = set()
-            for cid, (_, evs, disc) in specs.items():
-                all_evs.extend(evs)
-                all_tests.extend(disc)
-                all_classes.update(t.split("#", 1)[0] for t in disc)
+            all_evs = [e for _, evs, _ in specs.values() for e in evs]
+            all_tests = [t for _, _, disc in specs.values() for t in disc]
+            all_classes = {t.split("#", 1)[0] for t in all_tests}
             (ev_dir / "batch.jsonl").write_text("\n".join(json.dumps(e, separators=(",", ":")) for e in all_evs) + "\n", encoding="utf-8")
             (ev_dir / "batch.meta.json").write_text(json.dumps({"version": 1, "classes": sorted(all_classes), "tests": sorted(set(all_tests))}) + "\n", encoding="utf-8")
             cli_map, py_map = _eval_bucket(drift_bin, c_dir, cfg_p, ev_dir)
@@ -476,9 +462,7 @@ def run_fuzz(drift_bin: Path, cases: int, seed: int) -> dict[str, Any]:
                     sealed, orig_evs, orig_disc = specs[cid]
                     def _still_div(evs_try: list[dict[str, Any]], tests_try: list[str]) -> bool:
                         sdir = tp / f"shrink-{cid}"
-                        sc = sdir / ".drift/contracts"
-                        sp = sdir / ".drift/profiles"
-                        se = sdir / "events"
+                        sc, sp, se = sdir / ".drift/contracts", sdir / ".drift/profiles", sdir / "events"
                         for d in (sc, sp, se):
                             d.mkdir(parents=True, exist_ok=True)
                         (sp / "fuzz@1.toml").write_text(PROFILE_TOML, encoding="utf-8")
@@ -491,13 +475,7 @@ def run_fuzz(drift_bin: Path, cases: int, seed: int) -> dict[str, Any]:
                         cm, pm = _eval_bucket(drift_bin, sc, scfg, se)
                         return cm[cid] != pm[cid]
                     min_evs, min_t = shrink_divergence(orig_evs, orig_disc, _still_div)
-                    return {
-                        "ok": False,
-                        "checked": checked,
-                        "seed": seed,
-                        "elapsed_s": round(time.monotonic() - t0, 3),
-                        "divergence": {"contract": cid, "proof": proof, "require_observations": req_obs, "cli": cv, "verifier": pv, "minimal_events": min_evs, "minimal_tests": min_t},
-                    }
+                    return {"ok": False, "checked": checked, "seed": seed, "elapsed_s": round(time.monotonic() - t0, 3), "divergence": {"contract": cid, "proof": proof, "require_observations": req_obs, "cli": cv, "verifier": pv, "minimal_events": min_evs, "minimal_tests": min_t}}
 
     return {"ok": True, "checked": checked, "seed": seed, "elapsed_s": round(time.monotonic() - t0, 3)}
 
@@ -526,6 +504,8 @@ def main() -> int:
             tp = Path(td)
             if divergence := _event_validation_parity(drift_bin, tp / "events"):
                 rep.update(ok=False, divergence=divergence)
+            elif d503_div := check_d503_obs_default_parity(drift_bin, tp / "d503", dv, PROFILE_TOML, _seal_config, _config_toml, _approve_in_memory):
+                rep.update(ok=False, divergence=d503_div)
             elif receipt_div := run_receipt_parity_matrix(drift_bin, tp / "receipts", dv, PROFILE_TOML, _seal_config, _config_toml, _approve_in_memory):
                 rep.update(ok=False, divergence=receipt_div)
     if args.json:

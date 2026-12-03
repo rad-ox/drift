@@ -1,20 +1,15 @@
 package drift.maven;
 
 import static java.nio.file.Files.*;
-import java.io.IOException;
-import java.io.File;
-import java.nio.file.Files;
+import static drift.maven.Cli.*;
+import java.io.*;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.LinkedHashSet;
+import java.util.*;
 import drift.MutationRunner;
 import org.apache.maven.artifact.Artifact;
-import org.apache.maven.plugin.MojoExecutionException;
-import org.apache.maven.plugin.MojoFailureException;
-import org.apache.maven.plugins.annotations.LifecyclePhase;
+import org.apache.maven.plugin.*;
+import org.apache.maven.plugins.annotations.*;
 import org.apache.maven.plugins.annotations.Mojo;
-import org.apache.maven.plugins.annotations.Parameter;
-import org.apache.maven.plugins.annotations.ResolutionScope;
 
 /**
  * Gates every contract of the area against the events the tests wrote and fails the build
@@ -83,7 +78,7 @@ public final class GateMojo extends DriftMojo {
         }
         String command = mode == null ? "gate" : mode.trim();
         if (!command.equals("gate") && !command.equals("prove")) {
-            throw new MojoExecutionException("drift.mode must be gate or prove, found " + mode);
+            throw execErr("drift.mode must be gate or prove, found " + mode);
         }
         requireArea();
         if (!isDirectory(contracts())) {
@@ -98,105 +93,60 @@ public final class GateMojo extends DriftMojo {
             return;
         }
         Cli c = cli();
-        Path mutantManifest = null;
-        Path mutationEvents = null;
+        Path mutantManifest = null, mutationEvents = null;
+        var bld = project.getBuild();
         if (mutants) {
             mutantManifest = output.toPath().resolve("mutants.json");
             mutationEvents = output.toPath().resolve("mutation-events");
             getLog().info("drift: generating mutation manifest " + mutantManifest);
-            java.util.ArrayList<String> mutantArgs = new java.util.ArrayList<>(
-                    List.of("mutants", contracts().toString(), "--out", mutantManifest.toString()));
-            appendStateDir(mutantArgs);
-            if (mutantsWhen) {
-                mutantArgs.add("--when");
-            }
+            List<String> mArgs = new ArrayList<>(List.of("mutants", contracts().toString(), "--out", mutantManifest.toString()));
+            appendStateDir(mArgs);
+            if (mutantsWhen) mArgs.add("--when");
             if (mutantsBudget != null) {
-                mutantArgs.add("--budget");
-                mutantArgs.add(mutantsBudget.toString());
-                mutantArgs.add("--events");
-                mutantArgs.add(events().toString());
+                mArgs.addAll(List.of("--budget", mutantsBudget.toString(), "--events", events().toString()));
             }
-            Cli.Result manifest = c.run(mutantArgs);
+            Cli.Result manifest = c.run(mArgs);
             log(manifest);
-            if (manifest.status() != 0) {
-                throw failMojo("drift: could not generate the mutation manifest");
-            }
-            LinkedHashSet<String> classpath = new LinkedHashSet<>();
-            classpath.add(project.getBuild().getTestOutputDirectory());
-            classpath.add(project.getBuild().getOutputDirectory());
-            for (Artifact artifact : project.getTestArtifacts()) {
-                File file = artifact.getFile();
-                if (file != null && file.exists()) {
-                    classpath.add(file.toPath().toAbsolutePath().normalize().toString());
-                }
+            if (manifest.status() != 0) throw failMojo("drift: could not generate the mutation manifest");
+            LinkedHashSet<String> cp = new LinkedHashSet<>(List.of(bld.getTestOutputDirectory(), bld.getOutputDirectory()));
+            for (Artifact a : project.getTestArtifacts()) {
+                File f = a.getFile();
+                if (f != null && f.exists()) cp.add(abs(f.toPath()));
             }
             try {
-                MutationRunner.run(mutantManifest, resolved(), events(), mutationEvents,
-                        List.copyOf(classpath));
+                MutationRunner.run(mutantManifest, resolved(), events(), mutationEvents, List.copyOf(cp));
             } catch (IOException | IllegalArgumentException e) {
-                throw new MojoExecutionException("drift mutation runner failed", e);
+                throw execErr("drift mutation runner failed", e);
             }
             getLog().info("drift: mutation results written to " + mutationEvents);
         }
-        java.util.ArrayList<String> args = new java.util.ArrayList<>(
-                List.of(command, contracts().toString(), "--events", events().toString(), "--test-classes",
-                        project.getBuild().getTestOutputDirectory()));
+        List<String> args = new ArrayList<>(List.of(command, contracts().toString(), "--events",
+                events().toString(), "--test-classes", bld.getTestOutputDirectory()));
         appendStateDir(args);
-        if (at != null && !at.isBlank()) {
-            args.add("--at");
-            args.add(at.trim());
-        }
-        if (phase != null && !phase.isBlank() && command.equals("gate")) {
-            args.add("--phase");
-            args.add(phase.trim());
-        }
-        if (explain) {
-            args.add("--explain");
-        }
-        if (attest != null && !attest.isBlank() && command.equals("gate")) {
-            Path attestPath = Path.of(attest.trim());
-            if (!attestPath.isAbsolute()) {
-                attestPath = project.getBasedir().toPath().resolve(attestPath).normalize();
-            }
-            args.add("--attest");
-            args.add(attestPath.toString());
-        }
-        if (compareBefore != null && !compareBefore.isBlank() && command.equals("gate")) {
-            Path beforePath = Path.of(compareBefore.trim());
-            if (!beforePath.isAbsolute()) {
-                beforePath = project.getBasedir().toPath().resolve(beforePath).normalize();
-            }
-            args.add("--compare-before");
-            args.add(beforePath.toString());
+        addFlag(args, "--at", at);
+        if (explain) args.add("--explain");
+        if (command.equals("gate")) {
+            addFlag(args, "--phase", phase);
+            addPathFlag(args, "--attest", attest);
+            addPathFlag(args, "--compare-before", compareBefore);
         }
         if (mutants) {
-            args.add("--mutants");
-            args.add(mutantManifest.toString());
-            args.add("--mutation-events");
-            args.add(mutationEvents.toString());
+            args.addAll(List.of("--mutants", mutantManifest.toString(), "--mutation-events", mutationEvents.toString()));
         }
-        if (base != null && !base.isBlank()) {
-            args.add("--base");
-            args.add(base.trim());
-            if (changed != null && !changed.isBlank()) {
+        if (set(base)) {
+            args.addAll(List.of("--base", base.trim()));
+            if (set(changed)) {
                 if ("auto".equals(changed.trim())) {
-                    String autoState = project.getProperties().getProperty("drift.auto.state", "");
-                    if ("none".equals(autoState)) {
-                        args.add("--changed-none");
-                    } else if ("list".equals(autoState)) {
-                        String listPath = project.getProperties().getProperty("drift.auto.list", "");
-                        if (!listPath.isBlank()) {
-                            args.add("--changed-list");
-                            args.add(listPath);
-                        }
-                    }
+                    String st = project.getProperties().getProperty("drift.auto.state", "");
+                    if ("none".equals(st)) args.add("--changed-none");
+                    else if ("list".equals(st)) addFlag(args, "--changed-list", project.getProperties().getProperty("drift.auto.list", ""));
                 } else {
-                    Path module = project.getBasedir().toPath();
+                    Path mod = project.getBasedir().toPath();
                     for (String raw : changed.split(",")) {
                         if (!raw.isBlank()) {
-                            Path path = Path.of(raw.trim());
+                            Path p = Path.of(raw.trim());
                             args.add("--changed");
-                            args.add((path.isAbsolute() ? path : module.resolve(path)).normalize().toAbsolutePath().toString());
+                            args.add(abs(p.isAbsolute() ? p : mod.resolve(p)));
                         }
                     }
                 }
@@ -208,8 +158,18 @@ public final class GateMojo extends DriftMojo {
             throw failMojo("drift: the " + (command.equals("prove") ? "proof" : "gate")
                     + " is not green; see the contracts above");
         }
-        if (r.status() != 0) {
-            throw new MojoExecutionException("drift " + command + " failed with status " + r.status());
-        }
+        if (r.status() != 0) throw execErr("drift " + command + " failed with status " + r.status());
+    }
+
+    private static void addFlag(List<String> args, String flag, String val) {
+        if (set(val)) { args.add(flag); args.add(val.trim()); }
+    }
+
+    private void addPathFlag(List<String> args, String flag, String raw) {
+        if (!set(raw)) return;
+        Path p = Path.of(raw.trim());
+        if (!p.isAbsolute()) p = project.getBasedir().toPath().resolve(p).normalize();
+        args.add(flag);
+        args.add(p.toString());
     }
 }

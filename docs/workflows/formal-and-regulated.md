@@ -47,15 +47,17 @@ Declare `[assurance.formal.<id>]` targeting `cbmc`, `kani`, `loom`, `tlc`, `allo
 drift gate .drift/contracts --events .drift/events --phase release \
   --signatures approvals/ --signature-policy quorum-policy.json \
   --attest target/drift/attestation.json --ssh-sign ~/.ssh/id_ed25519 \
-  --trust-root .drift/allowed_signers --verify-time 2026-11-10T09:00:00Z
+  --trust-root ci/allowed_signers --verify-time 20261110090000Z
 ```
+
+> Keep `--trust-root` outside `.drift/` (for example `ci/allowed_signers` or `/etc/drift/allowed_signers`); trust-root paths inside `.drift/` are rejected fail-closed so an edited contract area cannot self-authorize its own signers.
 
 - Every attestation and detached `*.sig.json` quorum can be re-verified offline without trusting the CLI binary:
 
 ```bash
 python3 verifier/drift_verify.py .drift/contracts --config .drift/config.toml \
   --events .drift/events --phase release --signatures approvals/ \
-  --trust-root .drift/allowed_signers --verify-time 2026-11-10T09:00:00Z --json
+  --trust-root ci/allowed_signers --verify-time 20261110090000Z --json
 ```
 
 For audited emergency overrides under explicit `emergency:` signers, `drift gate --allow-break-glass` disables proof reuse, preserves inviolable guards, and taints federated composition manifests.

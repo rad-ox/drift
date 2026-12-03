@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drift-bridge"
+version = "0.13.1"
+description = "Zero-dependency MIT Python 3 test bridge (pytest / unittest) for DRIFT 0.3 behaviour contracts."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Lukasz Radkiewicz", email = "rad-ox@users.noreply.github.com" }]
+keywords = ["drift", "test-integrity", "ai-agents", "coding-agents", "release-gate", "pytest", "unittest"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/rad-ox/drift"
+Repository = "https://github.com/rad-ox/drift"
+Documentation = "https://github.com/rad-ox/drift/blob/main/docs/bridges.md"
+Issues = "https://github.com/rad-ox/drift/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["drift_bridge"]
+py-modules = ["drift"]

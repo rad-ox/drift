@@ -1,0 +1,13 @@
+drift = "0.3"
+profile = "event-worker@1"
+
+[schema.when]
+topic = { type = "string" }
+event = { type = "any" }
+attempt = { type = "int", min = 1 }
+
+[schema.then]
+ack = { type = "bool", ptr = "/ack" }
+emitted = { type = "array", ptr = "/emitted" }
+dead_letter = { type = "bool", ptr = "/dead_letter" }
+error = { type = "string", ptr = "/error" }

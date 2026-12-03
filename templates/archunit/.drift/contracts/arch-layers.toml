@@ -1,0 +1,37 @@
+drift = "0.3"
+id = "arch-layers"
+intent = "Keep services independent of the web layer and application packages free of cycles."
+
+[use]
+profile = "java-archunit@1"
+
+[scope]
+surface = "Java architecture layer boundaries (ArchUnit)"
+writes = []
+reads = ["compiled production bytecode"]
+indirect = "none"
+
+[bind]
+code = ["src/test/java/com/example/app/ArchitectureDriftTest.java"]
+
+[cases.services-no-web-dependency]
+at = ["unit"]
+writes = []
+when.base_package = "com.example.app"
+when.rule_id = "ARCH-001"
+then.analyzed_classes = { min = 1 }
+then.violations = 0
+
+[cases.no-package-cycles]
+at = ["unit"]
+writes = []
+when.base_package = "com.example.app"
+when.rule_id = "ARCH-002"
+then.analyzed_classes = { min = 1 }
+then.violations = 0
+
+[approval]
+behavior_ref = "dr2b:a2e398e09726"
+assurance_ref = "dr2a:02360424c870"
+by = "arch-team"
+at = 2026-12-03T17:45:42Z

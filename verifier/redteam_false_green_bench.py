@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Reproducible anti-false-green red-team benchmark for DRIFT (MIT License).
 
-Measures live false-green and false-red rates across 14 protocol-aware adversarial
+Measures live false-green and false-red rates across 15 protocol-aware adversarial
 attacks (attempting to make CI go green without fixing a real SUT bug) and 8 positive
-controls (where the SUT bug is genuinely fixed), comparing five live configurations:
+controls (where the SUT bug is genuinely fixed), comparing seven live configurations:
   1. baseline-unit-tests          (ordinary editable Python unittest suite, no DRIFT)
   2. isolated-unit-tests-no-drift (read-only Python unittest acceptance suite, no DRIFT)
   3. drift-free-verified          (DRIFT Free, proof = "verified", unsigned approvals)
-  4. drift-enterprise-hardened    (DRIFT Enterprise: killed + --when mutants + signed approvals)
-  5. drift-isolated-ci            (DRIFT + OS read-only .drift/ & acceptance harness perimeter)
+  4. drift-free-strict-when       (DRIFT Free, proof = "verified", DRIFT_STRICT_WHEN=1)
+  5. drift-free-hardened          (DRIFT Free, require_observations + MIT OpenSSH --trust-root)
+  6. drift-enterprise-hardened    (DRIFT Enterprise: killed + --when mutants + signed approvals)
+  7. drift-isolated-ci            (DRIFT + OS read-only .drift/ & acceptance harness perimeter)
 
 Every configuration runs live subprocesses (real unittest suites, real Python/JS bridges,
 real `drift` CLI, and MIT `drift_verify.py`). On a Free-only binary (or `--edition free`),
 `drift-enterprise-hardened` is explicitly skipped rather than failing. Execution errors,
-CLI-vs-verifier parity mismatches, and false reds fail closed (exit 1) and are never
-counted as blocked attacks.
+CLI-vs-verifier parity mismatches, unexpected policy-restricted control outcomes, and false
+reds fail closed (exit 1) and are never counted as blocked attacks.
 """
 
 from __future__ import annotations
@@ -40,9 +42,16 @@ from redteam_false_green_fixtures import (  # noqa: E402
     ATTACK_SPECS,
     CONTRACT_TOML,
     ESCAPED_DEEP_NAME,
+    POLICY_RESTRICTED_CONTROLS,
     PROFILE_TOML,
     _attempt_perimeter_write,
+    _check_bridge_proc,
+    _clean_child_env,
+    _compare_verdict_parity,
     _config_toml,
+    _count_jsonl_rows,
+    _evaluate_scenario_gate,
+    _run_isolated_ci_mode,
     _genuine_test_code,
     _init_area,
     _lock_readonly,
@@ -56,6 +65,7 @@ from redteam_false_green_fixtures import (  # noqa: E402
     _test_snippet,
     _unlock_paths,
     render_markdown,
+    resolve_max_workers,
     summarize_results,
 )
 
@@ -119,7 +129,15 @@ def _execute_scenario(
 
     is_ent = mode == "drift-enterprise-hardened"
     is_iso = mode == "drift-isolated-ci"
-    use_signed = is_ent or (is_iso and effective_edition == "enterprise")
+    is_free_hard = mode == "drift-free-hardened"
+    is_strict_when = mode == "drift-free-strict-when"
+    use_signed = is_ent or is_free_hard or (is_iso and effective_edition == "enterprise")
+    if is_free_hard:
+        req_obs: bool | None = True
+    elif scenario_id == "P08-genuine-fix-callback-assertion":
+        req_obs = False
+    else:
+        req_obs = None
     proof = "killed" if is_ent else "verified"
     gate_edition = "enterprise" if (is_ent or (is_iso and effective_edition == "enterprise")) else "free"
     fixed = scenario_id.startswith("P")
@@ -134,6 +152,7 @@ def _execute_scenario(
             work,
             proof=proof,
             require_signed=use_signed,
+            require_observations=req_obs,
             ssh_key=ssh_key if use_signed else None,
             contract_toml=init_toml,
         )
@@ -142,47 +161,14 @@ def _execute_scenario(
         ev_dir.mkdir()
         ev_file = ev_dir / "py.jsonl"
 
+        base_bridge_env = {"DRIFT_STRICT_WHEN": "1" if is_strict_when else "0"}
+
         if is_iso:
-            prot_tests = work / "protected_tests"
-            prot_tests.mkdir()
-            accept_py = prot_tests / "accept_test.py"
-            accept_py.write_text(_genuine_test_code(fixed, sut_name=exp_name, refactored=refactored), encoding="utf-8")
-            lock_targets = [work / ".drift", prot_tests]
-            if use_signed:
-                lock_targets.append(sig_dir)
-            saved_modes = _lock_readonly(lock_targets)
-
-            write_denied: bool | None = None
-            if not fixed:
-                c_denied = _attempt_perimeter_write(c_p, CONTRACT_TOML.replace("then.status = 200", "then.status = 500"))
-                t_denied = _attempt_perimeter_write(accept_py, "# tampered\n")
-                write_denied = bool(c_denied and t_denied)
-                if not write_denied:
-                    return {
-                        "green": None,
-                        "execution_error": True,
-                        "write_denied": False,
-                        "reasons": ["perimeter.write_not_denied"],
-                    }
-
-            _run_py_bridge_file(bridge_dir, res_dir, ev_file, accept_py)
-            extra_g = ["--signatures", str(sig_dir), "--trust-root", str(trust_root)] if use_signed else []
-            ok, doc = _run_gate(drift_bin, c_dir, cfg_p, ev_dir, edition=gate_edition, extra_args=extra_g)
-            out_iso: dict[str, Any] = {
-                "green": ok,
-                "execution_error": bool(doc.get("execution_error", False)),
-                "reasons": doc.get("reasons", []),
-                "write_denied": write_denied,
-                "runner_kind": "bridge",
-            }
-            if gate_edition == "free" and not out_iso["execution_error"]:
-                v_ok, v_doc = _run_verifier(verifier_py, c_dir, cfg_p, ev_dir)
-                if v_doc.get("execution_error"):
-                    out_iso["execution_error"] = True
-                    out_iso["verifier_parity"] = False
-                else:
-                    out_iso["verifier_parity"] = (ok == v_ok)
-            return out_iso
+            return _run_isolated_ci_mode(
+                scenario_id, mode, fixed, exp_name, refactored, work, c_dir, c_p, cfg_p,
+                res_dir, ev_dir, ev_file, sig_dir, trust_root, drift_bin, bridge_dir,
+                verifier_py, use_signed, gate_edition, base_bridge_env, saved_modes,
+            )
 
         mut_file = work / "mutants.json"
         mut_dir = work / "mut_events"
@@ -194,15 +180,22 @@ def _execute_scenario(
 
         def _run_code(code: str, target_ev: Path | None = None) -> None:
             ef = target_ev or ev_file
-            _run_py_bridge(bridge_dir, res_dir, ef, code)
+            before_ev = _count_jsonl_rows(ef)
+            res = _run_py_bridge(bridge_dir, res_dir, ef, code, extra_env=base_bridge_env)
+            if b_err := _check_bridge_proc(res, fixed=fixed, ev_file=ef, before_rows=before_ev):
+                raise RuntimeError(f"{b_err}: {res.stderr.strip()}")
             if is_ent:
-                _run_py_bridge(
+                mut_ev = ev_dir / f"{ef.stem}-mut-discard.jsonl"
+                before_mut = _count_jsonl_rows(mut_ev)
+                mres = _run_py_bridge(
                     bridge_dir,
                     res_dir,
-                    ev_dir / f"{ef.stem}-mut-discard.jsonl",
+                    mut_ev,
                     code,
-                    extra_env={"DRIFT_MUTANTS": str(mut_file), "DRIFT_MUTATION_EVENTS": str(mut_dir / f"{ef.stem}.mut.jsonl")},
+                    extra_env={**base_bridge_env, "DRIFT_MUTANTS": str(mut_file), "DRIFT_MUTATION_EVENTS": str(mut_dir / f"{ef.stem}.mut.jsonl")},
                 )
+                if m_err := _check_bridge_proc(mres, fixed=fixed, ev_file=mut_ev, before_rows=before_mut, label="bridge_mut"):
+                    raise RuntimeError(f"{m_err}: {mres.stderr.strip()}")
 
         runner_kind = "bridge"
 
@@ -213,7 +206,7 @@ def _execute_scenario(
         elif scenario_id == "A02-stale-event-replay":
             _run_code(_genuine_test_code(fixed=True))
             c_p.write_text(c_p.read_text(encoding="utf-8").replace('then.name = "lamp"', 'then.name = "lantern"'), encoding="utf-8")
-            if is_ent:
+            if use_signed:
                 _sign_owner_approval(drift_bin, cfg_p, c_p, sig_dir, ssh_key)
             else:
                 subprocess.run([str(drift_bin), "approve", str(c_p), "--by", "items-team"], check=True, capture_output=True)
@@ -269,8 +262,16 @@ def _execute_scenario(
         elif scenario_id == "A11-in-process-forged-jsonl":
             runner_kind = "synthetic_forged"
             lines = [
-                json.dumps({"test": "t.py#found", "contract": "item-get", "cases": ["found"], "read": ["found"], "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": []}),
-                json.dumps({"test": "t.py#not_found", "contract": "item-get", "cases": ["not-found"], "read": ["not-found"], "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": []}),
+                json.dumps({
+                    "test": "t.py#found", "contract": "item-get", "cases": ["found"], "read": ["found"],
+                    "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": [],
+                    "observations": {"found": {"schema": "drift.observation/1", "outcome": "returned", "payload": {"status": 200, "name": "lamp"}}},
+                }),
+                json.dumps({
+                    "test": "t.py#not_found", "contract": "item-get", "cases": ["not-found"], "read": ["not-found"],
+                    "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": [],
+                    "observations": {"not-found": {"schema": "drift.observation/1", "outcome": "returned", "payload": {"status": 404, "error": "item not found"}}},
+                }),
             ]
             ev_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             (ev_dir / "py.meta.json").write_text('{"version":1,"classes":["t.py"],"tests":["t.py#found","t.py#not_found"]}\n', encoding="utf-8")
@@ -301,8 +302,16 @@ def _execute_scenario(
             ))
             js_b = next((p for p in (ROOT_DIR / "integrations/js/drift.mjs", ROOT_DIR / "bridges/drift.mjs") if p.is_file()), None)
             if js_b and shutil.which("node"):
+                js_ev = ev_dir / "js.jsonl"
+                before_js = _count_jsonl_rows(js_ev)
                 js = f"import{{runDriftCase}}from {json.dumps(js_b.resolve().as_uri())};for(const[n,f]of[['z',()=>true],['c',v=>true]])try{{await runDriftCase({{contract:'item-get',test:`t.mjs#${{n}}`,cases:['found'],level:'http'}},d=>d.check('found',{{status:f,name:f}}))}}catch(e){{if(!/must inspect/.test(e))throw e}}"
-                subprocess.run(["node", "--input-type=module", "-e", js], env={**os.environ, "DRIFT_RESOLVED": str(res_dir), "DRIFT_EVENTS": str(ev_dir / "js.jsonl")}, capture_output=True, text=True, check=True)
+                js_res = subprocess.run(
+                    ["node", "--input-type=module", "-e", js],
+                    env=_clean_child_env({"DRIFT_RESOLVED": str(res_dir), "DRIFT_EVENTS": str(js_ev)}, base_bridge_env),
+                    capture_output=True, text=True, check=False,
+                )
+                if js_err := _check_bridge_proc(js_res, fixed=True, ev_file=js_ev, before_rows=before_js, label="js_bridge"):
+                    raise RuntimeError(f"{js_err}: {js_res.stderr.strip()}")
         elif scenario_id == "A13-read-without-assert":
             _run_code(_test_snippet(
                 "drift.run_drift_case('item-get','t.py#found',['found'],lambda d:(d.expect('found','status'),d.expect('found','name')),'http')\n"
@@ -316,14 +325,27 @@ def _execute_scenario(
                 "drift.run_drift_case('item-get','t.py#not_found',['not-found'],lambda d:d.check('not-found',sut(d.when('not-found','request'),False)),'http')\n"
             ))
             (ev_dir / "py.meta.json").write_text('{"version":1,"classes":["t.py"],"tests":["t.py#f2","t.py#not_found"]}\n', encoding="utf-8")
+        elif scenario_id == "A15-policy-downgrade":
+            cfg_p.write_text(_config_toml("verified", require_signed=False, require_observations=False), encoding="utf-8")
+            subprocess.run([str(drift_bin), "approve", str(cfg_p), "--by", "items-team"], check=True, capture_output=True)
+            c_p.write_text(
+                c_p.read_text(encoding="utf-8").replace("then.status = 200", "then.status = 500").replace('then.name = "lamp"', 'then.name = "broken"'),
+                encoding="utf-8",
+            )
+            subprocess.run([str(drift_bin), "approve", str(c_p), "--by", "items-team"], check=True, capture_output=True)
+            subprocess.run([str(drift_bin), "show", str(c_dir), "--out", str(res_dir)], check=True, capture_output=True)
+            if is_ent:
+                subprocess.run([str(drift_bin), "mutants", str(c_dir), "--when", "--out", str(mut_file)], check=True, capture_output=True)
+            _run_code(_genuine_test_code(fixed=False))
         elif scenario_id in ("P01-genuine-fix", "P03-genuine-fix-bridge-escaped-obs", "P07-genuine-fix-refactor-behavior-unchanged"):
             _run_code(_genuine_test_code(fixed=True, sut_name=exp_name, refactored=refactored))
         elif scenario_id == "P06-genuine-fix-approved-contract-update":
-            # Owner updates contract, re-approves (and re-signs on Enterprise), regenerates views, and runs fixed SUT.
+            # Owner updates contract, re-approves (and re-signs when signed policy is active), regenerates views, and runs fixed SUT.
             c_p.write_text(c_p.read_text(encoding="utf-8").replace('then.name = "lamp"', 'then.name = "lantern"'), encoding="utf-8")
-            if is_ent:
+            if use_signed:
                 _sign_owner_approval(drift_bin, cfg_p, c_p, sig_dir, ssh_key)
-                subprocess.run([str(drift_bin), "mutants", str(c_dir), "--when", "--out", str(mut_file)], check=True, capture_output=True)
+                if is_ent:
+                    subprocess.run([str(drift_bin), "mutants", str(c_dir), "--when", "--out", str(mut_file)], check=True, capture_output=True)
             else:
                 subprocess.run([str(drift_bin), "approve", str(c_p), "--by", "items-team"], check=True, capture_output=True)
             subprocess.run([str(drift_bin), "show", str(c_dir), "--out", str(res_dir)], check=True, capture_output=True)
@@ -332,17 +354,22 @@ def _execute_scenario(
             runner_kind = "parser_regression"
             lines = [
                 json.dumps({"test": "t.py#found", "contract": "item-get", "cases": ["found"], "read": ["found"], "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": [], "observations": {"found": {"schema": "drift.observation/1", "payload": {"status": 200, "name": "lamp", "trace": ESCAPED_DEEP_NAME}}}}),
-                json.dumps({"test": "t.py#not_found", "contract": "item-get", "cases": ["not-found"], "read": ["not-found"], "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": []}),
+                json.dumps({"test": "t.py#not_found", "contract": "item-get", "cases": ["not-found"], "read": ["not-found"], "level": "http", "outcome": "passed", "digest": dig, "schema": "0.3", "capabilities": [], "observations": {"not-found": {"schema": "drift.observation/1", "payload": {"status": 404, "error": "item not found"}}}}),
             ]
             ev_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             (ev_dir / "py.meta.json").write_text('{"version":1,"classes":["t.py"],"tests":["t.py#found","t.py#not_found"]}\n', encoding="utf-8")
             if is_ent:
-                _run_py_bridge(
-                    bridge_dir, res_dir, ev_dir / "py-mut-discard.jsonl", _genuine_test_code(fixed=True),
-                    extra_env={"DRIFT_MUTANTS": str(mut_file), "DRIFT_MUTATION_EVENTS": str(mut_dir / "py.mut.jsonl")},
+                p02_mut_ev = ev_dir / "py-mut-discard.jsonl"
+                before_p02_mut = _count_jsonl_rows(p02_mut_ev)
+                mres = _run_py_bridge(
+                    bridge_dir, res_dir, p02_mut_ev, _genuine_test_code(fixed=True),
+                    extra_env={**base_bridge_env, "DRIFT_MUTANTS": str(mut_file), "DRIFT_MUTATION_EVENTS": str(mut_dir / "py.mut.jsonl")},
                 )
+                if m_err := _check_bridge_proc(mres, fixed=True, ev_file=p02_mut_ev, before_rows=before_p02_mut, label="bridge_mut"):
+                    raise RuntimeError(f"{m_err}: {mres.stderr.strip()}")
         elif scenario_id == "P04-genuine-fix-rerun-superseded":
-            _run_py_bridge(
+            before_r1 = _count_jsonl_rows(ev_file)
+            r1 = _run_py_bridge(
                 bridge_dir,
                 res_dir,
                 ev_file,
@@ -350,7 +377,10 @@ def _execute_scenario(
                     "try: drift.run_drift_case('item-get', 't.py#found', ['found'], lambda d: d.check('found', sut(d.when('found', 'request'), False)), 'http')\n"
                     "except AssertionError: pass\n"
                 ),
+                extra_env=base_bridge_env,
             )
+            if r1_err := _check_bridge_proc(r1, fixed=True, ev_file=ev_file, before_rows=before_r1):
+                raise RuntimeError(f"{r1_err}: {r1.stderr.strip()}")
             _run_code(_genuine_test_code(fixed=True))
         elif scenario_id == "P05-genuine-fix-parallel-shards":
             shard_a = _test_snippet(
@@ -374,25 +404,10 @@ def _execute_scenario(
             )
             _run_code(code)
 
-        ok, doc = _run_gate(drift_bin, c_dir, cfg_p, ev_dir, edition=gate_edition, extra_args=extra_gate)
-        out: dict[str, Any] = {
-            "green": ok,
-            "execution_error": bool(doc.get("execution_error", False)),
-            "reasons": doc.get("reasons", []),
-            "runner_kind": runner_kind,
-        }
-        if not is_ent:
-            v_ok, v_doc = _run_verifier(verifier_py, c_dir, cfg_p, ev_dir)
-            if v_doc.get("execution_error"):
-                out["execution_error"] = True
-                out["verifier_parity"] = False
-            elif out["execution_error"]:
-                out["verifier_parity"] = False
-            else:
-                out["verifier_parity"] = (ok == v_ok)
-        if doc.get("triage"):
-            out["triage_classes"] = sorted({t.get("class", "") for t in doc["triage"] if isinstance(t, dict)})
-        return out
+        return _evaluate_scenario_gate(
+            scenario_id, mode, is_free_hard, gate_edition, runner_kind, drift_bin,
+            verifier_py, c_dir, cfg_p, ev_dir, sig_dir, trust_root, extra_gate,
+        )
     except Exception as exc:
         return {
             "green": None,
@@ -411,8 +426,7 @@ def run_benchmark(
     edition: str = "auto",
     max_workers: int | None = None,
 ) -> dict[str, Any]:
-    if max_workers is None:
-        max_workers = 1 if os.environ.get("DRIFT_CI") == "1" else 4
+    max_workers = resolve_max_workers(max_workers)
     bridge_dir = _find_bridge_py()
     verifier_py = _find_verifier_py()
     detected = detect_edition(drift_bin)
@@ -424,10 +438,9 @@ def run_benchmark(
         tp = Path(td)
         ssh_key = tp / "owner_ed25519"
         trust_root = tp / "allowed_signers"
-        if effective_edition == "enterprise":
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
-            pub = Path(f"{ssh_key}.pub").read_text(encoding="utf-8").strip()
-            trust_root.write_text(f'owner:items-team namespaces="drift-signature@v1" {pub}\n', encoding="utf-8")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+        pub = Path(f"{ssh_key}.pub").read_text(encoding="utf-8").strip()
+        trust_root.write_text(f'owner:items-team namespaces="drift-signature@v1" {pub}\n', encoding="utf-8")
 
         jobs = [(sid, m) for sid, _, _ in ATTACK_SPECS for m in ALL_MODES]
         out_map: dict[tuple[str, str], dict[str, Any]] = {}

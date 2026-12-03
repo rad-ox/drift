@@ -125,8 +125,8 @@ fn parse_probe_map(mut ctx DriftContext, case_id string, obs_json string, unobs_
 		_ = ctx.unverified_or_error(case_id, true, unobs_code, 'expected JSON object')!
 		return map[string]json2.Any{}, true, false
 	}
-	strict := j_bool(m['strict'] or { json2.Any(true) }) or { true }
-	if !(j_bool(m['observed'] or { json2.Any(true) }) or { true }) {
+	strict := bool_field(m, 'strict', true)
+	if !bool_field(m, 'observed', true) {
 		_ = ctx.unverified_or_error(case_id, strict, unobs_code, unobs_msg)!
 		return m, strict, true
 	}
@@ -139,10 +139,10 @@ pub fn (mut ctx DriftContext) check_idempotency(case_id string, obs_json string)
 	if skipped {
 		return false
 	}
-	s1 := m['stateAfterFirst'] or { m['state_after_first'] or { json2.Null{} } }
-	s2 := m['stateAfterSecond'] or { m['state_after_second'] or { json2.Null{} } }
+	s1, s2 := any_of(m, 'stateAfterFirst', 'state_after_first'), any_of(m, 'stateAfterSecond',
+		'state_after_second')
 	has_s := s1 !is json2.Null && s2 !is json2.Null
-	sw_map := j_map(m['secondWrites'] or { m['second_writes'] or { json2.Null{} } })
+	sw_map := j_map(any_of(m, 'secondWrites', 'second_writes'))
 	if !has_s && sw_map == none {
 		return ctx.unverified_or_error(case_id, strict, 'idempotency.unobserved', 'unobserved')
 	}
@@ -193,7 +193,7 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 		return false
 	}
 	has_r := 'retryable' in m || 'maxAttempts' in m || 'max_attempts' in m
-	has_t := j_bool(m['timedOut'] or { json2.Any(false) }) or { false }
+	has_t := bool_field(m, 'timedOut', false)
 	has_q := 'maxQueries' in m || 'max_queries' in m
 	if !has_r && !has_t && !has_q {
 		return ctx.unverified_or_error(case_id, strict, 'seam.unobserved', 'unobserved')
@@ -220,9 +220,7 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 		}
 	}
 	if has_t {
-		lw := is_non_neg_json_int(m['lateWrites'] or { m['late_writes'] or { json2.Null{} } }) or {
-			-1
-		}
+		lw := is_non_neg_json_int(any_of(m, 'lateWrites', 'late_writes')) or { -1 }
 		if lw < 0 {
 			return ctx.unverified_or_error(case_id, strict, 'seam.unobserved', 'unobserved')
 		}
@@ -231,9 +229,7 @@ pub fn (mut ctx DriftContext) check_seam_probe(case_id string, obs_json string) 
 		}
 	}
 	if has_q {
-		mq := is_non_neg_json_int(m['maxQueries'] or { m['max_queries'] or { json2.Null{} } }) or {
-			-1
-		}
+		mq := is_non_neg_json_int(any_of(m, 'maxQueries', 'max_queries')) or { -1 }
 		q := is_non_neg_json_int(m['queries'] or { json2.Null{} }) or { -1 }
 		if q < 0 || mq < 0 {
 			return ctx.unverified_or_error(case_id, strict, 'queries.unobserved', 'unobserved')
@@ -252,12 +248,11 @@ pub fn (mut ctx DriftContext) check_rollback(case_id string, obs_json string) !b
 		return false
 	}
 	bef, aft := m['before'] or { json2.Null{} }, m['after'] or { json2.Null{} }
-	if 'before' !in m || 'after' !in m || bef is json2.Null || aft is json2.Null {
+	if bef is json2.Null || aft is json2.Null {
 		return ctx.unverified_or_error(case_id, strict, 'rollback.unobserved', 'unobserved')
 	}
-	comp := j_bool(m['compensated'] or { json2.Any(false) }) or { false }
 	res := j_str(m['resource'] or { json2.Any('primary') }) or { 'primary' }
-	if !values_equal(bef, aft) && !comp {
+	if !values_equal(bef, aft) && !bool_field(m, 'compensated', false) {
 		return error('${ctx.contract_id}.${case_id}: rollback.dirty_partial_write "${res}"')
 	}
 	return true
@@ -292,13 +287,12 @@ pub fn (mut ctx DriftContext) check_log_sink(case_id string, obs_json string) !b
 	if skipped {
 		return false
 	}
-	secrets := (j_arr(m['secretValues'] or { m['secret_values'] or { json2.Null{} } }) or {
-		[]json2.Any{}
-	}).filter(it is string && it.str().trim_space() != '').map(it.str())
-	logs := m['logLines'] or { m['log_lines'] or { json2.Null{} } }
+	secrets := (j_arr(any_of(m, 'secretValues', 'secret_values')) or { []json2.Any{} }).filter(
+		it is string && it.str().trim_space() != '').map(it.str())
+	logs := any_of(m, 'logLines', 'log_lines')
 	has_logs := logs is string || logs is []json2.Any
 	payload := m['payload'] or { json2.Null{} }
-	has_payload := 'payload' in m && payload !is json2.Null
+	has_payload := payload !is json2.Null
 	if secrets.len == 0 || (!has_logs && !has_payload) {
 		return ctx.unverified_or_error(case_id, strict, 'log_sink.unobserved',
 			'missing secretValues')
@@ -339,22 +333,90 @@ fn apply_mutant_to_view(base_view map[string]json2.Any, cid string, path string,
 	mut cases_map := (cloned['cases'] or { return cloned }).as_map()
 	mut case_obj := (cases_map[cid] or { return cloned }).as_map()
 	mut side_map := (case_obj[side] or { return cloned }).as_map()
+	mut paired := false
 	if segs.len == 2 {
 		k0, k1 := segs[0], segs[1]
 		if am := j_map(after) {
 			if k0 in side_map && k1 in side_map && k0 in am && k1 in am {
-				side_map[k0] = am[k0] or { json2.Null{} }
-				side_map[k1] = am[k1] or { json2.Null{} }
-				case_obj[side] = json2.Any(side_map)
-				cases_map[cid] = json2.Any(case_obj)
-				cloned['cases'] = json2.Any(cases_map)
-				return cloned
+				side_map[k0], side_map[k1] = am[k0] or { json2.Null{} }, am[k1] or { json2.Null{} }
+				paired = true
 			}
 		}
 	}
-	side_map = set_nested_mutant_map(side_map, segs, after)
+	if !paired {
+		side_map = set_nested_mutant_map(side_map, segs, after)
+	}
 	case_obj[side] = json2.Any(side_map)
 	cases_map[cid] = json2.Any(case_obj)
 	cloned['cases'] = json2.Any(cases_map)
 	return cloned
+}
+
+fn frame_entry_wrote(obs json2.Any) bool {
+	if n := as_finite_f64(obs) {
+		return n > 0
+	}
+	m := j_map(obs) or { return false }
+	for wk in ['writes', 'operations', 'events'] {
+		wv := m[wk] or { continue }
+		if (as_finite_f64(wv) or { 0.0 }) > 0 || (j_arr(wv) or { []json2.Any{} }).len > 0 {
+			return true
+		}
+	}
+	return 'before' in m && 'after' in m && !values_equal(m['before'] or { json2.Null{} }, m['after'] or {
+		json2.Null{}
+	})
+}
+
+const obs_max_safe_int = i64(9007199254740992)
+
+fn sanitize_obs_value(v json2.Any, depth int) ?json2.Any {
+	if depth > 6 {
+		return none
+	}
+	match v {
+		json2.Null, bool, int, i32, i16, i8, u32, u16, u8 {
+			return v
+		}
+		string {
+			return if v.len <= 1024 { v } else { none }
+		}
+		i64 {
+			return if v > -obs_max_safe_int && v < obs_max_safe_int { v } else { none }
+		}
+		u64 {
+			return if v < u64(obs_max_safe_int) { v } else { none }
+		}
+		f64, f32 {
+			_ := as_finite_f64(v) or { return none }
+			return v
+		}
+		[]json2.Any {
+			if v.len > 64 {
+				return none
+			}
+			mut out := []json2.Any{cap: v.len}
+			for item in v {
+				out << sanitize_obs_value(item, depth + 1)?
+			}
+			return json2.Any(out)
+		}
+		map[string]json2.Any {
+			if v.len > 64 {
+				return none
+			}
+			mut out := map[string]json2.Any{}
+			for k, val in v {
+				if depth == 0 && k in ['_frame', '_when_env'] {
+					continue
+				}
+				ek := if k.starts_with('$') { '$' + k } else { k }
+				out[ek] = sanitize_obs_value(val, depth + 1)?
+			}
+			return json2.Any(out)
+		}
+		else {
+			return none
+		}
+	}
 }

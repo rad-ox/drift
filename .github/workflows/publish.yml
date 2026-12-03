@@ -1,4 +1,4 @@
-name: Publish Registry Packages (crates.io & Maven Central)
+name: Publish Registry Packages
 
 on:
   release:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Target registries to publish (all, crates, maven)'
+        description: 'Target registries'
         required: false
         default: 'all'
         type: choice
@@ -14,109 +14,456 @@ on:
           - all
           - crates
           - maven
+          - pypi
+          - npm
+      allow_bootstrap_token:
+        description: 'Allow bootstrap CARGO_REGISTRY_TOKEN'
+        required: false
+        default: false
+        type: boolean
+      confirm_maven_redeploy:
+        description: 'Confirm Portal has no pending bundle'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish-registries:
-    name: Publish to crates.io & Maven Central
+  verify-release-assets:
+    name: Verify Release Assets
     runs-on: ubuntu-24.04
-    environment: release
+    permissions:
+      contents: read
     steps:
-      - name: Checkout Public Release Repository
+      - name: Checkout & Verify Tag
         run: |
+          set -euo pipefail
           git init -q .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "${GITHUB_SHA}"
           git checkout -q FETCH_HEAD
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          printf '%s\n' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$' || { echo "invalid VERSION: $ver" >&2; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "checkout: ref ${GITHUB_REF_NAME} != v${ver}" >&2
+            exit 1
+          fi
+          git fetch -q --depth=1 origin "refs/tags/v${ver}:refs/tags/v${ver}"
+          h=$(git rev-parse HEAD)
+          t=$(git rev-parse "refs/tags/v${ver}^{commit}")
+          [ "$h" = "$t" ] || { echo "HEAD (${h}) != release tag v${ver} (${t})" >&2; exit 1; }
 
-      - name: Publish drift_rust to crates.io
-        if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'crates' }}
+      - name: Verify Release Assets
+        run: |
+          set -euo pipefail
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          grep -qE '^[^#[:space:]]+[[:space:]]+ssh-' release/RELEASE_SIGNERS || { echo "missing RELEASE_SIGNERS" >&2; exit 1; }
+          test -f release/tuf/root.json && test -f release/tuf_verify.py
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ver}"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work"/{dl,bin,home}
+          tgts=(drift-${ver}-{linux-x64,macos-arm64,macos-x64}.tar.gz "drift-${ver}-windows-x64.zip")
+          for f in SHA256SUMS{,.sig} tuf-{root,timestamp,snapshot,targets}.json "${tgts[@]}"; do
+            curl -fsSL "$base/$f" -o "$work/dl/$f"
+          done
+          ssh-keygen -Y verify -f release/RELEASE_SIGNERS -I release@rad-ox.github.io -n drift-release -s "$work/dl/SHA256SUMS.sig" < "$work/dl/SHA256SUMS"
+          for t in "${tgts[@]}"; do
+            python3 -B release/tuf_verify.py verify --root release/tuf/root.json --meta-dir "$work/dl" --state "$work/tuf-state.json" --target "$t" --file "$work/dl/$t"
+          done
+          lc=$(wc -l < "$work/dl/SHA256SUMS" | tr -d '[:space:]')
+          [ "$lc" -eq 4 ] || { echo "expected 4 SHA256SUMS lines, got $lc" >&2; exit 1; }
+          [ "$(awk '{ if (NF != 2 || $1 !~ /^[0-9a-f]{64}$/) exit 1; print $2 }' "$work/dl/SHA256SUMS" | LC_ALL=C sort)" = "$(printf '%s\n' "${tgts[@]}" | LC_ALL=C sort)" ] || { echo "SHA256SUMS mismatch" >&2; exit 1; }
+          (cd "$work/dl" && sha256sum --strict -c SHA256SUMS)
+          python3 -B - "$work/dl" "$ver" "$work/bin/drift" "$work/home" <<'VERIFY_PY'
+          import hashlib, json, os, subprocess, sys, tarfile, zipfile
+          from pathlib import Path
+          dl, ver, bp, home = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4]
+          roots, h = 'VERSION pyproject.toml README.md LICENSE LICENSE-BINARY'.split(), lambda b: hashlib.sha256(b).hexdigest()
+          is_inp = lambda r: r in roots or ('/' not in r and (r in ('setup.py', 'setup.cfg', 'MANIFEST.in') or r.startswith(('LICEN', 'COPYING', 'NOTICE', 'AUTHORS')))) or (r.startswith(('verifier/', 'bridges/')) and r != 'bridges/jvm/release.xml')
+          co = {}
+          for p in Path('.').iterdir():
+            if is_inp(p.name):
+              if p.is_symlink() or not p.is_file():
+                sys.exit(f'bad {p.name}')
+              co[p.name] = h(p.read_bytes())
+          miss = sorted(set(roots) - set(co))
+          if miss:
+            sys.exit(f'missing {miss}')
+          for d in ('verifier', 'bridges'):
+            dp = Path(d)
+            if dp.is_symlink() or not dp.is_dir():
+              sys.exit(f'missing {d}')
+            ps = list(dp.rglob('*'))
+            if any(p.is_symlink() for p in ps):
+              sys.exit(f'symlink in {d}')
+            fs = [p for p in ps if p.is_file() and is_inp(p.as_posix())]
+            if not fs:
+              sys.exit(f'empty {d}')
+            co.update({p.as_posix(): h(p.read_bytes()) for p in fs})
+          marks = tuple(x.encode() for x in 'generate_mutants_batch drift__ext__ drift__sweep__ drift__stats__ stats_churn drift__impact__ drift__selection__'.split())
+          for plat in 'linux-x64 macos-arm64 macos-x64 windows-x64'.split():
+            ext, brel = ('zip', 'bin/drift.exe') if plat == 'windows-x64' else ('tar.gz', 'bin/drift')
+            ap, pref, braw, amap = dl / f'drift-{ver}-{plat}.{ext}', f'drift-{ver}-{plat}/', None, {}
+            n = len(pref)
+            if ext == 'zip':
+              with zipfile.ZipFile(ap) as zf:
+                it = [(z.filename[n:], ((z.external_attr >> 16) & 0o170000) != 0o120000, zf.read(z)) for z in zf.infolist() if not z.is_dir() and z.filename.startswith(pref)]
+            else:
+              with tarfile.open(ap, 'r:gz') as tf:
+                it = [(m.name[n:], m.isfile(), tf.extractfile(m).read() if m.isfile() else b'') for m in tf.getmembers() if not m.isdir() and m.name.startswith(pref)]
+            for rel, ok, data in it:
+              if rel != brel and not is_inp(rel):
+                continue
+              if not ok or (braw is not None if rel == brel else rel in amap):
+                sys.exit(f'{plat}: invalid/dup {rel}')
+              if rel == brel:
+                braw = data
+              else:
+                amap[rel] = h(data)
+            if not braw:
+              sys.exit(f'{plat}: missing binary {brel}')
+            for mk in marks:
+              if mk in braw:
+                sys.exit(f'{plat}: commercial symbol leaked: {mk.decode()}')
+            if amap != co:
+              sys.exit(f'{plat}: checkout inputs disagree with archive')
+            if plat == 'linux-x64':
+              bp.write_bytes(braw)
+              bp.chmod(0o755)
+          env = {'PATH': os.environ.get('PATH', ''), 'HOME': home}
+          run = lambda *a: subprocess.run([str(bp), *a], env=env, capture_output=True, text=True)
+          vr = run('version', '--json')
+          if vr.returncode:
+            sys.exit(f'version rc={vr.returncode}')
+          info = json.loads(vr.stdout)
+          if (info.get('compiled_edition'), info.get('effective_edition')) != ('free', 'free'):
+            sys.exit(f'non-free edition: {info}')
+          if info.get('version') != ver:
+            sys.exit(f'version mismatch: {info.get("version")!r}')
+          sr = run('select')
+          out = (sr.stderr or '') + (sr.stdout or '')
+          if sr.returncode != 2 or not any(x in out for x in ('requires DRIFT Pro', 'requires DRIFT Enterprise')):
+            sys.exit(f'select gate rc={sr.returncode}')
+          print(f'verified signed Free release v{ver}')
+          VERIFY_PY
+
+  publish-crates:
+    name: Publish crates.io
+    needs: [verify-release-assets]
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'crates' }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout & Verify Tag
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          printf '%s\n' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$' || { echo "invalid VERSION: $ver" >&2; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "checkout: ref ${GITHUB_REF_NAME} != v${ver}" >&2
+            exit 1
+          fi
+          git fetch -q --depth=1 origin "refs/tags/v${ver}:refs/tags/v${ver}"
+          h=$(git rev-parse HEAD)
+          t=$(git rev-parse "refs/tags/v${ver}^{commit}")
+          [ "$h" = "$t" ] || { echo "HEAD (${h}) != release tag v${ver} (${t})" >&2; exit 1; }
+
+      - name: Publish crates.io
         working-directory: bridges/rust
         env:
-          FALLBACK_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          ALLOW_BOOTSTRAP_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_bootstrap_token && 'true' || 'false' }}
+          FALLBACK_CARGO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_bootstrap_token && secrets.CARGO_REGISTRY_TOKEN || '' }}
         run: |
           python3 - <<'PY'
-          import json, os, shutil, subprocess, sys, urllib.error, urllib.request
+          import tempfile, tomllib
+          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
           from pathlib import Path
-
-          ua = {'User-Agent': 'drift-release-workflow/1.0'}
-          reg = os.environ.get('CRATES_REGISTRY_URL', 'https://crates.io').rstrip('/')
-          ver = Path('../../VERSION').read_text(encoding='utf-8').splitlines()[0].strip()
-
+          ua = {'User-Agent': 'drift-release/1.0'}
+          s = lambda v: str(v or '').strip()
+          env_s = lambda k, d='': os.environ.get(k, d).strip()
+          is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
+          is_hex = lambda v, n: len(v) == n and set(v) <= set('0123456789abcdef')
+          q = lambda v: uq.quote(v, safe='')
+          sha256_b = lambda b: hashlib.sha256(b).hexdigest()
+          read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def fetch(u, h=None, b=None, m=None):
+            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+              return r.read()
+          def fetch_opt(u, h=None):
+            try:
+              return fetch(u, h)
+            except ue.HTTPError as e:
+              if e.code == 404:
+                return None
+              sys.exit(f'HTTP {e.code} for {u}')
+            except ue.URLError as e:
+              sys.exit(f'query failed: {e}')
+          def get_json(u, h=None, b=None, m=None):
+            return json.loads(fetch(u, h, b, m))
+          def post_json(u, obj):
+            return get_json(u, {**ua, 'Content-Type': 'application/json'}, json.dumps(obj).encode(), 'POST')
+          def gh_jwt(aud):
+            iu, it = env_s('ACTIONS_ID_TOKEN_REQUEST_URL'), env_s('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+            if not iu or not it:
+              return ''
+            sep = '&' if '?' in iu else '?'
+            return s(get_json(f'{iu}{sep}audience={q(aud)}', {**ua, 'Authorization': f'bearer {it}'}).get('value'))
+          reg = env_s('CRATES_REGISTRY_URL', 'https://crates.io').rstrip('/')
+          api, tp = f'{reg}/api/v1/crates/drift_rust', f'{reg}/api/v1/trusted_publishing/tokens'
+          ver, cargo, fail = read_ver('../../VERSION'), env_s('CARGO_BIN', 'cargo'), lambda m: sys.exit(f'crates.io: {m}')
+          miss = [f for f in ('Cargo.toml', 'README.md', 'LICENSE') if not Path(f).is_file()]
+          if miss:
+            fail(f'missing dedicated crate file(s): {", ".join(miss)}')
+          pkg = tomllib.loads(Path('Cargo.toml').read_text('utf-8')).get('package') or {}
+          if (s(pkg.get('name')), s(pkg.get('version'))) != ('drift_rust', ver):
+            fail('Cargo.toml mismatch')
+          raw = fetch_opt(f'{api}/{ver}')
+          if raw is not None:
+            d = json.loads(raw)
+            pub = d.get('version') if isinstance(d, dict) else None
+            if not isinstance(pub, dict):
+              fail('invalid metadata')
+            if s(pub.get('num')) != ver:
+              fail('version mismatch')
+            psha = s(pub.get('checksum')).lower()
+            if not is_hex(psha, 64):
+              fail('invalid sha256')
+            with tempfile.TemporaryDirectory() as td:
+              subprocess.run([cargo, 'package', '--target-dir', td], check=True)
+              cf = Path(td) / 'package' / f'drift_rust-{ver}.crate'
+              if not cf.is_file():
+                fail(f'missing {cf.name}')
+              lsha = sha256_b(cf.read_bytes())
+            if lsha != psha:
+              fail(f'checksum mismatch ({lsha} != {psha})')
+            print(f'crates.io: drift_rust {ver} already published, skipping (verified sha256={lsha})')
+            sys.exit(0)
+          oidc = ''
           try:
-              req = urllib.request.Request(f'{reg}/api/v1/crates/drift_rust/{ver}', headers=ua)
-              with urllib.request.urlopen(req, timeout=15) as resp:
-                  if 'version' in json.loads(resp.read().decode('utf-8')):
-                      print(f'crates.io: drift_rust {ver} already published, skipping')
-                      sys.exit(0)
-          except (urllib.error.URLError, ValueError):
-              pass
-
-          oidc_token = ''
-          id_url = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL', '').strip()
-          id_tok = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN', '').strip()
-          if id_url and id_tok:
-              try:
-                  aud = reg.split('://', 1)[-1]
-                  sep = '&' if '?' in id_url else '?'
-                  jreq = urllib.request.Request(f'{id_url}{sep}audience={aud}', headers={**ua, 'Authorization': f'bearer {id_tok}'})
-                  with urllib.request.urlopen(jreq, timeout=15) as jresp:
-                      jwt = json.loads(jresp.read().decode('utf-8')).get('value', '')
-                  if jwt:
-                      treq = urllib.request.Request(
-                          f'{reg}/api/v1/trusted_publishing/tokens',
-                          data=json.dumps({'jwt': jwt}).encode('utf-8'),
-                          headers={**ua, 'Content-Type': 'application/json'},
-                          method='POST',
-                      )
-                      with urllib.request.urlopen(treq, timeout=15) as tresp:
-                          oidc_token = json.loads(tresp.read().decode('utf-8')).get('token', '').strip()
-              except (urllib.error.URLError, ValueError):
-                  oidc_token = ''
-
-          if oidc_token:
-              print(f'::add-mask::{oidc_token}', flush=True)
-              print('crates.io: authenticated via OIDC Trusted Publishing', flush=True)
-              token = oidc_token
+            jwt = gh_jwt(reg.split('://', 1)[-1])
+            if jwt:
+              oidc = s(post_json(tp, {'jwt': jwt}).get('token'))
+          except (ue.URLError, ValueError):
+            oidc = ''
+          if oidc:
+            print(f'::add-mask::{oidc}', flush=True)
+            tok = oidc
           else:
-              token = os.environ.get('FALLBACK_CARGO_TOKEN', '').strip()
-              if not token:
-                  print('crates.io: neither OIDC Trusted Publishing nor CARGO_REGISTRY_TOKEN is configured', file=sys.stderr)
-                  sys.exit(1)
-              print('crates.io: OIDC Trusted Publishing not active, using CARGO_REGISTRY_TOKEN', flush=True)
-
+            if not is_true('ALLOW_BOOTSTRAP_TOKEN'):
+              fail('allow_bootstrap_token is not enabled')
+            if fetch_opt(api) is not None:
+              fail('crate exists; bootstrap is initial-only')
+            tok = env_s('FALLBACK_CARGO_TOKEN')
+            if not tok:
+              fail('no token')
           try:
-              shutil.copy2('../../README.md', 'README.md')
-              shutil.copy2('../../LICENSE', 'LICENSE')
-              env = {k: v for k, v in os.environ.items() if k != 'FALLBACK_CARGO_TOKEN'}
-              env['CARGO_REGISTRY_TOKEN'] = token
-              subprocess.run([os.environ.get('CARGO_BIN', 'cargo'), 'publish', '--allow-dirty'], env=env, check=True)
+            env = {k: v for k, v in os.environ.items() if k not in ('FALLBACK_CARGO_TOKEN', 'ALLOW_BOOTSTRAP_TOKEN')}
+            env['CARGO_REGISTRY_TOKEN'] = tok
+            subprocess.run([cargo, 'publish'], env=env, check=True)
           finally:
-              if oidc_token:
-                  try:
-                      dreq = urllib.request.Request(
-                          f'{reg}/api/v1/trusted_publishing/tokens',
-                          headers={**ua, 'Authorization': f'Bearer {oidc_token}'},
-                          method='DELETE',
-                      )
-                      with urllib.request.urlopen(dreq, timeout=15):
-                          pass
-                  except urllib.error.URLError:
-                      pass
+            if oidc:
+              try:
+                fetch(tp, {**ua, 'Authorization': f'Bearer {oidc}'}, None, 'DELETE')
+              except ue.URLError:
+                pass
           PY
 
-      - name: Setup Java 25 for Maven Central
-        if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
+  publish-maven:
+    name: Publish Maven Central
+    needs: [verify-release-assets]
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
+    concurrency:
+      group: publish-maven-${{ github.sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout & Verify Tag
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          printf '%s\n' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$' || { echo "invalid VERSION: $ver" >&2; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "checkout: ref ${GITHUB_REF_NAME} != v${ver}" >&2
+            exit 1
+          fi
+          git fetch -q --depth=1 origin "refs/tags/v${ver}:refs/tags/v${ver}"
+          h=$(git rev-parse HEAD)
+          t=$(git rev-parse "refs/tags/v${ver}^{commit}")
+          [ "$h" = "$t" ] || { echo "HEAD (${h}) != release tag v${ver} (${t})" >&2; exit 1; }
+
+      - name: Setup Java 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - name: Verify Release Binaries & Deploy to Maven Central (io.github.rad-ox)
-        if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
+      - name: Cache Portal State
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/drift-maven
+          key: maven-portal-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            maven-portal-${{ github.sha }}-
+
+      - name: Verify Central
+        id: maven_verify
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          CONFIRM_MAVEN_REDEPLOY: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.confirm_maven_redeploy && 'true' || 'false' }}
+        run: |
+          python3 -B - <<'MAVEN_PY'
+          import base64, xml.etree.ElementTree as ET
+          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
+          from pathlib import Path
+          ua = {'User-Agent': 'drift-release/1.0'}
+          s = lambda v: str(v or '').strip()
+          env_s = lambda k, d='': os.environ.get(k, d).strip()
+          is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
+          is_hex = lambda v, n: len(v) == n and set(v) <= set('0123456789abcdef')
+          q = lambda v: uq.quote(v, safe='')
+          sha256_b = lambda b: hashlib.sha256(b).hexdigest()
+          read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def fetch(u, h=None, b=None, m=None):
+            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+              return r.read()
+          def fetch_opt(u, h=None):
+            try:
+              return fetch(u, h)
+            except ue.HTTPError as e:
+              if e.code == 404:
+                return None
+              sys.exit(f'HTTP {e.code} for {u}')
+            except ue.URLError as e:
+              sys.exit(f'query failed: {e}')
+          def get_json(u, h=None, b=None, m=None):
+            return json.loads(fetch(u, h, b, m))
+          def post_json(u, obj):
+            return get_json(u, {**ua, 'Content-Type': 'application/json'}, json.dumps(obj).encode(), 'POST')
+          def write_out(k, v):
+            p = env_s('GITHUB_OUTPUT')
+            if p:
+              with open(p, 'a', encoding='utf-8') as f:
+                f.write(f'{k}={v}\n')
+          want, sufs = ['drift-junit', 'drift-maven-plugin'], ('.pom', '.jar', '-sources.jar', '-javadoc.jar')
+          def local_digests(jvm, ver):
+            return {fn: hashlib.sha256(lp.read_bytes()).hexdigest() for m in want for sf in sufs if (fn := f'{m}-{ver}{sf}') and (lp := (jvm / m / 'pom.xml' if sf == '.pom' else jvm / m / 'target' / fn)).is_file()}
+          def state_file(ver):
+            return Path(os.environ.get('MAVEN_PORTAL_STATE_DIR') or (Path.home() / '.cache/drift-maven')) / f'v{ver}.json'
+          def save_state(ver, obj):
+            sf = state_file(ver)
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            sf.write_text(json.dumps({'version': ver, **obj}) + '\n', 'utf-8')
+          pns, gid, ver, jvm = '{http://maven.apache.org/POM/4.0.0}', 'io.github.rad-ox', read_ver(), Path('bridges/jvm')
+          fail, txt = lambda m: sys.exit(f'maven: {m}'), lambda el, t: s(el.findtext(f'{pns}{t}'))
+          rel = ET.parse(jvm / 'release.xml').getroot()
+          req = {'modelVersion': '4.0.0', 'groupId': gid, 'artifactId': 'drift-release', 'version': ver, 'packaging': 'pom'}
+          rt, rp, rm = [c.tag for c in rel], rel.find(f'{pns}properties'), rel.find(f'{pns}modules')
+          kids = lambda el: [] if el is None else [(c.tag, s(c.text), len(c)) for c in el]
+          if (rel.tag != f'{pns}project' or len(rt) != len(set(rt)) or not set(rt) <= {f'{pns}{k}' for k in (*req, 'name', 'properties', 'modules')} or any(len(c) for c in rel if c not in (rp, rm)) or any(txt(rel, k) != v for k, v in req.items()) or kids(rp) != [(f'{pns}maven.deploy.skip', 'true', 0)] or kids(rm) != [(f'{pns}module', m, 0) for m in want]):
+            fail('invalid release.xml')
+          if any(p.is_dir() and p.name not in want for p in jvm.iterdir()):
+            fail('unexpected jvm dir')
+          for mod in want:
+            pom = ET.parse(jvm / mod / 'pom.xml').getroot()
+            if (txt(pom, 'groupId'), txt(pom, 'artifactId'), txt(pom, 'version')) != (gid, mod, ver):
+              fail(f'{mod} POM coords mismatch')
+            lics = [s(e.text) for e in pom.findall(f'{pns}licenses/{pns}license/{pns}name')]
+            if set(lics) != {'MIT License'}:
+              fail(f'{mod}: non-MIT')
+          exp = [(m, f'{m}-{ver}{sf}') for m in want for sf in sufs]
+          def skip_ok(emap, msg=''):
+            epoch = int(env_s('SOURCE_DATE_EPOCH') or subprocess.check_output(['git', 'log', '-1', '--format=%ct'], text=True).strip())
+            subprocess.run(['mvn', '-B', '-f', 'bridges/jvm/release.xml', '-Pcentral', '-Dgpg.skip=true', '-DskipTests', '-Dnotimestamp=true', f'-Dproject.build.outputTimestamp={epoch}', 'package'], check=True)
+            ld = local_digests(jvm, ver)
+            for _, fn in exp:
+              if ld.get(fn) != emap.get(fn):
+                fail(f'{fn} sha256 mismatch')
+            write_out('deploy_action', 'skip')
+            if msg:
+              print(msg)
+            sys.exit(0)
+          repo, present = env_s('MAVEN_CENTRAL_REPO_URL', 'https://repo1.maven.org/maven2').rstrip('/'), {}
+          for mod, fn in exp:
+            u = f'{repo}/io/github/rad-ox/{mod}/{ver}/{fn}'
+            body = fetch_opt(u)
+            if body is None:
+              continue
+            sha = sha256_b(body)
+            sraw = fetch_opt(f'{u}.sha256')
+            if sraw is not None and sraw.decode().split()[0].lower() != sha:
+              fail(f'{fn}.sha256 mismatch')
+            present[fn] = sha
+          if len(present) == len(exp):
+            skip_ok(present)
+          if present:
+            fail(f'partial Central state ({len(present)}/{len(exp)})')
+          cu, ct = env_s('CENTRAL_USERNAME'), env_s('CENTRAL_TOKEN')
+          if not cu or not ct:
+            fail('no Portal creds')
+          papi = env_s('MAVEN_CENTRAL_PORTAL_URL', 'https://central.sonatype.com').rstrip('/') + '/api/v1/publisher'
+          phdr = {**ua, 'Authorization': 'Bearer ' + base64.b64encode(f'{cu}:{ct}'.encode()).decode()}
+          for mod in want:
+            d = get_json(f'{papi}/published?namespace={gid}&name={mod}&version={q(ver)}', phdr)
+            if not isinstance(d, dict) or type(d.get('published')) is not bool:
+              fail('bad Portal resp')
+            if d['published']:
+              fail(f'{mod}:{ver} published in Portal')
+          sf, cmr = state_file(ver), 'confirm_maven_redeploy=true'
+          confirmed = is_true('CONFIRM_MAVEN_REDEPLOY') and env_s('GITHUB_EVENT_NAME') == 'workflow_dispatch' and env_s('GITHUB_RUN_ATTEMPT') == '1'
+          if sf.is_file():
+            sd = json.loads(sf.read_text('utf-8'))
+            if not isinstance(sd, dict) or sd.get('version') != ver:
+              fail('corrupt state')
+            if sd.get('status') == 'RESERVED':
+              if not confirmed:
+                fail(f'prior upload reservation exists; verify Portal and set {cmr}')
+            else:
+              dep_id, digs = s(sd.get('deployment_id')), sd.get('digests')
+              if not dep_id or not isinstance(digs, dict) or set(digs) != {fn for _, fn in exp}:
+                fail('corrupt state')
+              ps = get_json(f'{papi}/status?id={q(dep_id)}', phdr, b'', 'POST')
+              st, purls = s(ps.get('deploymentState')).upper(), ps.get('purls')
+              if isinstance(purls, list) and not all(f'pkg:maven/{gid}/{m}@{ver}' in purls for m in want):
+                fail('purls mismatch')
+              if st in 'PENDING VALIDATING VALIDATED PUBLISHING'.split():
+                skip_ok(digs, f'maven: {dep_id} {st} in Portal, skipping')
+              if st == 'PUBLISHED':
+                fail(f'{dep_id} PUBLISHED in Portal')
+              if st != 'FAILED':
+                fail(f'unknown Portal state {st!r}')
+              if not confirmed:
+                fail(f'{dep_id} FAILED does not prove absence; set {cmr}')
+          elif not confirmed:
+            fail(f'no Portal receipt; set {cmr}')
+          write_out('deploy_action', 'deploy')
+          MAVEN_PY
+
+      - name: Test MIT Reactor
+        if: ${{ steps.maven_verify.outputs.deploy_action == 'deploy' }}
+        run: |
+          set -euo pipefail
+          mvn -B -f bridges/jvm/release.xml test
+
+      - name: Deploy Central
+        if: ${{ steps.maven_verify.outputs.deploy_action == 'deploy' }}
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
@@ -124,40 +471,296 @@ jobs:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
+          for v in CENTRAL_USERNAME CENTRAL_TOKEN GPG_PRIVATE_KEY MAVEN_GPG_PASSPHRASE; do
+            [ -n "${!v:-}" ] || { echo "maven: missing ${v}" >&2; exit 1; }
+          done
           ver=$(sed -n '1p' VERSION | tr -d '\r\n')
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ver}"
-          work=$(mktemp -d)
-          gnupg_dir=$(mktemp -d)
-          chmod 700 "$gnupg_dir"
-          trap 'rm -rf "$work" "$gnupg_dir" ~/.m2/settings.xml' EXIT
-
-          mkdir -p "$work/dl" "$work/bin"
-          curl -fsSL "$base/SHA256SUMS" -o "$work/dl/SHA256SUMS"
-          curl -fsSL "$base/drift-${ver}-linux-x64.tar.gz" -o "$work/dl/drift-${ver}-linux-x64.tar.gz"
-          curl -fsSL "$base/drift-${ver}-windows-x64.zip" -o "$work/dl/drift-${ver}-windows-x64.zip"
-          (cd "$work/dl" && grep -E "  drift-${ver}-(linux-x64\.tar\.gz|windows-x64\.zip)$" SHA256SUMS | sha256sum --quiet -c -)
-          tar -xzf "$work/dl/drift-${ver}-linux-x64.tar.gz" -C "$work/bin" --strip-components=2 "drift-${ver}-linux-x64/bin/drift"
-          unzip -q -j "$work/dl/drift-${ver}-windows-x64.zip" "drift-${ver}-windows-x64/bin/drift.exe" -d "$work/bin"
-
-          export GNUPGHOME="$gnupg_dir"
+          ep="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+          gd=$(mktemp -d)
+          log=$(mktemp)
+          chmod 700 "$gd"
+          trap 'rm -rf "$gd" "$log" ~/.m2/settings.xml' EXIT
+          export GNUPGHOME="$gd"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          printf 'pinentry-mode loopback\n' >> "$GNUPGHOME/gpg.conf"
-
+          printf 'pinentry-mode loopback\n' >> "$gd/gpg.conf"
           mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<'XML'
-          <settings>
-            <servers>
-              <server>
-                <id>central</id>
-                <username>${env.CENTRAL_USERNAME}</username>
-                <password>${env.CENTRAL_TOKEN}</password>
-              </server>
-            </servers>
-          </settings>
-          XML
+          printf '%s\n' '<settings><servers><server><id>central</id><username>${env.CENTRAL_USERNAME}</username><password>${env.CENTRAL_TOKEN}</password></server></servers></settings>' > ~/.m2/settings.xml
           chmod 600 ~/.m2/settings.xml
+          python3 -B - "$ver" <<'MAVEN_RESERVE_PY'
+          import json, os, sys
+          from pathlib import Path
+          want, sufs = ['drift-junit', 'drift-maven-plugin'], ('.pom', '.jar', '-sources.jar', '-javadoc.jar')
+          def local_digests(jvm, ver):
+            return {fn: hashlib.sha256(lp.read_bytes()).hexdigest() for m in want for sf in sufs if (fn := f'{m}-{ver}{sf}') and (lp := (jvm / m / 'pom.xml' if sf == '.pom' else jvm / m / 'target' / fn)).is_file()}
+          def state_file(ver):
+            return Path(os.environ.get('MAVEN_PORTAL_STATE_DIR') or (Path.home() / '.cache/drift-maven')) / f'v{ver}.json'
+          def save_state(ver, obj):
+            sf = state_file(ver)
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            sf.write_text(json.dumps({'version': ver, **obj}) + '\n', 'utf-8')
+          save_state(sys.argv[1], {'status': 'RESERVED', 'run_id': os.environ.get('GITHUB_RUN_ID', '')})
+          MAVEN_RESERVE_PY
+          set +e
+          mvn -B -f bridges/jvm/release.xml -Pcentral -Dnotimestamp=true -Dproject.build.outputTimestamp="$ep" deploy 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          python3 -B - "$ver" "$log" "$rc" <<'MAVEN_STATE_PY'
+          import hashlib, json, os, re, sys
+          from pathlib import Path
+          want, sufs = ['drift-junit', 'drift-maven-plugin'], ('.pom', '.jar', '-sources.jar', '-javadoc.jar')
+          def local_digests(jvm, ver):
+            return {fn: hashlib.sha256(lp.read_bytes()).hexdigest() for m in want for sf in sufs if (fn := f'{m}-{ver}{sf}') and (lp := (jvm / m / 'pom.xml' if sf == '.pom' else jvm / m / 'target' / fn)).is_file()}
+          def state_file(ver):
+            return Path(os.environ.get('MAVEN_PORTAL_STATE_DIR') or (Path.home() / '.cache/drift-maven')) / f'v{ver}.json'
+          def save_state(ver, obj):
+            sf = state_file(ver)
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            sf.write_text(json.dumps({'version': ver, **obj}) + '\n', 'utf-8')
+          ver, txt, rc = sys.argv[1], Path(sys.argv[2]).read_text('utf-8', errors='replace'), int(sys.argv[3])
+          m = re.search(r'(?i)deployment(?:\s+id|Id)?[\s:=]+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})', txt)
+          if m:
+            save_state(ver, {'status': 'SUBMITTED', 'deployment_id': m.group(1), 'digests': local_digests(Path('bridges/jvm'), ver)})
+          elif not rc:
+            sys.exit('maven: missing deploymentId')
+          sys.exit(rc)
+          MAVEN_STATE_PY
 
-          mvn -B -f bridges/jvm/release.xml -Pcentral \
-            -Ddrift.linux="$work/bin/drift" \
-            -Ddrift.windows="$work/bin/drift.exe" \
-            deploy
+  publish-pypi:
+    name: Publish PyPI
+    needs: [verify-release-assets]
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi' }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout & Verify Tag
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          printf '%s\n' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$' || { echo "invalid VERSION: $ver" >&2; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "checkout: ref ${GITHUB_REF_NAME} != v${ver}" >&2
+            exit 1
+          fi
+          git fetch -q --depth=1 origin "refs/tags/v${ver}:refs/tags/v${ver}"
+          h=$(git rev-parse HEAD)
+          t=$(git rev-parse "refs/tags/v${ver}^{commit}")
+          [ "$h" = "$t" ] || { echo "HEAD (${h}) != release tag v${ver} (${t})" >&2; exit 1; }
+
+      - name: Setup Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Install PyPI Tools
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q --disable-pip-version-check build==1.2.2.post1 setuptools==75.8.2 wheel==0.45.1 twine==6.1.0
+
+      - name: Publish PyPI
+        run: |
+          python3 -B - <<'PYPI_PY'
+          import gzip, io, tarfile, tempfile, time, tomllib, zipfile
+          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
+          from pathlib import Path
+          ua = {'User-Agent': 'drift-release/1.0'}
+          s = lambda v: str(v or '').strip()
+          env_s = lambda k, d='': os.environ.get(k, d).strip()
+          is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
+          is_hex = lambda v, n: len(v) == n and set(v) <= set('0123456789abcdef')
+          q = lambda v: uq.quote(v, safe='')
+          sha256_b = lambda b: hashlib.sha256(b).hexdigest()
+          read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def fetch(u, h=None, b=None, m=None):
+            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+              return r.read()
+          def fetch_opt(u, h=None):
+            try:
+              return fetch(u, h)
+            except ue.HTTPError as e:
+              if e.code == 404:
+                return None
+              sys.exit(f'HTTP {e.code} for {u}')
+            except ue.URLError as e:
+              sys.exit(f'query failed: {e}')
+          def get_json(u, h=None, b=None, m=None):
+            return json.loads(fetch(u, h, b, m))
+          def post_json(u, obj):
+            return get_json(u, {**ua, 'Content-Type': 'application/json'}, json.dumps(obj).encode(), 'POST')
+          def gh_jwt(aud):
+            iu, it = env_s('ACTIONS_ID_TOKEN_REQUEST_URL'), env_s('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+            if not iu or not it:
+              return ''
+            sep = '&' if '?' in iu else '?'
+            return s(get_json(f'{iu}{sep}audience={q(aud)}', {**ua, 'Authorization': f'bearer {it}'}).get('value'))
+          epoch = int(env_s('SOURCE_DATE_EPOCH') or subprocess.check_output(['git', 'log', '-1', '--format=%ct'], text=True).strip())
+          pypi, ver_exp = env_s('PYPI_REGISTRY_URL', 'https://pypi.org').rstrip('/'), read_ver()
+          fail = lambda m: sys.exit(f'pypi: {m}')
+          pkgs = [(Path('.'), 'drift-verify')] + ([(Path('bridges/py'), 'drift-bridge')] if Path('bridges/py/pyproject.toml').is_file() else [])
+          for pd, exp_n in pkgs:
+            proj = tomllib.loads((pd / 'pyproject.toml').read_text('utf-8')).get('project') or {}
+            if (s(proj.get('name')), s(proj.get('version'))) != (exp_n, ver_exp):
+              fail(f'{pd}/pyproject.toml identity mismatch')
+          def norm_arc(p):
+            dt, t, zd = time.gmtime(max(epoch, 315532800))[:6], p.with_suffix('.tmp'), zipfile.ZIP_DEFLATED
+            if p.suffix == '.whl':
+              with zipfile.ZipFile(p) as zi, zipfile.ZipFile(t, 'w', zd, True, 9) as zo:
+                for i in sorted(zi.infolist(), key=lambda x: x.filename):
+                  nz = zipfile.ZipInfo(i.filename, dt)
+                  nz.compress_type, nz.create_system, nz.external_attr = zd, 3, ((i.external_attr & (0o777 << 16)) or (0o644 << 16))
+                  zo.writestr(nz, zi.read(i.filename))
+            elif p.name.endswith('.tar.gz'):
+              with tarfile.open(p, 'r:gz') as ti, open(t, 'wb') as rf, gzip.GzipFile('', 'wb', 9, rf, epoch) as gz, tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as to:
+                for m in sorted(ti.getmembers(), key=lambda x: x.name):
+                  d = ti.extractfile(m).read() if m.isfile() else None
+                  nm = tarfile.TarInfo(m.name)
+                  nm.type, nm.mode, nm.mtime, nm.size = m.type, m.mode & 0o777, epoch, (len(d) if d is not None else 0)
+                  if m.issym() or m.islnk():
+                    nm.linkname = m.linkname
+                  to.addfile(nm, io.BytesIO(d) if d is not None else None)
+            else:
+              return
+            t.replace(p)
+          def fetch_remote(name):
+            raw = fetch_opt(f'{pypi}/pypi/{q(name)}/{q(ver_exp)}/json')
+            if raw is None:
+              return None
+            urls = json.loads(raw).get('urls')
+            if not isinstance(urls, list) or not urls:
+              fail(f'{name}: no urls')
+            return {s(u.get('filename')): s((u.get('digests') or {}).get('sha256')).lower() for u in urls if isinstance(u, dict)}
+          def reconcile(name, arts, rem, complete):
+            lmap = {a.name: sha256_b(a.read_bytes()) for a in arts}
+            if rem is None:
+              if complete:
+                fail(f'{name}: absent')
+              return list(arts)
+            extra = sorted(set(rem) - set(lmap))
+            if extra:
+              fail(f'unexpected remote file(s): {extra}')
+            for a in arts:
+              if a.name in rem and (not is_hex(rem[a.name], 64) or lmap[a.name] != rem[a.name]):
+                fail(f'sha256 mismatch for {a.name}')
+            miss = [a for a in arts if a.name not in rem]
+            if complete and miss:
+              fail(f'incomplete after conflict: {[p.name for p in miss]}')
+            return miss
+          def mint_token():
+            aud = s(get_json(f'{pypi}/_/oidc/audience').get('audience'))
+            jwt = gh_jwt(aud) if aud else ''
+            if not jwt:
+              fail('missing GitHub OIDC')
+            tok = s(post_json(f'{pypi}/_/oidc/mint-token', {'token': jwt}).get('token'))
+            if not tok:
+              fail('mint failed')
+            print(f'::add-mask::{tok}', flush=True)
+            return tok
+          minted, pym, benv = '', [sys.executable, '-m'], {**os.environ, 'SOURCE_DATE_EPOCH': str(epoch)}
+          with tempfile.TemporaryDirectory() as td:
+            for i, (pd, name) in enumerate(pkgs):
+              dist = Path(td) / f'd{i}'
+              dist.mkdir()
+              subprocess.run([*pym, 'build', '--no-isolation', '--sdist', '--wheel', '--outdir', str(dist), str(pd)], env=benv, check=True)
+              arts = sorted(p for p in dist.iterdir() if p.is_file())
+              if not arts:
+                fail(f'no dist: {name}')
+              for a in arts:
+                norm_arc(a)
+              up_f = reconcile(name, arts, fetch_remote(name), False)
+              if not up_f:
+                print(f'pypi: {name} {ver_exp} already published with matching sha256, skipping')
+                continue
+              minted = minted or mint_token()
+              up = subprocess.run([*pym, 'twine', 'upload', '--non-interactive', *(str(p) for p in up_f)], env={**os.environ, 'TWINE_USERNAME': '__token__', 'TWINE_PASSWORD': minted})
+              if up.returncode:
+                reconcile(name, arts, fetch_remote(name), True)
+                print(f'pypi: {name} {ver_exp} reconciled after upload conflict')
+              else:
+                print(f'pypi: published {name} {ver_exp}')
+          PYPI_PY
+
+  publish-npm:
+    name: Publish npm
+    needs: [verify-release-assets]
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'npm' }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout & Verify Tag
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          ver=$(sed -n '1p' VERSION | tr -d '\r\n')
+          printf '%s\n' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$' || { echo "invalid VERSION: $ver" >&2; exit 1; }
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "checkout: ref ${GITHUB_REF_NAME} != v${ver}" >&2
+            exit 1
+          fi
+          git fetch -q --depth=1 origin "refs/tags/v${ver}:refs/tags/v${ver}"
+          h=$(git rev-parse HEAD)
+          t=$(git rev-parse "refs/tags/v${ver}^{commit}")
+          [ "$h" = "$t" ] || { echo "HEAD (${h}) != release tag v${ver} (${t})" >&2; exit 1; }
+
+      - name: Setup Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish npm
+        working-directory: bridges
+        run: |
+          python3 -B - <<'NPM_PY'
+          import base64, hashlib, json, subprocess, sys, tempfile
+          from pathlib import Path
+          s, fail = lambda v: str(v or '').strip(), lambda m: sys.exit(f'npm: {m}')
+          run = lambda *a, **k: subprocess.run(['npm', *a], **k)
+          miss = [f for f in ('package.json', 'README.md', 'LICENSE') if not Path(f).is_file()]
+          if miss:
+            fail(f'missing dedicated package file(s): {", ".join(miss)}')
+          ver_exp = Path('../VERSION').read_text('utf-8').splitlines()[0].strip()
+          pkg = json.loads(Path('package.json').read_text('utf-8'))
+          name, ver = s(pkg.get('name')), s(pkg.get('version'))
+          if (name, ver) != ('@rad-ox/drift-bridge', ver_exp):
+            fail('package.json mismatch')
+          spec = f'{name}@{ver}'
+          v = run('view', spec, 'dist', '--json', capture_output=True, text=True)
+          pub = None
+          if not v.returncode and v.stdout.strip():
+            pub = json.loads(v.stdout.strip())
+            if not isinstance(pub, dict):
+              fail('unexpected dist')
+          elif v.returncode:
+            out = (v.stderr or '') + (v.stdout or '')
+            if 'E404' not in out and '404 Not Found' not in out:
+              fail(f'view rc={v.returncode}')
+          if pub is not None:
+            pi, ps = s(pub.get('integrity')), s(pub.get('shasum')).lower()
+            if not (pi.startswith('sha512-') and len(pi) == 95 and len(ps) == 40 and set(ps) <= set('0123456789abcdef')):
+              fail('missing or malformed integrity/shasum')
+            with tempfile.TemporaryDirectory() as td:
+              run('pack', '--pack-destination', td, '--json', check=True, capture_output=True, text=True)
+              tgzs = sorted(Path(td).glob('*.tgz'))
+              if len(tgzs) != 1:
+                fail(f'{len(tgzs)} tarballs')
+              raw = tgzs[0].read_bytes()
+            li = 'sha512-' + base64.b64encode(hashlib.sha512(raw).digest()).decode()
+            ls = hashlib.sha1(raw).hexdigest()
+            if li != pi or ls != ps:
+              fail('integrity mismatch')
+            print(f'npm: {spec} verified, skipping')
+            sys.exit(0)
+          run('publish', '--provenance', '--access', 'public', check=True)
+          NPM_PY

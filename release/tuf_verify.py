@@ -317,6 +317,57 @@ def _resolve_meta_file(meta_dir: Path, role: str) -> Path:
     return prefixed if prefixed.is_file() else plain
 
 
+def _check_monotonic_state(prev_state: Any, new_state: dict[str, int]) -> None:
+    if not isinstance(prev_state, dict):
+        raise ValueError("tuf.state.malformed")
+    for role in TUF_ROLES:
+        key = f"{role}_version"
+        prev_v = prev_state.get(key, 0)
+        if type(prev_v) is not int or prev_v < 0:
+            raise ValueError(f"tuf.state.malformed: {key}={prev_v!r}")
+        if new_state[key] < prev_v:
+            raise ValueError(f"tuf.{role}.rollback: {new_state[key]} < {prev_v}")
+
+
+def _commit_tuf_state(state_path: Path, new_state: dict[str, int]) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_path.with_name(state_path.name + ".lock")
+    with open(lock_path, "a+b") as lf:
+        if os.name == "nt":
+            import msvcrt
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            prev_state: Any = {}
+            if state_path.is_file():
+                try:
+                    prev_state = json.loads(state_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"tuf.state.malformed: {exc}") from exc
+            _check_monotonic_state(prev_state, new_state)
+            payload = (json.dumps(new_state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{state_path.name}.", suffix=".tmp", dir=str(state_path.parent))
+            try:
+                with os.fdopen(fd, "wb") as tf:
+                    tf.write(payload)
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                os.replace(tmp_name, state_path)
+            except BaseException:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+                raise
+        finally:
+            if os.name == "nt":
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def verify_tuf_update(
     trusted_root_path: Path,
     meta_dir: Path,
@@ -351,18 +402,12 @@ def verify_tuf_update(
         raise ValueError("tuf.root.expired")
     keys_map, roles_map = root_signed["keys"], root_signed["roles"]
 
-    prev_state: dict[str, int] = {}
-    if state_path is not None and state_path.is_file():
-        prev_state = json.loads(state_path.read_text(encoding="utf-8"))
-
     # 1. Timestamp (anti-freeze + anti-rollback)
     _, ts_doc = _load_bounded_json(_resolve_meta_file(meta_dir, "timestamp"), "timestamp")
     _verify_role_signatures(ts_doc, "timestamp", keys_map, roles_map["timestamp"])
     ts_signed = ts_doc["signed"]
     if parse_utc(ts_signed["expires"]) <= now_dt:
         raise ValueError("tuf.timestamp.expired")
-    if ts_signed["version"] < prev_state.get("timestamp_version", 0):
-        raise ValueError(f"tuf.timestamp.rollback: {ts_signed['version']} < {prev_state['timestamp_version']}")
     snap_meta = ts_signed.get("snapshot_meta")
     if not isinstance(snap_meta, dict) or not isinstance(snap_meta.get("hashes"), dict):
         raise ValueError("tuf.timestamp.malformed_snapshot_meta")
@@ -377,8 +422,6 @@ def verify_tuf_update(
         raise ValueError("tuf.snapshot.version_mismatch")
     if parse_utc(snap_signed["expires"]) <= now_dt:
         raise ValueError("tuf.snapshot.expired")
-    if snap_signed["version"] < prev_state.get("snapshot_version", 0):
-        raise ValueError(f"tuf.snapshot.rollback: {snap_signed['version']} < {prev_state['snapshot_version']}")
     tgt_meta = (snap_signed.get("meta") or {}).get("targets.json")
     if not isinstance(tgt_meta, dict) or not isinstance(tgt_meta.get("hashes"), dict):
         raise ValueError("tuf.snapshot.missing_targets_meta")
@@ -393,8 +436,6 @@ def verify_tuf_update(
         raise ValueError("tuf.targets.version_mismatch")
     if parse_utc(tgt_signed["expires"]) <= now_dt:
         raise ValueError("tuf.targets.expired")
-    if tgt_signed["version"] < prev_state.get("targets_version", 0):
-        raise ValueError(f"tuf.targets.rollback: {tgt_signed['version']} < {prev_state['targets_version']}")
 
     targets = tgt_signed.get("targets")
     if not isinstance(targets, dict):
@@ -418,10 +459,34 @@ def verify_tuf_update(
         "targets_version": tgt_signed["version"],
     }
     if state_path is not None:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps(new_state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _commit_tuf_state(state_path, new_state)
 
     return {"ok": True, "state": new_state, "targets": targets}
+
+
+def check_tuf_expiry(
+    trusted_root_path: Path,
+    meta_dir: Path,
+    *,
+    warn_days: int = 30,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    now_dt = now or dt.datetime.now(dt.timezone.utc)
+    verify_tuf_update(trusted_root_path, meta_dir, now=now_dt)
+    roles_info: dict[str, Any] = {}
+    alerts: list[str] = []
+    for role in TUF_ROLES:
+        p = _resolve_meta_file(meta_dir, role)
+        if not p.is_file() and role == "root":
+            p = trusted_root_path
+        _, doc = _load_bounded_json(p, role)
+        exp_str = doc["signed"]["expires"]
+        exp_dt = parse_utc(exp_str)
+        rem_days = (exp_dt - now_dt).total_seconds() / 86400.0
+        roles_info[role] = {"expires": exp_str, "days_remaining": round(rem_days, 2)}
+        if rem_days <= warn_days:
+            alerts.append(f"tuf.{role}.expiring_soon: {rem_days:.1f}d remaining (threshold <= {warn_days}d, expires {exp_str})")
+    return {"ok": not alerts, "warn_days": warn_days, "roles": roles_info, "alerts": alerts}
 
 
 def _gen_ed25519(dst: Path) -> tuple[Path, str]:
@@ -539,9 +604,24 @@ def main(argv: list[str]) -> int:
     gp.add_argument("--targets-key", type=Path, required=True)
     gp.add_argument("--meta-version", type=int, default=1)
 
+    cp = sub.add_parser("check-expiry")
+    cp.add_argument("--root", type=Path, required=True)
+    cp.add_argument("--meta-dir", type=Path, required=True)
+    cp.add_argument("--warn-days", type=int, default=30)
+    cp.add_argument("--now")
+
     a = p.parse_args(argv)
     if a.self_test:
         return run_self_test()
+    if a.cmd == "check-expiry":
+        now_dt = parse_utc(a.now) if a.now else None
+        rep = check_tuf_expiry(a.root, a.meta_dir, warn_days=a.warn_days, now=now_dt)
+        print(json.dumps(rep, sort_keys=True))
+        if not rep["ok"]:
+            for alert in rep["alerts"]:
+                print(f"tuf_verify: {alert}", file=sys.stderr)
+            return 1
+        return 0
     if a.cmd == "verify":
         checks = {a.target: a.file} if a.target and a.file else None
         now_dt = parse_utc(a.now) if a.now else None

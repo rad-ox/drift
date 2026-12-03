@@ -95,7 +95,7 @@ DRIFT_MUTANTS=.drift-work/mutants.json DRIFT_MUTATION_EVENTS=.drift-work/mutatio
 drift gate .drift/contracts --events .drift/events \
   --mutants .drift-work/mutants.json --mutation-events .drift-work/mutation-events \
   --attest target/drift/attestation.json --ssh-sign ~/.ssh/id_ed25519 \
-  --trust-root .drift/allowed_signers --verify-time 2026-11-10T09:00:00Z \
+  --trust-root ci/allowed_signers --verify-time 2026-11-10T09:00:00Z \
   --as junit > target/drift/junit.xml
 
 # Rank uncontracted Git churn hotspots, co-change coupled contracts, and C/U obligation density (--density --ops)

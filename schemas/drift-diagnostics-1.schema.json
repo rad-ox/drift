@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rad-ox/drift/schemas/drift-diagnostics-1.schema.json",
+  "title": "DRIFT Diagnostics Envelope v1 Schema",
+  "description": "Closed schema for opt-in `drift check --as diagnostics [--stdin --stdin-path FILE]` output: check-only static diagnostics with UTF-16 ranges, hierarchical symbols, bounded LLM hints, and grant/pact parity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "check_only",
+    "drift",
+    "file",
+    "findings",
+    "grant_reasons",
+    "kind",
+    "ok",
+    "pact_reasons",
+    "schema",
+    "symbols"
+  ],
+  "properties": {
+    "check_only": {
+      "const": true,
+      "description": "Explicitly marks that this envelope reports static check parity only, never drift gate proof attestation."
+    },
+    "drift": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "grant_reasons": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["contract", "profile", "config", "unknown"]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "pact_reasons": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "schema": {
+      "const": "drift.diagnostics/1"
+    },
+    "symbols": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/symbol" }
+    }
+  },
+  "$defs": {
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["character", "line"],
+      "properties": {
+        "character": { "type": "integer", "minimum": 0 },
+        "line": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["end", "start"],
+      "properties": {
+        "end": { "$ref": "#/$defs/position" },
+        "start": { "$ref": "#/$defs/position" }
+      }
+    },
+    "symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "pointer", "range", "selection_range"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["block", "case", "decision", "open", "assurance", "approval"]
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "pointer": { "type": "string", "pattern": "^/" },
+        "range": { "$ref": "#/$defs/range" },
+        "selection_range": { "$ref": "#/$defs/range" }
+      }
+    },
+    "related": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "message", "range"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "range": { "$ref": "#/$defs/range" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cause",
+        "code",
+        "fix",
+        "message",
+        "path",
+        "range",
+        "range_source",
+        "root_cause",
+        "severity"
+      ],
+      "properties": {
+        "allowed_hint": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+        },
+        "cause": { "type": "string", "minLength": 1 },
+        "code": { "type": "string", "minLength": 1 },
+        "fix": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "path": { "type": "string" },
+        "pointer": { "type": "string", "pattern": "^/" },
+        "range": { "$ref": "#/$defs/range" },
+        "range_source": {
+          "type": "string",
+          "enum": ["exact", "key", "parent", "file"]
+        },
+        "related": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/related" }
+        },
+        "root_cause": { "type": "boolean" },
+        "severity": { "const": "error" }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+drift = "0.3"
+profile = "cli-command@1"
+
+[schema.when]
+args = { type = "array" }
+stdin = { type = "string" }
+env = { type = "map" }
+
+[schema.then]
+exit_code = { type = "int", min = 0, max = 255, ptr = "/exit_code" }
+stdout = { type = "string", ptr = "/stdout" }
+stderr = { type = "string", ptr = "/stderr" }

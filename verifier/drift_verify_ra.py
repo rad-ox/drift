@@ -224,8 +224,8 @@ def evaluate_contract_controls_core(contract: dict[str, Any], res: list[dict[str
   return reasons, pending, out_ctrls
 
 
-def evaluate_detached_signatures_core(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_dig: str, decode_fn: Any, canonical_json_fn: Any, digest_matches_fn: Any) -> list[dict[str, Any]]:
-  return evaluate_detached_signatures_impl(verdicts, parsed_contracts, args, cfg_dig, decode_fn, canonical_json_fn, digest_matches_fn, _collect_files, _verify_ssh_sig_envelope, SIG_ENV_KEYS, SIG_PAYLOAD_KEYS)
+def evaluate_detached_signatures_core(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_dig: str, decode_fn: Any, canonical_json_fn: Any, digest_matches_fn: Any, policy: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+  return evaluate_detached_signatures_impl(verdicts, parsed_contracts, args, cfg_dig, decode_fn, canonical_json_fn, digest_matches_fn, _collect_files, _verify_ssh_sig_envelope, SIG_ENV_KEYS, SIG_PAYLOAD_KEYS, policy)
 
 
 __all__ = [

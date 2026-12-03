@@ -1,0 +1,15 @@
+drift = "0.3"
+kind = "config"
+
+[area]
+owner = "arch-team"
+
+[policy]
+pack = "core@1"
+approvers = ["arch-team"]
+proof = "verified"
+
+[approval]
+ref = "dr1:d843b433c4cf"
+by = "arch-team"
+at = 2026-12-03T17:45:42Z

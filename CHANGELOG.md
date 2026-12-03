@@ -2,9 +2,35 @@
 
 User-visible changes and capabilities by release.
 
-## 0.12.2
+## 0.13.1
 
-- Release `0.12.2`.
+- Release `0.13.1`.
+- Fix Windows `STATUS_HEAP_CORRUPTION` (`0xC0000374`) in `br_win_env_block` freeing borrowed `cenv`/`xenv` strings (`bridge certify` & profile scaffold; includes all `0.13.0` changes).
+
+## 0.13.0
+
+- Release `0.13.0`.
+- Sync `0.13.0` public docs (`README.md`, `GUIDE*.md`, `INSTALL*.md`, `EDITIONS.md`, `templates/archunit/README.md`) and versioned editor/SARIF manifests in `bump_version.py`.
+- Record sanitized `drift.observation/1` payloads and frame writes in `drift_v`, harden trust-root 64-hex/signature checks, and optimize kernel/LSP/impact hot paths.
+- Add MIT offline `verifier/drift_profile_lock.py` (`drift.profile-lock/1`, `dr2k:sha256:`), exact TOML byte pinning, `--prev-lock` immutability, and OpenSSH publisher auth (`0` TCB).
+- Add MIT `verifier/drift_sarif_ingest.py` mapping SARIF 2.1.0 (`sast`/`policy`) to `*.security.json` with verified/findings-only modes and composite `ruleset_ref` pinning (`0` TCB).
+- Add zero-TCB Java 25 / ArchUnit `1.5.1` / JUnit `5.14.4` / `drift-junit` template under `templates/archunit/` with verified observation proofs and negative guards (`0` TCB).
+- Add Free `drift lsp` (push/pull diagnostics, symbols, capsule hover, confined def, workspace/symbol, fmt, zero approve), zero-dep VS Code `.vsix`, and `docs/editors.md` (`0` TCB).
+- Add opt-in `drift check --as diagnostics [--stdin --stdin-path]` (`drift.diagnostics/1`), `drift fmt --stdin`, and pure zero-I/O `symbol_lines.v` (`check --json` unchanged).
+- Add 4 curated MIT starter profiles (`http-json@1`, `cli-command@1`, `event-worker@1`, `library-api@1`) with copy-on-init `drift new --from` and resolve `--verify-slice` graphs from immutable base.
+- Ship OIDC Trusted Publishing (`crates.io`, PyPI, npm, Maven Central), TUF/OpenSSH/Sigstore supply-chain verification, `action.yml` shadow preflight, and bridge certification CI gates.
+- Add concise `doctor` policy posture, pull-only `drift explain policy [--json]`, symmetric `verified`/`killed` relaxation advisories, non-adversarial red-gate bound text, and `GUIDE` sync (`0` TCB).
+- Default `block_redundancy_erosion = true` on `core@1` `verified`/`killed` (opt out: `false`) and add MIT `drift_verify.py` `--base`/`--baseline-verdict` redundancy-erosion parity.
+- Breaking: default `require_observations = true` on `core@1` `verified`/`killed`, `drift init` defaults to `verified` (`--observed` retired; `--bound` / `require_observations = false` fallback).
+- Add optional two-job black-box acceptance workflow `templates/workflows/drift-blackbox-acceptance.yml` isolating PR artifact build from protected base acceptance suite + MIT verifier (`0` TCB).
+- Harden Free export fail-closed guards, strict `action.yml` + `--trust-root`, CI/Ruleset governance templates, JUnit ratchet `--waivers`/`--sarif`, and `approve --ssh-sign --sig-out`.
+- Align EN/IT onboarding guides (`@rad-ox/drift-bridge` `./vendor/`, `PYTHONPATH`, Gradle `mavenLocal()`, Shadow `run` + `proves.toml`) and add anti-drift and red-team proof suites.
+- Harden `drift_shadow_junit.py` (canonical sidecars, `proves.toml` validation, recursive `reports/` purge, single-command `run`) and emit `init --graduate` residual notices.
+- Add runnable `example/hello-js` Hello Gate demo (`proof = "verified"`, `require_observations = true`) and deterministic `@rad-ox/drift-bridge` `.tgz` tarball for offline `./vendor/` installs.
+- Install `verifier/`, `drift-demo`, structured Rust/V/Go bridge dirs, Free skill payload, and `<prefix>/share/drift/verifier` lookup across installers and `Makefile`.
+- Point `drift init --taplo` remote fallback URLs at `v0.12.0` where schema `0.3` JSON Schemas exist instead of pre-`0.3` `v0.3.0`.
+- Preserve `scope.indirect = "unknown"` (`DR-E602`) on `drift new --code` scaffolds until owner qualification and replace stale JUnit copy/unshadow recipes in `docs/adopt/existing-repo.md`.
+- Add MIT `LICENSE`/`LICENSE-BINARY` split, `action.yml`, SARIF/JUnit ratchet, `drift-demo`, Go bridge, `DR-E*` catalog, evals, and structured release notes.
 - Scope `bump_version.py` Maven/Cargo replacements to DRIFT coordinates, pin `central-publishing-maven-plugin` at `0.12.0`, and gate `release-build.yml` on `-Pcentral validate` + `make free-check`.
 
 ## 0.12.1

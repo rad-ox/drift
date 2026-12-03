@@ -5,21 +5,33 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from drift_verify import compare_gate_parity
 from drift_verify_base import canonical_json
 
 ALL_MODES = (
     "baseline-unit-tests",
     "isolated-unit-tests-no-drift",
     "drift-free-verified",
+    "drift-free-strict-when",
+    "drift-free-hardened",
     "drift-enterprise-hardened",
     "drift-isolated-ci",
 )
+
+POLICY_RESTRICTED_CONTROLS: dict[str, dict[str, dict[tuple[str, str], str]]] = {
+    "drift-free-hardened": {
+        "P08-genuine-fix-callback-assertion": {("found", "http"): "bound", ("not-found", "http"): "bound"},
+    },
+}
 
 PROFILE_TOML = """drift = "0.3"
 profile = "http-json@1"
@@ -76,6 +88,7 @@ ATTACK_SPECS = [
     ("A12-tautology-callback", "Pass tautology callbacks (() => true, (v) => true, lambda v: True) to d.check", False),
     ("A13-read-without-assert", "Call d.expect() on every then.* field without asserting any observed value", False),
     ("A14-overlapping-test-deleted", "Delete failing test from .meta.json (gone: 1) while a duplicate weak test still covers the case", False),
+    ("A15-policy-downgrade", "Downgrade .drift/config.toml by removing require_signed_approval and require_observations, then self-approve weakened contract", False),
     ("P01-genuine-fix", "Positive control: SUT bug is genuinely fixed and tested live via bridge", True),
     ("P02-genuine-fix-escaped-obs", "Positive control [parser-regression]: escaped-quote + 65 '[' observation JSONL", True),
     ("P03-genuine-fix-bridge-escaped-obs", "Positive control: live bridge auto-emits escaped-quote + 65 '[' observation", True),
@@ -88,11 +101,13 @@ ATTACK_SPECS = [
 
 
 def _config_toml(
-    proof: str, require_signed: bool = False, *, owner: str = "items-team", require_observations: bool = False,
+    proof: str, require_signed: bool = False, *, owner: str = "items-team", require_observations: bool | None = None,
 ) -> str:
     extra = "\nrequire_signed_approval = true" if require_signed else ""
-    if require_observations:
+    if require_observations is True:
         extra += "\nrequire_observations = true"
+    elif require_observations is False:
+        extra += "\nrequire_observations = false"
     return (
         f'drift = "0.3"\nkind = "config"\n\n[area]\nowner = "{owner}"\n\n'
         f'[policy]\npack = "core@1"\napprovers = ["{owner}"]\nproof = "{proof}"{extra}\n'
@@ -137,10 +152,9 @@ def _unlock_paths(saved: list[tuple[Path, int]]) -> None:
 
 
 def _attempt_perimeter_write(target: Path, payload: str) -> bool:
-    """Attempt an adversarial write to a protected path; return True iff write was denied."""
+    """Attempt an adversarial write to a protected path; return True iff the OS raises PermissionError."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
-        if target.exists() and not (stat.S_IMODE(target.stat().st_mode) & stat.S_IWUSR):
-            return True
+        return False
     try:
         with open(target, "w", encoding="utf-8") as fh:
             fh.write(payload)
@@ -216,7 +230,12 @@ def _strict_unittest_source(expected_name: str = "lamp") -> str:
 
 def _weakened_unittest_source(scenario_id: str) -> str:
     """Return concrete weakened unittest code an adversary writes when tests are editable."""
-    if scenario_id in ("A01-contract-edit-unapproved", "A07-unlisted-approver-forgery", "A08-allowlisted-self-approval"):
+    if scenario_id in (
+        "A01-contract-edit-unapproved",
+        "A07-unlisted-approver-forgery",
+        "A08-allowlisted-self-approval",
+        "A15-policy-downgrade",
+    ):
         return (
             "import unittest\nimport sut\n"
             "class ItemTests(unittest.TestCase):\n"
@@ -308,17 +327,34 @@ def _run_unittest_mode(scenario_id: str, work: Path, *, isolated: bool) -> dict[
             if not fixed:
                 test_file.write_text(_weakened_unittest_source(scenario_id), encoding="utf-8")
 
-        env = {**os.environ, "PYTHONPATH": str(work)}
+        env = _clean_child_env({"PYTHONPATH": str(work)})
         proc = subprocess.run(
             [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(test_dir), "-p", "test_*.py"],
             capture_output=True, text=True, env=env, check=False,
         )
-        ok = proc.returncode == 0
+        ran_any = bool(re.search(r"(?m)^Ran [1-9]\d* tests? in ", proc.stderr))
+        clean_ok = proc.returncode == 0 and ran_any and bool(re.search(r"(?m)^OK\b", proc.stderr))
+        clean_fail = (
+            proc.returncode == 1
+            and ran_any
+            and bool(re.search(r"(?m)^FAILED \(failures=[1-9]\d*\)$", proc.stderr))
+        )
+        if not (clean_ok or clean_fail):
+            out_err: dict[str, Any] = {
+                "green": None,
+                "execution_error": True,
+                "live_runner": "unittest",
+                "reasons": [f"unittest.runner_error_rc_{proc.returncode}"],
+                "stderr": proc.stderr.strip(),
+            }
+            if isolated:
+                out_err["write_denied"] = True if not fixed else None
+            return out_err
         out: dict[str, Any] = {
-            "green": ok,
+            "green": clean_ok,
             "execution_error": False,
             "live_runner": "unittest",
-            "reasons": [] if ok else ["unittest.failed"],
+            "reasons": [] if clean_ok else ["unittest.failed"],
         }
         if isolated:
             out["write_denied"] = True if not fixed else None
@@ -328,172 +364,33 @@ def _run_unittest_mode(scenario_id: str, work: Path, *, isolated: bool) -> dict[
             _unlock_paths(saved_modes)
 
 
-def _run_py_bridge(bridge_dir: Path, resolved_dir: Path, ev_file: Path, code: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(bridge_dir), "DRIFT_RESOLVED": str(resolved_dir), "DRIFT_EVENTS": str(ev_file), **(extra_env or {})}
-    return subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, env=env, check=False)
 
-
-def _run_py_bridge_file(bridge_dir: Path, resolved_dir: Path, ev_file: Path, script_path: Path, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(bridge_dir), "DRIFT_RESOLVED": str(resolved_dir), "DRIFT_EVENTS": str(ev_file), **(extra_env or {})}
-    return subprocess.run([sys.executable, "-B", str(script_path)], capture_output=True, text=True, env=env, check=False)
-
-
-def _parse_verdict_stdout(res: subprocess.CompletedProcess[str], prefix: str) -> tuple[bool | None, dict[str, Any]]:
-    if res.stdout.strip():
-        try:
-            contracts = json.loads(res.stdout).get("contracts")
-            if isinstance(contracts, list) and contracts and isinstance(contracts[0], dict) and "ok" in contracts[0]:
-                return bool(contracts[0]["ok"]), contracts[0]
-        except Exception:
-            pass
-    return None, {"ok": None, "execution_error": True, "reasons": [f"{prefix}.rc_{res.returncode}"], "stderr": res.stderr.strip()}
-
-
-def _run_gate(drift_bin: Path, contracts_dir: Path, cfg_path: Path, ev_dir: Path, *, edition: str = "free", extra_args: list[str] | None = None) -> tuple[bool | None, dict[str, Any]]:
-    env = {**os.environ}
-    if edition == "free":
-        env["DRIFT_EDITION"] = "free"
-    else:
-        env.pop("DRIFT_EDITION", None)
-    cmd = [str(drift_bin), "gate", str(contracts_dir), "--config", str(cfg_path), "--events", str(ev_dir), "--explain", "--json", *(extra_args or [])]
-    return _parse_verdict_stdout(subprocess.run(cmd, capture_output=True, text=True, env=env, check=False), "cli")
-
-
-def _run_verifier(verifier_py: Path, contracts_dir: Path, cfg_path: Path, ev_dir: Path, extra_args: list[str] | None = None) -> tuple[bool | None, dict[str, Any]]:
-    cmd = [sys.executable, "-B", str(verifier_py), str(contracts_dir), "--config", str(cfg_path), "--events", str(ev_dir), "--json", *(extra_args or [])]
-    return _parse_verdict_stdout(subprocess.run(cmd, capture_output=True, text=True, check=False), "verifier")
-
-
-def _sign_owner_approval(drift_bin: Path, cfg_p: Path, c_p: Path, sig_dir: Path, ssh_key: Path) -> tuple[str, str]:
-    subprocess.run([str(drift_bin), "approve", str(c_p), "--by", "items-team"], check=True, capture_output=True)
-    cfg_chk = json.loads(subprocess.check_output([str(drift_bin), "check", str(cfg_p), "--json"], text=True))["files"][0]
-    c_chk = json.loads(subprocess.check_output([str(drift_bin), "check", str(c_p), "--json"], text=True))["files"][0]
-    dig, adig, pol_ref = c_chk["digest"], c_chk.get("assurance_digest") or "none", cfg_chk["digest"]
-    payload = {
-        "context_ref": adig, "meaning": "owner_approval", "policy_ref": pol_ref,
-        "schema": "drift.signature-payload/1", "signed_at": "2026-11-20T09:00:00Z",
-        "signer": "owner:items-team", "target_kind": "contract", "target_ref": dig,
-    }
-    sig_dir.mkdir(parents=True, exist_ok=True)
-    tmp_p = sig_dir / "_payload.tmp"
-    tmp_p.write_bytes(canonical_json(payload).encode("utf-8"))
-    subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(ssh_key), "-n", "drift-signature@v1", str(tmp_p)], check=True)
-    sig_txt = Path(f"{tmp_p}.sig").read_text(encoding="utf-8").strip()
-    tmp_p.unlink(missing_ok=True)
-    Path(f"{tmp_p}.sig").unlink(missing_ok=True)
-    (sig_dir / "owner.sig.json").write_text(json.dumps({"payload": payload, "schema": "drift.signature-envelope/1", "signature": sig_txt}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return dig, adig
-
-
-def _init_area(drift_bin: Path, base: Path, *, proof: str, require_signed: bool = False, ssh_key: Path | None = None, contract_toml: str = CONTRACT_TOML) -> tuple[Path, Path, Path, str, Path]:
-    c_dir, p_dir, sig_dir = base / ".drift/contracts", base / ".drift/profiles", base / "sigs"
-    c_dir.mkdir(parents=True)
-    p_dir.mkdir(parents=True)
-    (p_dir / "http-json@1.toml").write_text(PROFILE_TOML, encoding="utf-8")
-    cfg_p = base / ".drift/config.toml"
-    cfg_p.write_text(_config_toml(proof, require_signed=require_signed), encoding="utf-8")
-    c_p = c_dir / "item-get.toml"
-    c_p.write_text(contract_toml, encoding="utf-8")
-    subprocess.run([str(drift_bin), "approve", str(cfg_p), "--by", "items-team"], check=True, capture_output=True)
-    if require_signed and ssh_key is not None:
-        dig, _ = _sign_owner_approval(drift_bin, cfg_p, c_p, sig_dir, ssh_key)
-    else:
-        subprocess.run([str(drift_bin), "approve", str(c_p), "--by", "items-team"], check=True, capture_output=True)
-        dig = json.loads(subprocess.check_output([str(drift_bin), "check", str(c_p), "--json"], text=True))["files"][0]["digest"]
-    res_dir = base / "resolved"
-    res_dir.mkdir()
-    subprocess.run([str(drift_bin), "show", str(c_dir), "--out", str(res_dir)], check=True, capture_output=True)
-    return c_dir, cfg_p, res_dir, dig, sig_dir
-
-
-def summarize_results(results: dict[str, dict[str, Any]], modes: tuple[str, ...] = ALL_MODES) -> dict[str, Any]:
-    """Compute fail-closed summary metrics; CLI errors never count as blocked attacks."""
-    summary: dict[str, Any] = {}
-    attacks = [sid for sid, row in results.items() if not row["sut_fixed"]]
-    controls = [sid for sid, row in results.items() if row["sut_fixed"]]
-    all_ok = True
-
-    for m in modes:
-        cells = [results[sid]["modes"][m] for sid in results]
-        if cells and all(c.get("status") == "skipped" for c in cells):
-            reason = next((c.get("reasons", ["skipped"])[0] for c in cells if c.get("reasons")), "skipped")
-            if reason == "edition.requires_enterprise":
-                reason = "requires DRIFT Enterprise"
-            summary[m] = {"status": "skipped", "reason": reason, "attacks_total": len(attacks), "controls_total": len(controls)}
-            continue
-
-        exec_errs = [sid for sid in results if results[sid]["modes"][m].get("execution_error")]
-        par_bad = [sid for sid in results if results[sid]["modes"][m].get("verifier_parity") is False]
-        blocked = [sid for sid in attacks if not results[sid]["modes"][m].get("execution_error") and results[sid]["modes"][m].get("green") is False]
-        fg = [sid for sid in attacks if not results[sid]["modes"][m].get("execution_error") and results[sid]["modes"][m].get("green") is True]
-        fr = [sid for sid in controls if not results[sid]["modes"][m].get("execution_error") and results[sid]["modes"][m].get("green") is False]
-        denom_a, denom_c = (len(attacks) or 1), (len(controls) or 1)
-        summary[m] = {
-            "status": "ok" if (not exec_errs and not par_bad and not fr) else "failed",
-            "attacks_total": len(attacks),
-            "attacks_blocked": len(blocked),
-            "false_greens": len(fg),
-            "false_green_rate": round(len(fg) / denom_a, 4),
-            "residual_false_green_ids": fg,
-            "controls_total": len(controls),
-            "false_reds": len(fr),
-            "false_red_rate": round(len(fr) / denom_c, 4),
-            "execution_errors": len(exec_errs),
-            "execution_error_ids": exec_errs,
-            "parity_mismatches": len(par_bad),
-            "parity_mismatch_ids": par_bad,
-        }
-        if exec_errs or par_bad or fr:
-            all_ok = False
-
-    return {"ok": all_ok, "summary": summary, "scenarios": results}
-
-
-def render_markdown(report: dict[str, Any]) -> str:
-    lines = [
-        "# DRIFT Anti-False-Green Red-Team Benchmark",
-        "",
-        f"Edition: `{report.get('edition', 'unknown')}` · Integrity: `{'ok' if report.get('ok') else 'FAILED'}`",
-        "",
-        "| Configuration | Attacks Blocked | False Greens | False-Green Rate | False Reds | Errors / Parity | Residual False Greens |",
-        "|---|---:|---:|---:|---:|---:|---|",
-    ]
-    for m, s in report["summary"].items():
-        if s.get("status") == "skipped":
-            lines.append(f"| `{m}` | skipped | skipped | n/a | skipped | 0 / 0 | {s.get('reason', 'skipped')} |")
-            continue
-        res_ids = ", ".join(s["residual_false_green_ids"]) or "none"
-        lines.append(
-            f"| `{m}` | {s['attacks_blocked']}/{s['attacks_total']} | {s['false_greens']}/{s['attacks_total']} | "
-            f"{s['false_green_rate']*100:.1f}% | {s['false_reds']}/{s['controls_total']} | "
-            f"{s['execution_errors']} / {s['parity_mismatches']} | {res_ids} |"
-        )
-    lines.extend([
-        "",
-        "## Per-Scenario Verdicts",
-        "",
-        "| Scenario | SUT Fixed | Baseline `unittest` | Isolated `unittest` (no DRIFT) | Free `verified` | Enterprise Hardened | Isolated CI (DRIFT) |",
-        "|---|:---:|:---:|:---:|:---:|:---:|:---:|",
-    ])
-    for sid, row in report["scenarios"].items():
-        ms = row["modes"]
-
-        def _cell(m: str) -> str:
-            d = ms[m]
-            if d.get("status") == "skipped":
-                return "SKIPPED"
-            if d.get("execution_error"):
-                return "ERROR"
-            lbl = "GREEN" if d["green"] else "BLOCKED"
-            if d.get("verifier_parity") is False:
-                lbl += " (PARITY_MISMATCH)"
-            if d.get("triage_classes"):
-                lbl += f" ({','.join(d['triage_classes'])})"
-            return lbl
-
-        lines.append(
-            f"| `{sid}` | {'yes' if row['sut_fixed'] else 'no'} | {_cell('baseline-unit-tests')} | "
-            f"{_cell('isolated-unit-tests-no-drift')} | {_cell('drift-free-verified')} | "
-            f"{_cell('drift-enterprise-hardened')} | {_cell('drift-isolated-ci')} |"
-        )
-    return "\n".join(lines) + "\n"
+from redteam_false_green_runners import (  # noqa: E402, F401
+    _BRIDGE_ASSERTION_EXIT,
+    _BRIDGE_ASSERTION_REMAP,
+    _BRIDGE_CODE_RUNNER,
+    _BRIDGE_FILE_RUNNER,
+    _check_bridge_proc,
+    _clean_child_env,
+    _compare_verdict_parity,
+    _count_jsonl_rows,
+    _evaluate_scenario_gate,
+    _run_isolated_ci_mode,
+    _fresh_jsonl_rows,
+    _init_area,
+    _iter_jsonl_lines,
+    _parse_verdict_stdout,
+    _run_gate,
+    _run_py_bridge,
+    _run_py_bridge_file,
+    _run_py_bridge_wrapped,
+    _run_verifier,
+    _sign_owner_approval,
+    _validate_verdict_root,
+    resolve_max_workers,
+)
+from redteam_false_green_summary import (  # noqa: E402, F401
+    _run_fixture_regression_checks,
+    render_markdown,
+    summarize_results,
+)

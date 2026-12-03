@@ -105,7 +105,7 @@ def _verify_pact_sigs_py(lock_path: Path, plock: dict[str, Any], trust_root: Pat
         except Exception:
             _add_rsn("pact.signature_invalid")
             continue
-        if not digest_matches_fn(tref, plock["digest"]) or pref != plock["policy_ref"]:
+        if tref != plock["digest"] or pref != plock["policy_ref"]:
             _add_rsn("pact.signature_invalid")
             continue
         party_keys = plock["producer"].get("authorized_keys", []) if meaning == "pact.producer" else (plock["consumer"].get("authorized_keys", []) if meaning == "pact.consumer" else [])

@@ -109,7 +109,7 @@ def _verify_grant_sig_py(lock_path: Path, explicit_lock: bool, trust_root: Path 
     if has_sig_file:
         if subprocess.run([ssh_keygen, "-Y", "check-novalidate", "-q", "-n", GRANT_NAMESPACE, "-s", str(sig_path)], input=lock_path.read_bytes(), capture_output=True).returncode != 0:
             return "grant.signature_invalid", True
-    if trust_root is None or (not explicit_lock and not has_sig_file):
+    if trust_root is None:
         return "", False
     if not _valid_ext_trust_root_py(trust_root):
         return "trust.root_required", True

@@ -81,6 +81,10 @@ SWEEP_SOUNDNESS_WARNING = (
     'drift_verify: warning: policy.sweep = "soundness" is not evaluated by the '
     "offline verifier; run DRIFT Pro for area soundness gating"
 )
+REDUNDANCY_EROSION_WARNING = (
+    "drift_verify: warning: policy.block_redundancy_erosion = true is not evaluated by the "
+    "offline verifier; run DRIFT Pro/Enterprise for baseline redundancy erosion gating"
+)
 _CORE_POLICY_KEYS = frozenset((
     "approvers", "proof", "ignore", "uncovered", "sweep", "max_lines", "max_open",
     "warn_ratio", "performance_reuse", "forbid_imports", "security", "simulation",
@@ -243,6 +247,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--signature-policy",
         "--grant-lock",
         "--compare-gate",
+        "--baseline-verdict",
         "--certificates",
     )
     for flag in path_flags:
@@ -294,12 +299,32 @@ def _has_event_signature_files(events_paths: list[Path]) -> bool:
     return False
 
 
+def _parse_baseline_verdict(path: Path) -> dict[str, dict[str, Any]]:
+    raw = _decode_no_dup_keys(path.read_text("utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("baseline verdict root must be a JSON object")
+    items = raw.get("contracts") if "contracts" in raw else [raw]
+    if not isinstance(items, list):
+        raise ValueError("baseline verdict contracts must be a list")
+    out: dict[str, dict[str, Any]] = {}
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError("baseline verdict contract entry must be an object")
+        cid = str(entry.get("contract") or entry.get("id") or "")
+        res = entry.get("results")
+        if not cid or not isinstance(res, list):
+            raise ValueError("baseline verdict entry requires contract id and results list")
+        out[cid] = {"digest": str(entry.get("digest") or entry.get("ref") or ""), "results": res}
+    return out
+
+
 def _render_verdicts(
     verdicts: list[dict[str, Any]],
     ok: bool,
     pol: dict[str, Any],
     as_json: bool,
     parity_mismatches: list[str] | None = None,
+    has_baseline: bool = False,
 ) -> None:
     opaque_keys = _opaque_core_policy_keys(pol)
     if opaque_keys:
@@ -311,6 +336,8 @@ def _render_verdicts(
     sweep_pol = pol.get("sweep") if pol.get("pack") == "core@1" else None
     if sweep_pol == "soundness" or (isinstance(sweep_pol, list) and "soundness" in sweep_pol):
         print(SWEEP_SOUNDNESS_WARNING, file=sys.stderr)
+    if pol.get("pack") == "core@1" and pol.get("block_redundancy_erosion") is True and not has_baseline:
+        print(REDUNDANCY_EROSION_WARNING, file=sys.stderr)
     if as_json:
         out: dict[str, Any] = {"ok": ok, "contracts": verdicts}
         if parity_mismatches is not None:
@@ -411,6 +438,13 @@ def main(argv: list[str]) -> int:
 
     total_open = sum(c.get("open_cnt", 0) for c in parsed)
     reuse_ok = bool(args.base and args.changed_none and not args.allow_break_glass)
+    before_by_id: dict[str, dict[str, Any]] = {}
+    if args.baseline_verdict:
+        try:
+            before_by_id = _parse_baseline_verdict(args.baseline_verdict)
+        except Exception as exc:
+            print(f"drift_verify.py: cannot read --baseline-verdict {args.baseline_verdict}: {exc}", file=sys.stderr)
+            return 2
 
     raw_verdicts = [
         evaluate_contract(
@@ -440,6 +474,7 @@ def main(argv: list[str]) -> int:
             sim_recs,
             ra_recs,
             comp_mans,
+            before_by_id.get(c["id"]),
         )
         for c in parsed
     ]
@@ -517,14 +552,18 @@ def main(argv: list[str]) -> int:
             exp_sub,
         )
     )
-    verdicts = evaluate_detached_signatures_core(
-        verdicts, parsed, args, cfg_digest, _decode_no_dup_keys, canonical_json, digest_matches
-    )
+    try:
+        verdicts = evaluate_detached_signatures_core(
+            verdicts, parsed, args, cfg_digest, _decode_no_dup_keys, canonical_json, digest_matches, policy
+        )
+    except ValueError as exc:
+        print(f"drift_verify.py: {exc}", file=sys.stderr)
+        return 2
     verdicts = evaluate_role_signatures_py(
         verdicts, parsed, bundle_list, args, policy, cfg_digest, _decode_no_dup_keys, canonical_json, digest_matches
     )
     verdicts = evaluate_break_glass_py(
-        verdicts, parsed, args, cfg_state, cfg_digest, _decode_no_dup_keys, canonical_json, digest_matches
+        verdicts, parsed, args, cfg_state, cfg_digest, _decode_no_dup_keys, canonical_json, digest_matches, base_by_id, _proof_rank
     )
 
     ok = bool(verdicts) and all(v["ok"] for v in verdicts)
@@ -536,7 +575,9 @@ def main(argv: list[str]) -> int:
             print(f"drift_verify.py: cannot read --compare-gate {args.compare_gate}: {exc}", file=sys.stderr)
             return 2
         parity_mismatches = compare_gate_parity(cli_doc, verdicts, ok)
-    _render_verdicts(verdicts, ok, policy, args.json, parity_mismatches)
+    _render_verdicts(
+        verdicts, ok, policy, args.json, parity_mismatches, has_baseline=bool(args.base or args.baseline_verdict)
+    )
     if parity_mismatches:
         return 2
     return 0 if ok else 1

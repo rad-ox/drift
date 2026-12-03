@@ -35,6 +35,22 @@ fn arr_field(m map[string]json2.Any, k string) []json2.Any {
 	return j_arr(m[k] or { return []json2.Any{} }) or { []json2.Any{} }
 }
 
+fn str_field(m map[string]json2.Any, k string) string {
+	return (m[k] or { json2.Any('') }).str()
+}
+
+fn bool_field(m map[string]json2.Any, k string, def bool) bool {
+	return j_bool(m[k] or { json2.Any(def) }) or { def }
+}
+
+fn any_of(m map[string]json2.Any, a string, b string) json2.Any {
+	return m[a] or { m[b] or { json2.Null{} } }
+}
+
+fn num_or(v json2.Any, msg string) !f64 {
+	return as_finite_f64(v) or { return error(msg) }
+}
+
 fn qualify_peer_03(s string) string {
 	t := s.trim_space()
 	return if t == '' || t.starts_with('when.') || t.starts_with('then.') || t.starts_with('/') {
@@ -376,8 +392,7 @@ fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map
 	mut read_preds := []string{}
 	for c_any in clauses {
 		cm := j_map(c_any) or { continue }
-		pred := (cm['pred'] or { json2.Any('') }).str()
-		cl_name := (cm['clause'] or { json2.Any('') }).str()
+		pred, cl_name := str_field(cm, 'pred'), str_field(cm, 'clause')
 		ptr := (cm['pointer'] or { json2.Any('/' + escape_pointer(pred)) }).str()
 		raw_rel := if cl_name in mut_rel {
 			mut_rel[cl_name] or { json2.Null{} }
@@ -390,25 +405,20 @@ fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map
 			return error('${contract_id}.${case_id}: invalid precompiled rel in drift.bridge-plan/2 clause "${pred}"')
 		}
 		mut peer_ptrs := map[string]string{}
-		if pp := j_map(cm['peer_pointers'] or { json2.Null{} }) {
-			for k, v in pp {
-				peer_ptrs[k] = v.str()
-				if k.starts_with('then.') {
-					peer_ptrs[k[5..]] = v.str()
-				}
+		for k, v in map_field(cm, 'peer_pointers') {
+			peer_ptrs[k] = v.str()
+			if k.starts_with('then.') {
+				peer_ptrs[k[5..]] = v.str()
 			}
 		}
 		mut eval_doc := doc
 		if wp := j_map(cm['when_peers'] or { json2.Null{} }) {
 			if dm := j_map(doc) {
 				mut copy_m := dm.clone()
-				mut wenv := (j_map(copy_m['_when_env'] or { json2.Null{} }) or {
-					map[string]json2.Any{}
-				}).clone()
+				mut wenv := map_field(copy_m, '_when_env').clone()
 				for wk, wv in wp {
 					clean := if wk.starts_with('when.') { wk[5..] } else { wk }
-					wenv[clean] = wv
-					copy_m['when.${clean}'] = wv
+					wenv[clean], copy_m['when.${clean}'] = wv, wv
 				}
 				copy_m['_when_env'] = json2.Any(wenv)
 				eval_doc = json2.Any(copy_m)
@@ -427,7 +437,7 @@ fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map
 			}
 		}
 		check_desugared_rel(eval_doc, actual, rel, peer_ptrs, pred)!
-		if (cm['clause'] or { json2.Any('') }).str().starts_with('then.') && pred !in read_preds {
+		if cl_name.starts_with('then.') && pred !in read_preds {
 			read_preds << pred
 		}
 	}
@@ -498,54 +508,31 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 	}
 	if !is_seq_tuning {
-		if min_v := rel['min'] {
-			af := as_finite_f64(actual) or {
-				return error('${pred}: expected finite number for min')
-			}
-			mf := as_finite_f64(min_v) or { return error('${pred}: invalid min bound') }
-			if af < mf - 1e-9 {
-				return error('${pred}: ${af} < min ${mf}')
-			}
-		}
-		if max_v := rel['max'] {
-			af := as_finite_f64(actual) or {
-				return error('${pred}: expected finite number for max')
-			}
-			mf := as_finite_f64(max_v) or { return error('${pred}: invalid max bound') }
-			if af > mf + 1e-9 {
-				return error('${pred}: ${af} > max ${mf}')
+		for bk in ['min', 'max'] {
+			if bv := rel[bk] {
+				af := num_or(actual, '${pred}: expected finite number for ${bk}')!
+				bf := num_or(bv, '${pred}: invalid ${bk} bound')!
+				if (bk == 'min' && af < bf - 1e-9) || (bk == 'max' && af > bf + 1e-9) {
+					return error('${pred}: ${af} ${if bk == 'min' { '<' } else { '>' }} ${bk} ${bf}')
+				}
 			}
 		}
 	}
 	if ap_v := rel['approx'] {
-		af := as_finite_f64(actual) or {
-			return error('${pred}: expected finite number for approx')
-		}
-		apf := as_finite_f64(ap_v) or { return error('${pred}: invalid approx target') }
+		af := num_or(actual, '${pred}: expected finite number for approx')!
+		apf := num_or(ap_v, '${pred}: invalid approx target')!
 		if 'abs_tol' !in rel && 'rel_tol' !in rel {
 			return error('${pred}: approx requires abs_tol or rel_tol')
 		}
-		at := if 'abs_tol' in rel {
-			as_finite_f64(rel['abs_tol'] or { json2.Null{} }) or {
-				return error('${pred}: invalid abs_tol')
-			}
-		} else {
-			0.0
-		}
-		rt := if 'rel_tol' in rel {
-			as_finite_f64(rel['rel_tol'] or { json2.Null{} }) or {
-				return error('${pred}: invalid rel_tol')
-			}
-		} else {
-			0.0
-		}
+		at := if v := rel['abs_tol'] { num_or(v, '${pred}: invalid abs_tol')! } else { 0.0 }
+		rt := if v := rel['rel_tol'] { num_or(v, '${pred}: invalid rel_tol')! } else { 0.0 }
 		if at < 0.0 || rt < 0.0 || math.abs(af - apf) > at + rt * math.abs(apf) {
 			return error('${pred}: ${af} outside approx ${apf}')
 		}
 	}
 	for op in ['balance_fields', 'sum_fields'] {
 		op_v := rel[op] or { continue }
-		af := as_finite_f64(actual) or { return error('${pred}: non-numeric ${op} target') }
+		af := num_or(actual, '${pred}: non-numeric ${op} target')!
 		mut total := 0.0
 		mut mag := 0.0
 		adds := if op == 'sum_fields' { j_arr(op_v) or {
@@ -560,9 +547,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 					peer := resolve_peer_target(doc, proj_then, s) or {
 						return error('${pred}: missing ${op} "${s}"')
 					}
-					pf := as_finite_f64(peer) or {
-						return error('${pred}: non-numeric ${op} "${s}"')
-					}
+					pf := num_or(peer, '${pred}: non-numeric ${op} "${s}"')!
 					total += sgn * pf
 					mag += math.abs(pf)
 				}
@@ -579,18 +564,13 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			return error('${pred}: ${af} != ${op} ${total}')
 		}
 	}
-	if ml_v := rel['min_len'] {
-		ml := int(as_finite_f64(ml_v) or { return error('${pred}: invalid min_len') })
-		al := len_of_actual(actual) or { return error('${pred}: invalid type for min_len') }
-		if al < ml {
-			return error('${pred}: length ${al} < min_len ${ml}')
-		}
-	}
-	if xl_v := rel['max_len'] {
-		xl := int(as_finite_f64(xl_v) or { return error('${pred}: invalid max_len') })
-		al := len_of_actual(actual) or { return error('${pred}: invalid type for max_len') }
-		if al > xl {
-			return error('${pred}: length ${al} > max_len ${xl}')
+	for lk in ['min_len', 'max_len'] {
+		if lv := rel[lk] {
+			lim := int(num_or(lv, '${pred}: invalid ${lk}')!)
+			al := len_of_actual(actual) or { return error('${pred}: invalid type for ${lk}') }
+			if (lk == 'min_len' && al < lim) || (lk == 'max_len' && al > lim) {
+				return error('${pred}: length ${al} ${if lk == 'min_len' { '<' } else { '>' }} ${lk} ${lim}')
+			}
 		}
 	}
 	if ne := j_bool(rel['non_empty'] or { json2.Null{} }) {
@@ -599,16 +579,13 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			return error('${pred}: non_empty=${ne} violated (len=${al})')
 		}
 	}
-	if pf := j_str(rel['prefix'] or { json2.Null{} }) {
-		s := j_str(actual) or { return error('${pred}: expected string for prefix') }
-		if !s.starts_with(pf) {
-			return error('${pred}: "${s}" does not start with "${pf}"')
-		}
-	}
-	if sf := j_str(rel['suffix'] or { json2.Null{} }) {
-		s := j_str(actual) or { return error('${pred}: expected string for suffix') }
-		if !s.ends_with(sf) {
-			return error('${pred}: "${s}" does not end with "${sf}"')
+	for sk in ['prefix', 'suffix'] {
+		if sub := j_str(rel[sk] or { json2.Null{} }) {
+			s := j_str(actual) or { return error('${pred}: expected string for ${sk}') }
+			ok := if sk == 'prefix' { s.starts_with(sub) } else { s.ends_with(sub) }
+			if !ok {
+				return error('${pred}: "${s}" does not match ${sk} "${sub}"')
+			}
 		}
 	}
 	if in_arr := j_arr(rel['in'] or { json2.Null{} }) {
@@ -646,8 +623,8 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			peer := resolve_peer_target(doc, proj_then, ref_s) or {
 				return error('${pred}: missing ${fk} "${ref_s}"')
 			}
-			af := as_finite_f64(actual) or { return error('${pred}: non-numeric ${fk} source') }
-			pf := as_finite_f64(peer) or { return error('${pred}: non-numeric ${fk} target') }
+			af := num_or(actual, '${pred}: non-numeric ${fk} source')!
+			pf := num_or(peer, '${pred}: non-numeric ${fk} target')!
 			if (fk == 'le_field' && af > pf + 1e-9) || (fk == 'ge_field' && af < pf - 1e-9) {
 				return error('${pred}: ${af} violates ${fk} ${pf}')
 			}
@@ -656,19 +633,14 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 
 	if is_seq_tuning {
 		if arr := j_arr(actual) {
-			if min_v := rel['min'] {
-				mf := as_finite_f64(min_v) or { return error('${pred}: invalid min') }
-				for it in arr {
-					if (as_finite_f64(it) or { return error('${pred}: non-numeric') }) + tol < mf {
-						return error('${pred}: sequence element < min ${mf}')
-					}
-				}
-			}
-			if max_v := rel['max'] {
-				mf := as_finite_f64(max_v) or { return error('${pred}: invalid max') }
-				for it in arr {
-					if (as_finite_f64(it) or { return error('${pred}: non-numeric') }) - tol > mf {
-						return error('${pred}: sequence element > max ${mf}')
+			for bk in ['min', 'max'] {
+				if bv := rel[bk] {
+					bf := num_or(bv, '${pred}: invalid ${bk}')!
+					for it in arr {
+						v := num_or(it, '${pred}: non-numeric')!
+						if (bk == 'min' && v + tol < bf) || (bk == 'max' && v - tol > bf) {
+							return error('${pred}: sequence element violates ${bk} ${bf}')
+						}
 					}
 				}
 			}
@@ -680,9 +652,9 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		if arr.len == 0 {
 			return error('${pred}: empty array for monotonic')
 		}
-		mut prev := as_finite_f64(arr[0]) or { return error('${pred}: non-numeric') }
+		mut prev := num_or(arr[0], '${pred}: non-numeric')!
 		for i := 1; i < arr.len; i++ {
-			cur := as_finite_f64(arr[i]) or { return error('${pred}: non-numeric') }
+			cur := num_or(arr[i], '${pred}: non-numeric')!
 			ok := match mode {
 				'non_decreasing' { prev - tol <= cur }
 				'strictly_increasing' { prev + tol < cur }
@@ -698,14 +670,14 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 	}
 	if delta_v := rel['step_max_delta'] {
-		delta := as_finite_f64(delta_v) or { return error('${pred}: invalid step_max_delta') }
+		delta := num_or(delta_v, '${pred}: invalid step_max_delta')!
 		arr := j_arr(actual) or { return error('${pred}: expected array for step_max_delta') }
 		if delta <= 0.0 || arr.len == 0 {
 			return error('${pred}: invalid step_max_delta sequence')
 		}
-		mut prev := as_finite_f64(arr[0]) or { return error('${pred}: non-numeric') }
+		mut prev := num_or(arr[0], '${pred}: non-numeric')!
 		for i := 1; i < arr.len; i++ {
-			cur := as_finite_f64(arr[i]) or { return error('${pred}: non-numeric') }
+			cur := num_or(arr[i], '${pred}: non-numeric')!
 			if math.abs(cur - prev) > delta + tol {
 				return error('${pred}: step_max_delta ${delta} exceeded at index ${i}')
 			}
@@ -720,9 +692,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		if arr := j_arr(actual) {
 			vals = arr.clone()
 		} else if mp := j_map(actual) {
-			for _, v in mp {
-				vals << v
-			}
+			vals = mp.values()
 		} else {
 			return error('${pred}: expected array or map for sum_total')
 		}
@@ -731,26 +701,22 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 		mut total := 0.0
 		for it in vals {
-			total += as_finite_f64(it) or { return error('${pred}: non-numeric sum_total element') }
+			total += num_or(it, '${pred}: non-numeric sum_total element')!
 		}
 		if tgt := as_finite_f64(st_v) {
 			if math.abs(total - tgt) > tol {
 				return error('${pred}: sum_total ${total} != ${tgt}')
 			}
 		} else if stm := j_map(st_v) {
-			if eq_v := stm['eq'] {
-				if math.abs(total - (as_finite_f64(eq_v) or { return error('${pred}: bad eq') })) > tol {
-					return error('${pred}: sum_total mismatch')
-				}
-			}
-			if min_v := stm['min'] {
-				if total + tol < (as_finite_f64(min_v) or { return error('${pred}: bad min') }) {
-					return error('${pred}: sum_total < min')
-				}
-			}
-			if max_v := stm['max'] {
-				if total - tol > (as_finite_f64(max_v) or { return error('${pred}: bad max') }) {
-					return error('${pred}: sum_total > max')
+			for k in ['eq', 'min', 'max'] {
+				if bv := stm[k] {
+					bf := num_or(bv, '${pred}: bad ${k}')!
+					bad := (k == 'eq' && math.abs(total - bf) > tol)
+						|| (k == 'min' && total + tol < bf)
+						|| (k == 'max' && total - tol > bf)
+					if bad {
+						return error('${pred}: sum_total ${k} mismatch')
+					}
 				}
 			}
 		} else {

@@ -330,7 +330,9 @@ class DriftStrictWhenTest {
             System.setProperty("drift.strictWhen", "true");
             Drift.clearViews();
             Drift.begin(null);
-            Drift.expect("sw", "c2", "unit");
+            Drift.Case swCase = Drift.expect("sw", "c2", "unit");
+            List<String> unreadCopy = swCase.unreadWhen();
+            assertTrue(unreadCopy.remove("x"), "unreadWhen() must return a mutable list");
             assertTrue(DriftWhen.listenerFallbackViolated(null));
             Drift.end();
             assertFalse(DriftWhen.listenerFallbackViolated(null), "Drift.end() must clear DriftWhen state");

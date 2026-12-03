@@ -1,0 +1,130 @@
+# DRIFT Black-Box Acceptance Proof Gate (Optional A10/A11 Isolation Template)
+#
+# Threat boundary & trust assumptions:
+# - Job 1 (`build-pr-artifact`) runs untrusted PR head (`head.sha`) build code
+#   with minimal `contents: read` permissions and zero signing keys, packaging
+#   ONLY the PR binary, bundle, or OCI image tarball (no PR tests executed).
+# - Job 2 (`blackbox-acceptance`) executes ZERO PR source or test code directly:
+#   it checks out `.drift/`, `ci/allowed_signers`, `verifier/drift_verify.py`,
+#   and the protected acceptance suite strictly from `base.sha`, launches the
+#   PR artifact as a black-box over CLI or network, writes proof events outside
+#   the PR write perimeter, and verifies them with MIT `drift_verify.py --trust-root`.
+# - Closes A10 (hardcoded lookup tables via hidden/base-owned acceptance inputs)
+#   and A11 (in-process forged JSONL/.meta.json emitted by untrusted PR tests).
+# - Keep every `uses:` pinned to a 40-hex commit SHA; never use `pull_request_target`
+#   with untrusted PR code. Enforce via an Organization Required Workflow when
+#   untrusted contributors can push same-repo `.github/workflows/` edits.
+
+name: DRIFT Black-Box Acceptance Gate
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  build-pr-artifact:
+    name: Build PR Artifact (Untrusted)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head revision (untrusted)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build PR artifact only (no PR tests executed)
+        env:
+          PR_BUILD_HOOK: ${{ vars.DRIFT_PR_BUILD_CMD || './ci/build-pr-artifact.sh' }}
+          PR_ARTIFACT_DIR: _dist/pr-artifact
+        run: |
+          set -euo pipefail
+          rm -rf "$PR_ARTIFACT_DIR"
+          mkdir -p "$PR_ARTIFACT_DIR"
+          if [ ! -x "$PR_BUILD_HOOK" ]; then
+            echo "build-pr-artifact: missing executable build hook '${PR_BUILD_HOOK}'" >&2
+            exit 1
+          fi
+          "$PR_BUILD_HOOK" "$PR_ARTIFACT_DIR"
+          if [ -z "$(find "$PR_ARTIFACT_DIR" -type f -print -quit)" ]; then
+            echo "build-pr-artifact: '${PR_BUILD_HOOK}' produced no artifact files under '${PR_ARTIFACT_DIR}'" >&2
+            exit 1
+          fi
+
+      - name: Upload untrusted PR artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drift-pr-artifact
+          path: _dist/pr-artifact
+          if-no-files-found: error
+          retention-days: 7
+
+  blackbox-acceptance:
+    name: blackbox-acceptance
+    needs: build-pr-artifact
+    if: ${{ always() && github.event.pull_request.base.ref == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Require protected default branch and build-pr-artifact success
+        id: preflight
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BUILD_RESULT: ${{ needs.build-pr-artifact.result }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_REF" ] || [ -z "$DEFAULT_BRANCH" ] || [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            echo "blackbox-acceptance: base ref '${BASE_REF}' does not match default branch '${DEFAULT_BRANCH}' (case-sensitive)" >&2
+            exit 1
+          fi
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "blackbox-acceptance: upstream build-pr-artifact finished with '${BUILD_RESULT}'; failing closed" >&2
+            exit 1
+          fi
+
+      - name: Checkout protected base ref (.drift, acceptance suite, trust root, verifier)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: _base
+          persist-credentials: false
+
+      - name: Download PR artifact for black-box execution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drift-pr-artifact
+          path: _artifact
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Run protected base acceptance suite in black-box and verify with MIT verifier
+        run: |
+          set -euo pipefail
+          rm -rf _events _work
+          mkdir -p _events _work
+          if [ ! -f _base/ci/allowed_signers ] || [ ! -f _base/verifier/drift_verify.py ] || [ ! -x _base/ci/run-blackbox-acceptance.sh ]; then
+            echo "blackbox-acceptance: missing base trust root, verifier, or executable _base/ci/run-blackbox-acceptance.sh" >&2
+            exit 2
+          fi
+          DRIFT_EVENTS_DIR="$(pwd)/_events" PR_ARTIFACT_DIR="$(pwd)/_artifact" \
+            _base/ci/run-blackbox-acceptance.sh
+          if [ -z "$(find _events -type f -name '*.jsonl' -print -quit)" ]; then
+            echo "blackbox-acceptance: acceptance suite produced no *.jsonl events under _events" >&2
+            exit 1
+          fi
+          VERIFY_TIME="$(date -u +%Y%m%d%H%M%SZ)"
+          python3 -B _base/verifier/drift_verify.py _base/.drift/contracts \
+            --config _base/.drift/config.toml \
+            --profiles _base/.drift/profiles \
+            --trust-root _base/ci/allowed_signers \
+            --signatures _base/.drift/signatures \
+            --verify-time "$VERIFY_TIME" \
+            --events _events \
+            --json > _work/drift-verdict.json

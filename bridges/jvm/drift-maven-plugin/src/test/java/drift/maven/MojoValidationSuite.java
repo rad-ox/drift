@@ -27,14 +27,15 @@ public final class MojoValidationSuite {
     private MojoValidationSuite() {}
 
     public static void main(String[] args) throws Exception {
-        String pluginVersion = (args.length > 0 && !args[0].isBlank()) ? args[0].trim() : "0.12.2";
+        String pluginVersion = (args.length > 0 && !args[0].isBlank()) ? args[0].trim() : "0.13.1";
         Path work = Files.createTempDirectory("drift-mojo-validation-");
         try {
             testFreshConflictsPreserveProofFiles(work.resolve("fresh-conflict"), pluginVersion);
             testSkipFlagsAndMissingAreaPolicies(work.resolve("skip-policies"), pluginVersion);
             testMissingConfigShowsAdoptionGuide(work.resolve("missing-config"), pluginVersion);
             testGateValidationModesAndMissingInputs(work.resolve("gate-inputs"), pluginVersion);
-            testCliLocateVersionAndBuildChecks(work.resolve("cli-checks"), pluginVersion);
+            CliValidationSuite.run(work.resolve("cli"), pluginVersion);
+            SupervisorValidationSuite.run(work.resolve("supervisor"), pluginVersion);
             testPrepareShadowedArgLineDiagnostics(work.resolve("shadowed-argline"), pluginVersion);
         } finally {
             deleteRecursively(work);
@@ -154,51 +155,6 @@ public final class MojoValidationSuite {
                 "feedback mode must warn and skip CLI execution");
     }
 
-    private static void testCliLocateVersionAndBuildChecks(Path root, String version) throws Exception {
-        Files.createDirectories(root);
-        MojoExecutionException nonExec = expectThrows(MojoExecutionException.class,
-                () -> Cli.locate(root.resolve("missing-drift").toString(), "io.github.rad-ox", version,
-                        root, null, null, List.of(), new RecordingLog()),
-                "non-executable drift.cli must fail");
-        assertContains(nonExec.getMessage(), "is not an executable file", "non-executable cli");
-
-        Path wrongVer = writeStubScript(root.resolve("old-drift"),
-                "#!/bin/sh\necho 'drift 9.9.9 (schema 0.3, digest dr2)'\n");
-        Cli wrongCli = Cli.locate(wrongVer.toString(), "io.github.rad-ox", version, root, null, null,
-                List.of(), new RecordingLog());
-        MojoExecutionException verErr = expectThrows(MojoExecutionException.class,
-                () -> wrongCli.requireVersion(version, "b1", new RecordingLog()),
-                "mismatched CLI version must be refused");
-        assertContains(verErr.getMessage(), "is drift 9.9.9, the plugin is " + version, "version mismatch");
-
-        Path brokenVer = writeStubScript(root.resolve("broken-drift"), "#!/bin/sh\necho 'not-a-version'\n");
-        Cli brokenCli = Cli.locate(brokenVer.toString(), "io.github.rad-ox", version, root, null, null,
-                List.of(), new RecordingLog());
-        MojoExecutionException brokenErr = expectThrows(MojoExecutionException.class,
-                () -> brokenCli.requireVersion(version, "b1", new RecordingLog()),
-                "unparseable version output must be refused");
-        assertContains(brokenErr.getMessage(), "does not report a drift version", "broken version");
-
-        Path otherBuild = writeStubScript(root.resolve("other-build-drift"),
-                "#!/bin/sh\necho 'drift " + version + " (schema 0.3, digest dr2, build other)'\n");
-        Cli otherCli = Cli.locate(otherBuild.toString(), "io.github.rad-ox", version, root, null, null,
-                List.of(), new RecordingLog());
-        RecordingLog buildWarnLog = new RecordingLog();
-        otherCli.requireVersion(version, "plugin-rev", buildWarnLog);
-        assertTrue(buildWarnLog.warns.stream()
-                        .anyMatch(s -> s.contains("is build other, the plugin is build plugin-rev")),
-                "different build must emit warning without failing");
-
-        Path noBuild = writeStubScript(root.resolve("no-build-drift"),
-                "#!/bin/sh\necho 'drift " + version + " (schema 0.3, digest dr2)'\n");
-        Cli noBuildCli = Cli.locate(noBuild.toString(), "io.github.rad-ox", version, root, null, null,
-                List.of(), new RecordingLog());
-        RecordingLog cleanBuildLog = new RecordingLog();
-        noBuildCli.requireVersion(version, "plugin-rev", cleanBuildLog);
-        assertTrue(cleanBuildLog.warns.stream().noneMatch(s -> s.contains("the plugin is build")),
-                "CLI without build tag must not emit build mismatch warning");
-    }
-
     private static void testPrepareShadowedArgLineDiagnostics(Path root, String version) throws Exception {
         Files.createDirectories(root.resolve(".drift/contracts"));
         Files.writeString(root.resolve(".drift/config.toml"),
@@ -231,7 +187,7 @@ public final class MojoValidationSuite {
         assertTrue(Files.isRegularFile(root.resolve("target/drift/session.json")), "session.json must be written");
     }
 
-    private static PrepareMojo newPrepare(Path basedir, String version, RecordingLog log) {
+    static PrepareMojo newPrepare(Path basedir, String version, RecordingLog log) {
         PrepareMojo mojo = new PrepareMojo();
         configureBase(mojo, basedir, version, log);
         return mojo;
@@ -259,11 +215,10 @@ public final class MojoValidationSuite {
         mojo.area = basedir.resolve(".drift").toFile();
         mojo.output = basedir.resolve("target/drift").toFile();
         mojo.missingArea = "auto";
-        mojo.repositories = List.of();
         mojo.setLog(log);
     }
 
-    private static Path writeStubScript(Path path, String content) throws IOException {
+    static Path writeStubScript(Path path, String content) throws IOException {
         Files.writeString(path, content, StandardCharsets.UTF_8);
         if (!path.toFile().setExecutable(true)) {
             throw new IOException("cannot mark executable: " + path);
@@ -272,11 +227,11 @@ public final class MojoValidationSuite {
     }
 
     @FunctionalInterface
-    private interface ThrowingRunnable {
+    interface ThrowingRunnable {
         void run() throws Exception;
     }
 
-    private static <T extends Throwable> T expectThrows(Class<T> expected, ThrowingRunnable action, String message) {
+    static <T extends Throwable> T expectThrows(Class<T> expected, ThrowingRunnable action, String message) {
         try {
             action.run();
         } catch (Throwable actual) {
@@ -289,19 +244,19 @@ public final class MojoValidationSuite {
         throw new AssertionFailedError(message + ": expected " + expected.getSimpleName() + " to be thrown");
     }
 
-    private static void assertTrue(boolean condition, String message) {
+    static void assertTrue(boolean condition, String message) {
         if (!condition) {
             throw new AssertionFailedError(message);
         }
     }
 
-    private static void assertEquals(String expected, String actual, String message) {
+    static void assertEquals(String expected, String actual, String message) {
         if (!expected.equals(actual)) {
             throw new AssertionFailedError(message, expected, actual);
         }
     }
 
-    private static void assertContains(String haystack, String needle, String message) {
+    static void assertContains(String haystack, String needle, String message) {
         if (haystack == null || !haystack.contains(needle)) {
             throw new AssertionFailedError(message + ": expected '" + needle + "' in '" + haystack + "'");
         }
@@ -318,7 +273,7 @@ public final class MojoValidationSuite {
         }
     }
 
-    private static final class RecordingLog implements Log {
+    static final class RecordingLog implements Log {
         final List<String> infos = new ArrayList<>();
         final List<String> warns = new ArrayList<>();
         final List<String> errors = new ArrayList<>();

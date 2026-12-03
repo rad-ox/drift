@@ -71,7 +71,7 @@ def _merge_latest_events(
     base_matches: list[dict[str, Any]],
     allow_exec_reuse: bool,
     base_contract: dict[str, Any] | None,
-) -> tuple[dict[str, dict[str, Any]], int]:
+) -> tuple[dict[str, dict[str, Any]], int, int, dict[str, dict[str, Any]], set[str]]:
     latest: dict[str, dict[str, Any]] = {}
     superseded = 0
     for ev in curr_matches:
@@ -90,7 +90,7 @@ def _merge_latest_events(
         and contract.get("reuse_env") == base_contract.get("reuse_env")
     )
     if not (same_env and base_matches and base_contract):
-        return latest, superseded
+        return latest, superseded, 0, {}, set()
 
     base_latest: dict[str, dict[str, Any]] = {}
     for bev in base_matches:
@@ -100,6 +100,7 @@ def _merge_latest_events(
     base_sigs = base_contract.get("case_reuse_sigs") or {}
     curr_covered = {(kc, ev["level"]) for ev in latest.values() for kc in ev["cases"]}
     unchanged = {kc for kc, sig in target_sigs.items() if sig and sig == base_sigs.get(kc)}
+    reused_reqs = 0
 
     for tid, bev in base_latest.items():
         if tid in latest or bev["outcome"] != "passed" or bev["red"]:
@@ -113,8 +114,43 @@ def _merge_latest_events(
         )
         if fills_gap:
             latest[tid] = bev
+            reused_reqs += 1
 
-    return latest, superseded
+    return latest, superseded, reused_reqs, base_latest, unchanged
+
+
+def _detect_redundancy_erosion(
+    base_results: list[dict[str, Any]],
+    curr_results: list[dict[str, Any]],
+    is_partial: bool,
+) -> list[dict[str, Any]]:
+    if is_partial or not base_results or not curr_results:
+        return []
+    base_by_req = {
+        (str(r["case"]), str(r["level"])): r
+        for r in base_results
+        if r.get("state") in ("verified", "bound") and not r.get("failing") and r.get("tests")
+    }
+    out: list[dict[str, Any]] = []
+    for cr in curr_results:
+        if cr.get("state") not in ("verified", "bound") or cr.get("failing") or not cr.get("tests"):
+            continue
+        br = base_by_req.get((str(cr["case"]), str(cr["level"])))
+        if not br:
+            continue
+        b_tests = [str(t) for t in br["tests"]]
+        c_tests = [str(t) for t in cr["tests"]]
+        if len(c_tests) >= len(b_tests):
+            continue
+        curr_set = set(c_tests)
+        out.append({
+            "case": str(cr["case"]),
+            "level": str(cr["level"]),
+            "base_count": len(b_tests),
+            "curr_count": len(c_tests),
+            "removed_tests": sorted(t for t in b_tests if t not in curr_set),
+        })
+    return out
 
 
 def _evaluate_case_states(
@@ -142,6 +178,8 @@ def _evaluate_case_states(
                 and case_id in (ev.get("observations") or {})
                 for ev in covered
             )
+            tests = sorted({ev["test"] for ev in covered})
+            failing = sorted({ev["test"] for ev in covered if case_id in ev["red"] or ev["outcome"] != "passed"})
             if not covered:
                 state = "missing"
             else:
@@ -165,9 +203,25 @@ def _evaluate_case_states(
                     state = "verified"
                 else:
                     state = "bound"
-            results.append({"case": case_id, "level": level, "state": state, "_obs": any_obs})
+            results.append({"case": case_id, "level": level, "state": state, "tests": tests, "failing": failing, "_obs": any_obs})
 
     return results, has_orphan
+
+
+def _require_observations(policy: dict[str, Any]) -> bool:
+    if policy.get("pack") != "core@1":
+        return False
+    if "require_observations" in policy:
+        return policy.get("require_observations") is True
+    return policy.get("proof") in ("verified", "killed")
+
+
+def _block_redundancy_erosion(policy: dict[str, Any]) -> bool:
+    if policy.get("pack") != "core@1":
+        return False
+    if "block_redundancy_erosion" in policy:
+        return policy.get("block_redundancy_erosion") is True
+    return policy.get("proof") in ("verified", "killed")
 
 
 def _core_gate_reasons(
@@ -190,9 +244,9 @@ def _core_gate_reasons(
     if cfg_state == "missing":
         reasons.append("config.missing")
     elif cfg_state != "current":
-        if cfg_state == "stale":
+        if cfg_state in ("stale", "invalid", "invalid_absent"):
             reasons.append("config.findings")
-        reasons.append(f"config.approval.{cfg_state}")
+        reasons.append(f"config.approval.{'absent' if cfg_state == 'invalid_absent' else cfg_state}")
 
     approval_state = contract["approval"]
     if approval_state != "current":
@@ -244,7 +298,7 @@ def _core_gate_reasons(
         )
         or 1
     )
-    req_obs = pol_on and policy.get("require_observations") is True
+    req_obs = _require_observations(policy)
     allowed_states = ("verified",) if eff_rank >= 2 else ("verified", "bound")
     if (
         has_orphan
@@ -286,6 +340,7 @@ def evaluate_contract_impl(
     sim_receipts: list[dict[str, Any]] | None = None,
     ra_receipts: Any = None,
     comp_manifests: list[dict[str, Any]] | None = None,
+    before_verdict: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pol = policy or {}
     pol_on = pol.get("pack") == "core@1"
@@ -294,10 +349,10 @@ def evaluate_contract_impl(
     curr_m, base_m, ignored, hs_bad, unev_s = _collect_contract_events(
         contract, events, allow_exec_reuse, base_contract
     )
-    latest, superseded = _merge_latest_events(
+    latest, superseded, reused_reqs, base_latest, unchanged = _merge_latest_events(
         contract, curr_m, base_m, allow_exec_reuse, base_contract
     )
-    req_obs = bool(pol_on and pol.get("require_observations") is True)
+    req_obs = _require_observations(pol)
     results_raw, has_orphan = _evaluate_case_states(contract, list(latest.values()), require_observations=req_obs)
     reasons = _core_gate_reasons(
         contract,
@@ -313,7 +368,19 @@ def evaluate_contract_impl(
         has_orphan,
         results_raw,
     )
-    results = [{"case": r["case"], "level": r["level"], "state": r["state"]} for r in results_raw]
+    erosions: list[dict[str, Any]] = []
+    if reused_reqs == 0 and base_latest and curr_m and unchanged and base_contract:
+        base_res_raw, _ = _evaluate_case_states(base_contract, list(base_latest.values()), require_observations=False)
+        erosions = [
+            e for e in _detect_redundancy_erosion(base_res_raw, results_raw, False) if e["case"] in unchanged
+        ]
+    if not erosions and before_verdict:
+        b_dig = str(before_verdict.get("digest") or "")
+        if not b_dig or digest_matches(b_dig, contract["digest"]):
+            erosions = _detect_redundancy_erosion(before_verdict.get("results") or [], results_raw, reused_reqs > 0)
+    if erosions and _block_redundancy_erosion(pol) and "proof.redundancy_eroded" not in reasons:
+        reasons.append("proof.redundancy_eroded")
+    results = [{"case": r["case"], "level": r["level"], "state": r["state"], "tests": r["tests"]} for r in results_raw]
 
     exp_sref = (expected_subject or {}).get("artifact_ref", "")
     p_rsn, pend_b, p_sum = evaluate_contract_budgets(
@@ -414,6 +481,7 @@ def evaluate_contract_impl(
         ("migration_checks", m_checks),
         ("simulation_checks", sim_checks),
         ("composition_checks", comp_checks),
+        ("proving_tests_removed", erosions),
         ("unevaluated", sorted(unev_s)),
     )
     for key, val in optional_fields:

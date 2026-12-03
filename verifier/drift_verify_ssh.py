@@ -154,10 +154,11 @@ def verify_ssh_sig_envelope_impl(payload: dict[str, Any], sig_text: str, trust_r
    pass
 
 
-def evaluate_detached_signatures_impl(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_dig: str, decode_fn: Any, canonical_json_fn: Any, digest_matches_fn: Any, collect_files_fn: Any, verify_sig_fn: Any, sig_env_keys: Any, sig_payload_keys: Any) -> list[dict[str, Any]]:
+def evaluate_detached_signatures_impl(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_dig: str, decode_fn: Any, canonical_json_fn: Any, digest_matches_fn: Any, collect_files_fn: Any, verify_sig_fn: Any, sig_env_keys: Any, sig_payload_keys: Any, policy: dict[str, Any] | None = None) -> list[dict[str, Any]]:
  sig_paths = list(args.events or []) + ([args.signatures] if getattr(args, "signatures", None) else [])
  sig_files, sig_pol_file = collect_files_fn(sig_paths, ".sig.json"), getattr(args, "signature_policy", None)
- if not sig_files and not sig_pol_file:
+ cfg_sp_raw = (policy or {}).get("signatures") if isinstance((policy or {}).get("signatures"), dict) else None
+ if not sig_files and not sig_pol_file and not cfg_sp_raw:
   return verdicts
  v2_keys = set(sig_payload_keys) | {"class", "packet_ref", "surface_tier"}
  req_tier_map = {"C0": 0, "C1": 0, "C2": 1, "C3": 2, "C4": 2}
@@ -194,15 +195,28 @@ def evaluate_detached_signatures_impl(verdicts: list[dict[str, Any]], parsed_con
   else:
    raise ValueError("sig_payload")
   envelopes.append((norm_pl, sig_arm))
- pol_spec = {"active": False, "required_meanings": [], "min_signers": 1, "distinct_signers": True, "enforce": "release"}
+ def _norm_sp(raw: dict[str, Any], allow_schema: bool) -> dict[str, Any]:
+  allowed = {"required_meanings", "min_signers", "distinct_signers", "enforce"} | ({"schema"} if allow_schema else set())
+  if any(k not in allowed for k in raw) or (allow_schema and raw.get("schema") != "drift.signature-policy/1"):
+   raise ValueError("invalid_sig_policy")
+  rms = raw.get("required_meanings", [])
+  if not isinstance(rms, list) or len(set(rms)) != len(rms) or any(not isinstance(x, str) or not x.strip() or x != x.strip() for x in rms):
+   raise ValueError("invalid_sig_policy")
+  ms, ds, enf = raw.get("min_signers", 1), raw.get("distinct_signers", True), raw.get("enforce", "release")
+  if isinstance(ms, bool) or not isinstance(ms, int) or ms < 1 or not isinstance(ds, bool) or enf not in ("execution", "release"):
+   raise ValueError("invalid_sig_policy")
+  return {"active": True, "required_meanings": list(rms), "min_signers": ms, "distinct_signers": ds, "enforce": enf}
+ pol_spec = _norm_sp(cfg_sp_raw, False) if cfg_sp_raw else {"active": False, "required_meanings": [], "min_signers": 1, "distinct_signers": True, "enforce": "release"}
  if sig_pol_file:
   if not sig_pol_file.is_file():
    raise ValueError("missing_sig_policy")
   pdoc = decode_fn(sig_pol_file.read_text("utf-8"))
-  if not isinstance(pdoc, dict) or pdoc.get("schema") != "drift.signature-policy/1":
+  if not isinstance(pdoc, dict):
    raise ValueError("invalid_sig_policy")
-  enf = str(pdoc.get("enforce", "release")).strip()
-  pol_spec = {"active": True, "required_meanings": [str(x).strip() for x in (pdoc.get("required_meanings") or []) if str(x).strip()], "min_signers": max(1, int(pdoc.get("min_signers", 1))), "distinct_signers": bool(pdoc.get("distinct_signers", True)), "enforce": (enf if enf in ("execution", "release") else "release")}
+  cli_spec = _norm_sp(pdoc, True)
+  if pol_spec["active"] and (sorted(pol_spec["required_meanings"]), pol_spec["min_signers"], pol_spec["distinct_signers"], pol_spec["enforce"]) != (sorted(cli_spec["required_meanings"]), cli_spec["min_signers"], cli_spec["distinct_signers"], cli_spec["enforce"]):
+   raise ValueError("sig_policy_conflict")
+  pol_spec = cli_spec
  if not pol_spec["active"] and not any(((pl["target_kind"] == "contract" and pl["schema"] == "drift.signature-payload/1") or (pl["target_kind"] == "review_snapshot" and pl["schema"] == "drift.signature-payload/2")) and pl["meaning"] != "break_glass" for pl, _ in envelopes):
   return verdicts
  by_id, phase = {c["id"]: c for c in parsed_contracts}, (getattr(args, "phase", "") or "")
@@ -214,20 +228,21 @@ def evaluate_detached_signatures_impl(verdicts: list[dict[str, Any]], parsed_con
    continue
   ctrls_m = c.get("controls") or {}
   exp_ctx = next((str(ctrls_m[k].get("context_ref", "")).strip() for k in sorted(ctrls_m) if isinstance(ctrls_m[k], dict) and str(ctrls_m[k].get("context_ref", "")).strip()), "")
+  adig = str(c.get("assurance_digest", ""))
   eval_sigs, rsn, valid_signers, cov_meanings, valid_cnt = [], [], {}, set(), 0
-  has_own_env = any(pl["target_kind"] == "contract" and pl["meaning"] != "break_glass" and (digest_matches_fn(pl["target_ref"], v["digest"]) or pl["target_ref"] == v["digest"]) for pl, _ in envelopes)
+  has_own_env = any(pl["target_kind"] == "contract" and pl["meaning"] != "break_glass" and bool(v["digest"]) and pl["target_ref"] == v["digest"] for pl, _ in envelopes)
   for pl, sig_txt in envelopes:
    is_v2_snap = pl["schema"] == "drift.signature-payload/2" and pl["target_kind"] == "review_snapshot"
-   if (not is_v2_snap and pl["target_kind"] != "contract") or pl["meaning"] == "break_glass" or (not is_v2_snap and has_own_env and not digest_matches_fn(pl["target_ref"], v["digest"]) and pl["target_ref"] != v["digest"]):
+   if (not is_v2_snap and pl["target_kind"] != "contract") or pl["meaning"] == "break_glass" or (not is_v2_snap and has_own_env and pl["target_ref"] != v["digest"]):
     continue
    ok, s_rsn = verify_sig_fn(pl, sig_txt, getattr(args, "trust_root", None), getattr(args, "verify_time", ""), canonical_json_fn)
-   if pl["signer"].startswith("runner:") or (is_v2_snap and pl["signer"].startswith("agent:") and pl["meaning"] == "owner_approval"):
+   if pl["signer"].startswith("runner:") or (pl["meaning"] == "owner_approval" and pl["signer"].startswith(("agent:", "reviewer:", "emergency:"))):
     ok, s_rsn = False, "signature.unauthorized_role"
    elif ok and is_v2_snap:
     snap_entry = snap_by_ref.get(pl["target_ref"])
-    if pl["surface_tier"] < req_tier_map[pl["class"]] or not snap_entry or not any(digest_matches_fn(d, v["digest"]) or d == v["digest"] for d in snap_entry[1]) or (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig and pl["policy_ref"] != snap_entry[0]):
+    if pl["surface_tier"] < req_tier_map[pl["class"]] or not snap_entry or not any(d == v["digest"] for d in snap_entry[1]) or (cfg_dig and pl["policy_ref"] != cfg_dig and pl["policy_ref"] != snap_entry[0]):
      ok, s_rsn = False, "signature.target_mismatch"
-   elif ok and ((not digest_matches_fn(pl["target_ref"], v["digest"]) and pl["target_ref"] != v["digest"]) or (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or (exp_ctx and pl["context_ref"] not in ("none", exp_ctx))):
+   elif ok and ((not v["digest"] or pl["target_ref"] != v["digest"]) or (cfg_dig and pl["policy_ref"] != cfg_dig) or (adig and pl["context_ref"] != "none" and pl["context_ref"] != adig if pl["meaning"] == "owner_approval" else bool(exp_ctx and pl["context_ref"] not in ("none", exp_ctx)))):
     ok, s_rsn = False, "signature.target_mismatch"
    if ok:
     valid_cnt += 1

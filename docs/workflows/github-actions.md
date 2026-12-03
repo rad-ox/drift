@@ -1,0 +1,294 @@
+# GitHub Actions: Hardened Release Gate, Cross-Verification, PR Comments & BYO CLI
+
+> **Tier:** Free (`mode: verifier`, `mode: cli`, `cross-verify`, `pr-comment`, SARIF, Zero-TOML JUnit ratchet) · Pro / Enterprise (Bring-Your-Own private-runner CLI via `byo-cli-path` + `byo-cli-sha256`)
+
+The public DRIFT composite GitHub Action (`action.yml`, licensed under [MIT](../../LICENSE)) runs entirely with pure `shell: bash` and `shell: pwsh` steps—zero external third-party `uses:` references inside the Action itself—and pins every Python invocation to isolated mode (`-I -B`) against the Action-bundled verifier (`${GITHUB_ACTION_PATH}/verifier/`).
+
+Always pin the Action in your workflows to a full 40-character release commit SHA (never a mutable branch name):
+
+```yaml
+uses: rad-ox/drift@<40-char-release-commit-sha>
+```
+
+---
+
+## 1. Free Modes (`contents: read` Only)
+
+### Verifier-Only Mode (Default — Zero Closed Binary)
+
+`mode: verifier` executes only the 100% MIT Python 3.11+ standard-library verifier bundled with the Action (`${GITHUB_ACTION_PATH}/verifier/drift_verify.py`). No proprietary binary is downloaded or executed, and only `contents: read` is required:
+
+```yaml
+name: DRIFT Release Gate
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  drift-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<40-char-commit-sha>
+      - name: Run test suite emitting proof events
+        run: npm test
+      - name: Verify contracts & proofs (MIT verifier)
+        uses: rad-ox/drift@<40-char-release-commit-sha>
+        with:
+          contracts: .drift/contracts
+          config: .drift/config.toml
+          events: .drift-work/events
+          mode: verifier
+          sarif-file: .drift-work/drift.sarif
+```
+
+### Native Free CLI Mode (POSIX & Windows, Isolated from PR `PATH`)
+
+Setting `mode: cli` runs `drift gate` with the native DRIFT Free CLI binary. To prevent an untrusted pull request from hijacking execution via a trojan `drift` executable on `PATH`, the Action **never** invokes an ambient `drift` from `PATH`:
+
+- **Linux / macOS:** installs into a fresh runner-temp prefix via `"${GITHUB_ACTION_PATH}/install.sh" --prefix "$drift_prefix" --no-maven --no-skill --no-hooks` (verifying `SHA256SUMS`, OpenSSH `RELEASE_SIGNERS`, and TUF `root.json`) and executes `"$drift_prefix/bin/drift"` directly.
+- **Windows (`runner.os == 'Windows'`):** installs into an isolated temp prefix via `"${GITHUB_ACTION_PATH}/install.ps1" -Prefix $prefix -NoMaven -NoSkill -NoHooks -NoPath` and executes `"$prefix\bin\drift.exe"` directly.
+- The temporary prefix is removed automatically when the step exits.
+
+> **Untrusted PR Code Isolation:** The Action probes runner-owned interpreter paths (`/usr/bin/python3`, `${RUNNER_TOOL_CACHE}`, etc.) and skips any executable inside the workspace or current directory, and always runs Python with `-I -B`. However, if earlier steps in the same job execute untrusted PR code (for example `npm test`), isolate the DRIFT gate in a fresh trusted job or confine write tokens strictly to a separate `workflow_run` posting job (Option B below).
+
+### Fail-Closed Input Validation
+
+All Action inputs fail closed with exit code **`2`** on invalid values rather than silently falling back:
+
+| Input | Default | Accepted Values / Rules |
+|---|---|---|
+| `contracts` | `.drift/contracts` | Contract directory or single `.toml` file |
+| `config` | `.drift/config.toml` | Area config file |
+| `events` | `''` | Proof events directory or `.jsonl` file (gate runs when non-empty) |
+| `mode` | `verifier` | Strictly `verifier` or `cli` (any unknown value exits `2`) |
+| `cross-verify` | `false` | Strictly `true` or `false` (any other value exits `2`) |
+| `pr-comment` | `false` | Strictly `true` or `false`; hard-blocked (exit `2`) on `pull_request_target`; posts only on `pull_request` or bound `workflow_run` |
+| `pr-number` | `''` | Optional positive integer PR number (bound to `workflow_run` PRs when used) |
+| `github-token` | `''` | Optional token for `pr-comment` (falls back to `GITHUB_TOKEN` env var) |
+| `byo-cli-path` | `''` | Optional **absolute** path to pre-installed CLI on a private runner (requires `mode: cli` + `byo-cli-sha256`) |
+| `byo-cli-sha256` | `''` | Exact 64-char hex SHA-256; mandatory when `byo-cli-path` is set, forbidden otherwise |
+| `sarif-file` | `''` | Optional SARIF 2.1.0 output path |
+| `junit-base` / `junit-head` | `''` | Optional Zero-TOML JUnit XML test-erosion ratchet inputs |
+
+---
+
+## 2. Independent Cross-Verification (`cross-verify: true`)
+
+Enable `cross-verify: true` to cross-check the primary gate JSON report against the **Action-bundled MIT verifier** (`python3 -I -B "${GITHUB_ACTION_PATH}/verifier/drift_verify.py" ... --compare-gate <report.json> --json`):
+
+```yaml
+      - name: Run native CLI with independent MIT cross-verification
+        uses: rad-ox/drift@<40-char-release-commit-sha>
+        with:
+          contracts: .drift/contracts
+          config: .drift/config.toml
+          events: .drift-work/events
+          mode: cli
+          cross-verify: 'true'
+```
+
+Security and parity guarantees:
+
+- **Untrusted PR verifier ignored:** Any `verifier/` directory or Python module placed inside the PR checkout is ignored because Python runs in isolated mode (`-I -B`) against `${GITHUB_ACTION_PATH}/verifier/drift_verify.py`.
+- **Exact exit-code semantics (`0` / `1` / `2`):**
+  - **`0`:** Both the primary gate and the Action-bundled MIT verifier agree **green**.
+  - **`1`:** Both the primary gate and the Action-bundled MIT verifier agree **red** (contract or proof failure).
+  - **`2`:** Primary gate and verifier **disagree** (parity mismatch) OR malformed/error input — the Action **always exits `2`** even if the primary CLI returned `0`, and renders SARIF/summary output from the trusted verifier verdict.
+
+---
+
+## 3. Safe Sticky PR Comments (`pr-comment: true`)
+
+When `pr-comment: true` is enabled, the Action posts or updates a single idempotent sticky comment marked with `<!-- drift-release-gate-summary -->`, using the Markdown-escaped output of `verifier/drift_sarif.py --summary` (preventing HTML/Markdown/table injection from untrusted contract IDs or diagnostic strings).
+
+### Security Guard: Never Use `pull_request_target`
+
+> **Hard Security Block:** If `pr-comment: 'true'` is used when `GITHUB_EVENT_NAME == 'pull_request_target'`, the Action **immediately fails closed with exit `2`** before executing any API call. Checking out untrusted fork code inside a privileged `pull_request_target` workflow exposes repository secrets and write tokens to arbitrary code execution.
+
+### Option A: Same-Repository Pull Requests
+
+For internal repositories or same-repo branches where `pull_request` holds `pull-requests: write`:
+
+```yaml
+name: DRIFT PR Gate
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<40-char-commit-sha>
+      - run: npm test
+      - uses: rad-ox/drift@<40-char-release-commit-sha>
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          events: .drift-work/events
+          mode: verifier
+          pr-comment: 'true'
+```
+
+If the same workflow runs on a **fork PR** where GitHub downgrades `GITHUB_TOKEN` to read-only (returning HTTP `403`), the Action degrades cleanly: it emits a `::warning::` annotation, appends a note to `$GITHUB_STEP_SUMMARY`, and preserves the exact underlying gate exit code (`0`, `1`, or `2`).
+
+### Option B: Public Repositories Accepting Fork PRs (`pull_request` + `workflow_run`)
+
+To post sticky comments on fork PRs without ever granting write permissions to untrusted fork code—and without trusting fork-produced PR numbers or free-form Markdown—split execution into two workflows:
+
+**1. Unprivileged Gate Workflow (`.github/workflows/drift-gate.yml`):**
+
+```yaml
+name: DRIFT Gate (Untrusted PR)
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<40-char-commit-sha>
+      - run: npm test
+      - name: Run DRIFT gate (read-only; writes Step Summary only)
+        uses: rad-ox/drift@<40-char-release-commit-sha>
+        with:
+          events: .drift-work/events
+          mode: verifier
+          pr-comment: 'false'
+```
+
+**2. Privileged Commenter Workflow (`.github/workflows/drift-pr-comment.yml` — zero fork checkout, zero untrusted artifact Markdown):**
+
+The privileged job derives the target PR strictly from GitHub's `workflow_run` repository/head association (skipping if 0 or >1 ambiguous PRs match), renders trusted run metadata (`conclusion`, `head_sha`, and `html_url`) rather than republishing fork-controlled text, and upserts only the bot's own `<!-- drift-release-gate-summary -->` comment against the explicit repository:
+
+```yaml
+name: DRIFT PR Commenter
+on:
+  workflow_run:
+    workflows: ["DRIFT Gate (Untrusted PR)"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Bind PR from GitHub run metadata and upsert sticky comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          RUN_HTML_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          python3 -I -B - <<'PY'
+          import json, os, urllib.parse, urllib.request
+
+          MARKER = "<!-- drift-release-gate-summary -->"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          head_owner = os.environ["RUN_HEAD_OWNER"]
+          head_branch = os.environ["RUN_HEAD_BRANCH"]
+          head_sha = os.environ["RUN_HEAD_SHA"]
+          conclusion = os.environ["RUN_CONCLUSION"]
+          run_url = os.environ["RUN_HTML_URL"]
+          api = (os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+          hdrs = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "drift-pr-commenter",
+          }
+
+          def req(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              rh = dict(hdrs)
+              if data is not None:
+                  rh["Content-Type"] = "application/json; charset=utf-8"
+              with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=rh, method=method), timeout=15) as r:
+                  raw = r.read().decode("utf-8", errors="replace")
+                  return json.loads(raw) if raw.strip() else {}
+
+          q = urllib.parse.urlencode({"state": "open", "head": f"{head_owner}:{head_branch}", "per_page": "100"})
+          prs = [p for p in req("GET", f"{api}/repos/{repo}/pulls?{q}") if (p.get("head") or {}).get("sha") == head_sha]
+          if len(prs) != 1:
+              print(f"::warning::expected 1 matching PR for {head_owner}:{head_branch}@{head_sha}, found {len(prs)}; skipping comment.")
+              raise SystemExit(0)
+          pr_num = int(prs[0]["number"])
+          badge = "Passed" if conclusion == "success" else f"Blocked (`{conclusion}`)"
+          body = (
+              f"{MARKER}\n"
+              f"## DRIFT Release Gate — {badge}\n\n"
+              f"- Commit: `{head_sha}`\n"
+              f"- Detailed step summary: {run_url}\n"
+          )
+
+          target_id, complete = None, False
+          for page in range(1, 101):
+              items = req("GET", f"{api}/repos/{repo}/issues/{pr_num}/comments?per_page=100&page={page}")
+              for c in items:
+                  if (c.get("user") or {}).get("login") == "github-actions[bot]" and str(c.get("body") or "").splitlines()[:1] == [MARKER]:
+                      target_id = int(c["id"])
+              if len(items) < 100:
+                  complete = True
+                  break
+          if target_id is not None:
+              req("PATCH", f"{api}/repos/{repo}/issues/comments/{target_id}", {"body": body})
+          elif complete:
+              req("POST", f"{api}/repos/{repo}/issues/{pr_num}/comments", {"body": body})
+          PY
+```
+
+> **If you also transfer a structured report artifact:** export a dedicated JSON file explicitly from the gate step (never `$GITHUB_STEP_SUMMARY` from a subsequent step), grant `actions: read` to the `workflow_run` job, and validate/re-render only bounded structured fields (never republishing raw artifact Markdown verbatim).
+
+---
+
+## 4. Private-Runner BYO Pro / Enterprise CLI (`byo-cli-path` + `byo-cli-sha256`)
+
+The public GitHub Action never ships or downloads commercial binaries. Organizations with a DRIFT Pro or Enterprise license (or an approved Open-Source Maintainer Grant under [`LICENSE-BINARY`](../../LICENSE-BINARY) Part III, Section 2) can execute a pre-installed binary on a **private or self-hosted runner** using `byo-cli-path` and `byo-cli-sha256`:
+
+```yaml
+      - name: Run BYO DRIFT Enterprise CLI with cross-verification
+        uses: rad-ox/drift@<40-char-release-commit-sha>
+        with:
+          contracts: .drift/contracts
+          config: .drift/config.toml
+          events: .drift-work/events
+          mode: cli
+          cross-verify: 'true'
+          byo-cli-path: /opt/drift/bin/drift-enterprise
+          byo-cli-sha256: ${{ vars.DRIFT_BYO_CLI_SHA256 }}
+```
+
+Security and licensing controls enforced automatically:
+
+1. **Mandatory absolute path & exact SHA-256 verification:** `byo-cli-path` must be an absolute runner-owned path (never searched on `PATH`), and `byo-cli-sha256` must be an exact 64-character hexadecimal SHA-256 digest matching the open file byte-for-byte. Missing, malformed, relative, or mismatched inputs—or setting `byo-cli-sha256` without `byo-cli-path`—immediately fail closed with exit **`2`**.
+2. **Identity-bound execution & symlink refusal:** The Action validates the target via `lstat`, opens it with `O_NOFOLLOW` (Linux/POSIX) or a `FILE_SHARE_READ` handle lock (Windows, rejecting reparse-point ancestors and hashing directly via `ReadFile`), verifies SHA-256 over the open descriptor/handle, and executes that verified file directly (`os.execve(fd, ...)` on Linux) without ever closing and re-resolving by path. On POSIX runners without fd-execution (such as macOS), `byo-cli-path` must be a **canonical, symlink-free path whose entire ancestor chain is root-owned and non-writable by the runner job** (for example `/opt/drift/bin/drift-enterprise`); mutable, relative, noncanonical, or symlinked paths fail closed with exit **`2`**.
+3. **Zero copying or artifact exposure (`LICENSE-BINARY` Part III, Section 2):** The verified binary is executed directly from its runner-owned path without copying it into the workspace, runner temp directory, cache, or downloadable CI artifacts. Do not commit `drift-pro` / `drift-enterprise` to version control or upload them as workflow artifacts.
+
+---
+
+## Related Documentation
+
+- [DRIFT Editions & Tiering (`EDITIONS.md`)](../../EDITIONS.md)
+- [Dual-Surface Binary License (`LICENSE-BINARY`)](../../LICENSE-BINARY)
+- [Security Policy (`SECURITY.md`)](../../SECURITY.md)
+- [Diagnostic Error Catalog (`docs/errors.md`)](../errors.md)
+- [CLI Reference (`docs/cli.md`)](../cli.md)

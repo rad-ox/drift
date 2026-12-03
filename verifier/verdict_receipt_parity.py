@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,22 +53,7 @@ def _by_c(events):
   return out
 
 
-def _sdoc(cid, dig, outc=P, cov=None, tool="semgrep", **kw):
-  return {"kind": "security_check", "category": "sast", "tool": tool, "tool_ref": H1, "ruleset_ref": H2, "contract": cid, DG: dig, "code_snapshot": SNAP, "covered_scope": cov or ["src/**"], "cases": ["c1"], "outcome": outc, **kw}
-
-
-def _mdoc(cid, dig, mid, sub, inc, outc=P, compat=None, res="db#orders", act=None):
-  return {"schema": "drift.migration-receipt/1", "contract": cid, DG: dig, "resource": res, "migration_id": mid, "phase": "expand", "tool": "flyway", "tool_ref": H1, "subject_ref": sub, "code_snapshot": SNAP, "epoch_manifest_ref": H1, "covered_scope": ["src/**"], "cases": ["c1"], "epoch_compatibility": {"active_epochs": act or ["v1"], "compatible_epochs": ([] if inc else ["v1"]) if compat is None else compat, "incompatible_epochs": inc}, "data_correctness": {"invariants_checked": [], "rows_verified": 10, "violations": 0}, "operational_safety": {"lock_mode": "none", "max_lock_ms": 5, "lock_budget_ms": 50, "duration_ms": 20, "duration_budget_ms": 500, "context_ref": H1}, "outcome": outc}
-
-
-def _fdoc(cid, dig, fid, rref, sub, comp="exhausted_within_bounds", **kw):
-  return {"schema": "drift.formal-receipt/1", "contract": cid, DG: dig, "formal_id": fid, "requirement_ref": rref, "verifier": "cbmc", "verifier_ref": H1, "subject_ref": sub, "subject_identity": "pinned", "execution_determinism": "bitwise", "code_snapshot": SNAP, "covered_scope": ["src/**"], "cases": ["c1"], "verified_properties": ["safe_bound"], "evidence_kind": "bounded_exhaustive", "completion": comp, "linkage": "declared_model", "outcome": P, **kw}
-
-
-def _idoc(cid, dig, sid, sub, plats=None, **kw):
-  return {"schema": "drift.sim-receipt/1", "contract": cid, DG: dig, "simulation_id": sid, "runner": "replay", "runner_ref": H1, "subject_ref": sub, "code_snapshot": SNAP, "covered_scope": ["src/**"], "cases": ["c1"], "outcome": P, "tick_determinism": {"seed_corpus_ref": H1, "input_stream_ref": H1, "trajectory_digest": H1, "ticks_executed": 1, "platforms_compared": plats or ["linux"]}, "rollback_invariance": {"windows_tested": 1, "max_rollback_frames": 1, "resim_mismatches": 0, "leaked_ambient_mutations": 0}, "save_epoch_compatibility": {"active_save_epochs": ["v1"], "compatible_epochs": ["v1"]}, **kw}
-
-
+from verdict_sig_parity import _sdoc, _mdoc, _fdoc, _idoc  # noqa: E402
 def _gate(dbin, tgt, cp, ev, ph, exp=False, sp=None):
   cmd = [str(dbin), "gate", str(tgt), "--config", str(cp), "--events", str(ev), "--phase", ph, "--as", "json"]
   if exp:
@@ -384,9 +370,12 @@ def _check_d492_perm(ctx):
   return None
 
 
+from verdict_sig_parity import _check_owner_sig_control_context_parity  # noqa: E402
+
+
 def run_receipt_parity_matrix(dbin, tp, dv, prof, seal, cfg, approve):
   ctx = (dbin, tp, dv, prof, seal, cfg, approve)
-  for fn in (_check_telemetry_control_parity, _check_external_receipt_parity, _check_d492_perm):
+  for fn in (_check_telemetry_control_parity, _check_external_receipt_parity, _check_d492_perm, _check_owner_sig_control_context_parity):
     if (div := fn(ctx)) is not None:
       return div
   return None

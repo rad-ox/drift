@@ -1,0 +1,42 @@
+drift = "0.3"
+id = "item-get"
+intent = "Return one catalog item by positive integer id without mutating state."
+
+[use]
+profile = "http-json@1"
+
+[scope]
+surface = "GET /items/{id}"
+writes = []
+reads = ["items"]
+indirect = "none"
+
+[bind]
+code = ["server.mjs"]
+
+[cases.found]
+at = ["http"]
+writes = []
+when.request = "GET /items/1"
+then.status = 200
+then.name = "lamp"
+
+[cases.not-found]
+at = ["http"]
+writes = []
+when.request = "GET /items/999"
+then.status = 404
+then.error = "item not found"
+
+[cases.bad-id]
+at = ["http"]
+writes = []
+when.request = "GET /items/abc"
+then.status = 400
+then.error = "id must be a positive integer"
+
+[approval]
+behavior_ref = "dr2b:87600a60c8d5"
+assurance_ref = "dr2a:da7f7bc1b076"
+by = "demo-team"
+at = 2026-12-01T00:00:00Z

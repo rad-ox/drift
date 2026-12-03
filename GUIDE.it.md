@@ -57,16 +57,23 @@ rilascio.
 
 ### 1. Inizializza un'Area
 
-Crea una nuova area `.drift` nella radice del progetto (aggiungi `--observed` per partire subito con `proof = "verified"` e `require_observations = true`):
+Crea una nuova area `.drift` nella radice del progetto (di default usa `proof = "verified"` con osservazioni e blocco erosione attivi; passa `--bound` per onboarding shadow/JUnit, oppure `drift explain policy` per vedere tutte le leve):
 
 ```bash
-drift init alice .                # oppure: drift init alice . --observed
+drift init alice .                # oppure: drift init alice . --bound
 drift approve .drift/config.toml --by alice
 ```
 
 ### 2. Crea lo Scaffold di una Slice
 
-`init` crea solo la configurazione. Crea `.drift/profiles/` e salva questo profilo compatibile in `.drift/profiles/http-json@1.toml` prima dello scaffold:
+`init` crea solo la configurazione. Per nuovi servizi, copia uno dei quattro profili starter MIT curati (`http-json@1`, `cli-command@1`, `event-worker@1`, `library-api@1`) nella tua area con `--from` (rieseguire il comando non sovrascrive mai un profilo esistente), poi aggiungi eventuali predicati `then` specifici del dominio (ad esempio `name = { type = "string" }` sotto):
+
+```bash
+drift new .drift/profiles/http-json@1.toml --from http-json@1
+drift new .drift/profiles/orders-api@1.toml --from http-json@1
+```
+
+Per l'esempio guidato `item-get` qui sotto (che verifica `then.name`), salva questo profilo personalizzato minimo in `.drift/profiles/http-json@1.toml` (oppure aggiungi `name = { type = "string" }` a `[schema.then]` del profilo starter copiato) prima dello scaffold:
 
 ```toml
 drift = "0.3"
@@ -220,7 +227,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.12.2</version>
+    <version>0.13.1</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -230,7 +237,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.12.2</version>
+      <version>0.13.1</version>
       <executions>
         <execution>
           <goals>
@@ -257,7 +264,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.12.2`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.13.1`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -273,11 +280,13 @@ class ItemSuite extends munit.FunSuite:
 - **Directory degli eventi:** `--events` si può omettere; `status`, `prove`, `gate` e `select` risolvono `[area].events` in `.drift/config.toml` o il più vicino `.drift/events`.
 - **`verified` vs `bound`:** leggere/verificare ogni chiave `then` porta il caso a **`verified`**; passare senza controllare tutte le chiavi `then` lo mantiene **`bound`**.
 
-### Opzione B: JavaScript / TypeScript (`bridges/drift.mjs`)
+### Opzione B: JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs`)
+
+Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.13.1.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.13.1.tgz`):
 
 ```js
 import { test } from 'node:test';
-import { runDriftCase } from './drift.mjs';
+import { runDriftCase } from '@rad-ox/drift-bridge';
 
 test('returns existing item', async (t) => {
   await runDriftCase({ contract: 'item-get', t, cases: ['found'], level: 'http' }, async (d) => {
@@ -291,8 +300,8 @@ test('returns existing item', async (t) => {
 ```
 
 ```bash
-drift run --gate -- node --test
-# Oppure manualmente: node --test && drift gate .drift/contracts --events .drift/events
+drift run --events .drift-work/events-first --gate -- node --test
+# Su Windows per shim .cmd (npm, npx, mvn): drift run --events .drift-work/events-first --gate -- cmd /c npm test
 ```
 
 ### Opzione C: Python 3 (`bridges/drift.py`)
@@ -315,13 +324,12 @@ def test_found():
 ```
 
 ```bash
-DRIFT_STRICT_WHEN=1 drift run --gate -- pytest
-# Oppure manualmente: pytest && drift gate .drift/contracts --events .drift/events
+PYTHONPATH="$HOME/.local/share/drift/bridges" DRIFT_STRICT_WHEN=1 drift run --events .drift-work/events-first --gate -- pytest
 ```
 
-### Altri Runtime (Rust, V, C++20, C#, Godot GDScript, PHP, JUnit 4, COBOL)
+### Altri Runtime (Go, Rust, V, C++20, C#, Godot GDScript, PHP, JUnit 4, COBOL)
 
-Tutti gli 11 bridge senza dipendenze—più l'esecuzione zero-binary tramite `drift.bridge-plan/2` (`.plans/<id>.plan.json`), `drift eval` e la certificazione black-box degli adapter (`drift bridge certify`, Free)—sono raccolti in un unico documento: **[docs/bridges.md](docs/bridges.md)**.
+Tutti i 12 bridge senza dipendenze—più l'esecuzione zero-binary tramite `drift.bridge-plan/2` (`.plans/<id>.plan.json`), `drift eval` e la certificazione black-box degli adapter (`drift bridge certify`, Free)—sono raccolti in un unico documento: **[docs/bridges.md](docs/bridges.md)**.
 
 ---
 
@@ -341,9 +349,9 @@ Quando i Livelli 0–1 sono verdi sulle prime slice, aggiungi solo i moduli di w
 
 ---
 
-## Autocompletamento nell'Editor (VS Code e JetBrains)
+## Autocompletamento nell'Editor e LSP (VS Code, Neovim, Helix e JetBrains)
 
-DRIFT include gli JSON Schema con descrizioni inline dei campi per contratti, profili, eventi di prova e `.drift/config.toml` (installati in `~/.local/share/drift/schemas/` su Linux/macOS e `%LOCALAPPDATA%\Programs\drift\schemas\` su Windows, oppure in `schemas/` nel repository).
+DRIFT include sia un server **LSP 3.17 Free in sola lettura (`drift lsp`)** con estensione VS Code a zero dipendenze (diagnostiche push/pull allineate a `drift check`, outline del contratto, hover compatto, go-to-definition confinato, `workspace/symbol` e formattazione opt-in—vedi **[docs/editors.md](docs/editors.md)**) sia gli JSON Schema con descrizioni inline dei campi per contratti, profili, eventi di prova e `.drift/config.toml` (installati in `~/.local/share/drift/schemas/` su Linux/macOS e `%LOCALAPPDATA%\Programs\drift\schemas\` su Windows, oppure in `schemas/` nel repository).
 
 Esegui `drift init <owner> . --taplo` per generare automaticamente `.taplo.toml` collegato a tutti i file `.drift/**/*.toml`, oppure aggiungi a `.vscode/settings.json` (con l'estensione **Even Better TOML** / Taplo):
 

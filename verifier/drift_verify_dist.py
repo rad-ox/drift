@@ -175,7 +175,7 @@ def evaluate_role_signatures_py(verdicts: list[dict[str, Any]], parsed_contracts
         for pl, sig_txt in envelopes:
           if pl["target_kind"] != "contract":
             continue
-          m_tgt = digest_matches_fn(pl["target_ref"], v["digest"]) or pl["target_ref"] == v["digest"]
+          m_tgt = bool(v["digest"]) and pl["target_ref"] == v["digest"]
           if not m_tgt and pl["meaning"] != "owner_approval":
             continue
           if not pl["signer"].startswith("owner:") or len(pl["signer"]) <= 6:
@@ -188,7 +188,7 @@ def evaluate_role_signatures_py(verdicts: list[dict[str, Any]], parsed_contracts
           if not ok:
             _add_unique(o_rsns, rsn)
             continue
-          if not m_tgt or (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or (pl["context_ref"] != "none" and adig and not digest_matches_fn(pl["context_ref"], adig) and pl["context_ref"] != adig):
+          if not m_tgt or (cfg_dig and pl["policy_ref"] != cfg_dig) or (pl["context_ref"] != "none" and adig and pl["context_ref"] != adig):
             _add_unique(o_rsns, "signature.target_mismatch")
             continue
           if not approver or pl["signer"][6:] != approver:
@@ -221,13 +221,20 @@ def _iso_to_compact_utc(ts: str, valid_fn: Callable[[str], str] = _valid_verify_
 
 
 def _signer_valid_before_py(trust_text: str, signer: str, valid_fn: Callable[[str], str] = _valid_verify_time) -> str:
+    max_vb = ""
     for raw in trust_text.splitlines():
-        ln = raw.strip()
-        if not ln or ln.startswith("#"):
+        toks = raw.strip().split()
+        if not toks or toks[0].startswith("#") or len(toks) < 3 or signer not in toks[0].split(","):
             continue
-        if signer in ln.split()[0].split(",") and 'valid-before="' in ln:
-            return valid_fn(ln.split('valid-before="', 1)[1].split('"', 1)[0])
-    return ""
+        if 'valid-before="' not in toks[1]:
+            return ""
+        rest = toks[1].split('valid-before="', 1)[1]
+        norm = valid_fn(rest.split('"', 1)[0]) if '"' in rest else ""
+        if not norm:
+            return ""
+        if not max_vb or norm > max_vb:
+            max_vb = norm
+    return max_vb
 
 
 def _collect_verified_signal_refs_py(event_paths: list[Path], decode_fn: Callable[[str], Any]) -> dict[str, set[str]]:
@@ -253,7 +260,7 @@ def _collect_verified_signal_refs_py(event_paths: list[Path], decode_fn: Callabl
  return out
 
 
-def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_state: str, cfg_dig: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], digest_matches_fn: Callable[[str, str], bool]) -> list[dict[str, Any]]:
+def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: list[dict[str, Any]], args: Any, cfg_state: str, cfg_dig: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], digest_matches_fn: Callable[[str, str], bool], base_by_id: dict[str, dict[str, Any]] | None = None, proof_rank_fn: Callable[[str], int] | None = None) -> list[dict[str, Any]]:
   if not getattr(args, "allow_break_glass", False):
     return verdicts
   _, envelopes = _load_v1_sig_envelopes(args, decode_fn)
@@ -264,6 +271,14 @@ def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: li
   for v in verdicts:
     c = by_id.get(v["id"], {})
     if v.get("approval") != "stale" or not c.get("digest") or cfg_state != "current":
+      continue
+    bc = (base_by_id or {}).get(v["id"])
+    if bc and (
+        set(bc.get("profile_security") or ()) - set(c.get("profile_security") or ())
+        or set(bc.get("require_containment") or ()) - set(c.get("require_containment") or ())
+        or set((bc.get("obs") or {}).get("ft") or ()) - set((c.get("obs") or {}).get("ft") or ())
+        or (proof_rank_fn and proof_rank_fn(str(bc.get("profile_proof", ""))) > proof_rank_fn(str(c.get("profile_proof", ""))))
+    ):
       continue
     if not _valid_ext_trust_root_py(trust_root):
       _add_unique(v["reasons"], "trust.root_required")
@@ -280,7 +295,7 @@ def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: li
     for pl, sig_txt in envelopes:
       if pl["target_kind"] != "contract" or pl["meaning"] != "break_glass":
         continue
-      if not digest_matches_fn(pl["target_ref"], v["digest"]) and pl["target_ref"] != v["digest"]:
+      if not v["digest"] or pl["target_ref"] != v["digest"]:
         continue
       if not pl["signer"].startswith("emergency:") or len(pl["signer"]) <= 10:
         _add_unique(bg_rsns, "signature.unauthorized_role")
@@ -300,7 +315,7 @@ def evaluate_break_glass_py(verdicts: list[dict[str, Any]], parsed_contracts: li
       if not ok:
         _add_unique(bg_rsns, rsn)
         continue
-      if (cfg_dig and not digest_matches_fn(pl["policy_ref"], cfg_dig) and pl["policy_ref"] != cfg_dig) or pl["context_ref"] not in valid_sigs.get(v["id"], set()):
+      if (cfg_dig and pl["policy_ref"] != cfg_dig) or pl["context_ref"] not in valid_sigs.get(v["id"], set()):
         _add_unique(bg_rsns, "signature.target_mismatch")
         continue
       bg_ok = True

@@ -11,7 +11,7 @@ use RuntimeException;
  */
 final class Drift
 {
-    public const VERSION = 'drift.php@0.12.2';
+    public const VERSION = 'drift.php@0.13.1';
     public const BRIDGE_RUNTIME_BASELINE = 'php-8.2-cli';
     public const CAPABILITIES = ['predicates', 'projections', 'forbid_keys', 'not_in', 'case_frames', 'counterexample_replay', 'in_process_mutants'];
     public const SUPPORTED_REL_KEYS = ['eq', 'in', 'not_in', 'min', 'max', 'len', 'min_len', 'max_len', 'non_empty', 'prefix', 'suffix', 'contains', 'forbid_keys', 'allowed_keys', 'le_field', 'ge_field', 'eq_field', 'sum_fields', 'monotonic', 'step_max_delta', 'sum_total', 'approx', 'abs_tol', 'rel_tol', 'balance_fields'];
@@ -24,7 +24,7 @@ final class Drift
     public static function requireCapabilities(array $required): void
     {
         foreach ($required as $cap) {
-            if (!in_array((string)$cap, self::CAPABILITIES, true)) self::reject('bridge.capability_unsupported:' . (string)$cap);
+            if (!in_array((string)$cap, self::CAPABILITIES, true)) self::rej('bridge.capability_unsupported:' . (string)$cap);
         }
     }
 
@@ -41,29 +41,23 @@ final class Drift
         return [true, $cur];
     }
 
-    private static function isFiniteNum(mixed $v): bool
-    {
-        return (is_int($v) || is_float($v)) && !is_nan((float)$v) && !is_infinite((float)$v);
-    }
-
-    private static function valuesEqual(mixed $a, mixed $b): bool
+    private static function h(array $a, string $k): bool { return array_key_exists($k, $a); }
+    private static function fin(mixed $v): bool { return (is_int($v) || is_float($v)) && is_finite((float)$v); }
+    private static function eq(mixed $a, mixed $b): bool
     {
         if (is_bool($a) || is_bool($b)) return is_bool($a) && is_bool($b) && $a === $b;
-        if (self::isFiniteNum($a) || self::isFiniteNum($b)) return self::isFiniteNum($a) && self::isFiniteNum($b) && abs((float)$a - (float)$b) <= 1e-9;
-        if ($a === null || $b === null) return $a === null && $b === null;
+        if (self::fin($a) || self::fin($b)) return self::fin($a) && self::fin($b) && abs((float)$a - (float)$b) <= 1e-9;
+        if ($a === null || $b === null) return $a === $b;
         if (is_array($a) && is_array($b)) {
             if (count($a) !== count($b)) return false;
-            if (array_is_list($a) && array_is_list($b)) {
-                foreach ($a as $i => $av) if (!self::valuesEqual($av, $b[$i])) return false;
-                return true;
-            }
-            foreach ($a as $k => $av) if (!array_key_exists($k, $b) || !self::valuesEqual($av, $b[$k])) return false;
+            if (array_is_list($a) && array_is_list($b)) { foreach ($a as $i => $v) if (!self::eq($v, $b[$i])) return false; return true; }
+            foreach ($a as $k => $v) if (!self::h($b, (string)$k) || !self::eq($v, $b[$k])) return false;
             return true;
         }
         return $a === $b;
     }
 
-    private static function frameMetadata(mixed $val): bool
+    private static function fm(mixed $val): bool
     {
         if (!is_array($val)) return false;
         foreach ($val as $v) {
@@ -73,129 +67,96 @@ final class Drift
         return $val === [] || !array_is_list($val);
     }
 
-    private static function hasKeyRecursive(mixed $val, string $fk, bool $isRoot = true, int $depth = 0): bool
+    private static function hasK(mixed $v, string $fk, bool $rt = true, int $d = 0): bool
     {
-        if ($depth > 64) self::reject('observation.incomplete: max_depth_exceeded (> 64)');
-        if (!is_array($val)) return false;
-        if (($val['_truncated'] ?? false) === true || ($val['__truncated__'] ?? false) === true)
-            self::reject('observation.incomplete: truncated_capture');
-        if (array_is_list($val)) {
-            foreach ($val as $item) if (self::hasKeyRecursive($item, $fk, false, $depth + 1)) return true;
-            return false;
-        }
-        if (array_key_exists($fk, $val)) return true;
-        foreach ($val as $k => $v) {
-            if (!($isRoot && (string)$k === '_frame' && self::frameMetadata($v)) && self::hasKeyRecursive($v, $fk, false, $depth + 1)) return true;
-        }
+        if ($d > 64) self::rej('observation.incomplete: max_depth_exceeded (> 64)');
+        if (!is_array($v)) return false;
+        if (($v['_truncated'] ?? false) === true || ($v['__truncated__'] ?? false) === true) self::rej('observation.incomplete: truncated_capture');
+        if (array_is_list($v)) { foreach ($v as $x) if (self::hasK($x, $fk, false, $d + 1)) return true; return false; }
+        if (self::h($v, $fk)) return true;
+        foreach ($v as $k => $x) if (!($rt && (string)$k === '_frame' && self::fm($x)) && self::hasK($x, $fk, false, $d + 1)) return true;
         return false;
     }
 
-    private static function reject(string $message): never
-    {
-        throw new RuntimeException($message);
-    }
+    private static function rej(string $m): never { throw new RuntimeException($m); }
+    private static function rV(string $k, string $d): never { self::rej("then.{$k}: {$d}"); }
 
-    private static function rejectValue(string $key, string $detail): never
+    public static function checkValue(string $k, mixed $a, mixed $e, bool $p = true, array $o = [], array $pt = [], array $we = []): void
     {
-        self::reject("then.{$key}: {$detail}");
-    }
-
-    public static function checkValue(string $key, mixed $actual, mixed $expected, bool $actualPresent = true, array $observed = [], array $projThen = [], array $whenEnv = []): void
-    {
-        if (is_float($actual) && (is_nan($actual) || is_infinite($actual))) self::rejectValue($key, 'non-finite float');
-        if (!is_array($expected) || array_is_list($expected)) {
-            if (!$actualPresent || !self::valuesEqual($actual, $expected)) self::rejectValue($key, 'mismatch');
-            return;
+        if (is_float($a) && !is_finite($a)) self::rV($k, 'non-finite float');
+        if (!is_array($e) || array_is_list($e)) { if (!$p || !self::eq($a, $e)) self::rV($k, 'mismatch'); return; }
+        if (!$e) self::rV($k, 'empty predicate');
+        foreach (array_keys($e) as $op) if (!in_array((string)$op, self::SUPPORTED_REL_KEYS, true)) self::rV($k, "unsupported operator {$op}");
+        $n = is_string($a) ? (function_exists('mb_strlen') ? mb_strlen($a, 'UTF-8') : preg_match_all('/./us', $a)) : (is_array($a) ? count($a) : -1);
+        if (self::h($e, 'eq') && (!$p || !self::eq($a, $e['eq']))) self::rV($k, 'eq');
+        $ser = self::h($e, 'monotonic') || self::h($e, 'sum_total') || self::h($e, 'step_max_delta');
+        if (self::h($e, 'in') && !(is_array($e['in']) && $p && array_reduce($e['in'], fn($z, $c) => $z || self::eq($a, $c), false))) self::rV($k, 'in');
+        if (self::h($e, 'not_in')) {
+            if (!$p || $a === null) self::rV($k, 'null in not_in');
+            if (is_array($e['not_in'])) { foreach ($e['not_in'] as $f) if (self::eq($a, $f)) self::rV($k, 'not_in'); }
+            elseif (!self::eq($a, $e['not_in'])) self::rV($k, 'mutant killed');
         }
-        if (!$expected) self::rejectValue($key, 'empty predicate');
-        foreach (array_keys($expected) as $op) if (!in_array((string)$op, self::SUPPORTED_REL_KEYS, true)) self::rejectValue($key, "unsupported operator {$op}");
-        $len = is_string($actual) ? (function_exists('mb_strlen') ? mb_strlen($actual, 'UTF-8') : preg_match_all('/./us', $actual)) : (is_array($actual) ? count($actual) : -1);
-        if (array_key_exists('eq', $expected) && (!$actualPresent || !self::valuesEqual($actual, $expected['eq']))) self::rejectValue($key, 'eq violation');
-        $series = array_key_exists('monotonic', $expected) || array_key_exists('sum_total', $expected) || array_key_exists('step_max_delta', $expected);
-        if (array_key_exists('in', $expected)) {
-            $okIn = is_array($expected['in']) && $actualPresent && array_reduce($expected['in'], fn($acc, $c) => $acc || self::valuesEqual($actual, $c), false);
-            if (!$okIn) self::rejectValue($key, 'not in allowed set');
+        if (self::h($e, 'approx')) {
+            $at = self::h($e, 'abs_tol') && self::fin($e['abs_tol']) ? (float)$e['abs_tol'] : 0.0;
+            $rt = self::h($e, 'rel_tol') && self::fin($e['rel_tol']) ? (float)$e['rel_tol'] : 0.0;
+            if (!self::fin($a) || !self::fin($e['approx']) || (!self::h($e, 'abs_tol') && !self::h($e, 'rel_tol')) || $at < 0.0 || $rt < 0.0 || abs((float)$a - (float)$e['approx']) > $at + $rt * abs((float)$e['approx'])) self::rV($k, 'approx');
         }
-        if (array_key_exists('not_in', $expected)) {
-            if (!$actualPresent || $actual === null) self::rejectValue($key, 'null in not_in');
-            if (is_array($expected['not_in'])) {
-                foreach ($expected['not_in'] as $forb) if (self::valuesEqual($actual, $forb)) self::rejectValue($key, 'forbidden by not_in');
-            } elseif (!self::valuesEqual($actual, $expected['not_in'])) self::rejectValue($key, 'mutant killed');
+        if (!$ser && self::h($e, 'min') && (!self::fin($a) || !self::fin($e['min']) || (float)$a + 1e-9 < (float)$e['min'])) self::rV($k, '< min');
+        if (!$ser && self::h($e, 'max') && (!self::fin($a) || !self::fin($e['max']) || (float)$a - 1e-9 > (float)$e['max'])) self::rV($k, '> max');
+        if (self::h($e, 'len') && (!is_int($e['len']) || $e['len'] < 0 || $n !== $e['len'])) self::rV($k, 'len');
+        if (self::h($e, 'min_len') && (!is_int($e['min_len']) || $e['min_len'] < 0 || $n < $e['min_len'])) self::rV($k, '< min_len');
+        if (self::h($e, 'max_len') && (!is_int($e['max_len']) || $e['max_len'] < 0 || $n < 0 || $n > $e['max_len'])) self::rV($k, '> max_len');
+        if (self::h($e, 'non_empty') && (!is_bool($e['non_empty']) || $n < 0 || ($e['non_empty'] ? $n <= 0 : $n !== 0))) self::rV($k, 'non_empty');
+        if (self::h($e, 'prefix') && (!is_string($e['prefix']) || !is_string($a) || !str_starts_with($a, $e['prefix']))) self::rV($k, 'prefix');
+        if (self::h($e, 'suffix') && (!is_string($e['suffix']) || !is_string($a) || !str_ends_with($a, $e['suffix']))) self::rV($k, 'suffix');
+        if (self::h($e, 'contains')) {
+            $ce = $e['contains']; $reqs = is_array($ce) && array_is_list($ce) ? $ce : [$ce];
+            $ok = is_string($a) ? (is_string($ce) ? str_contains($a, $ce) : (is_array($ce) && array_is_list($ce) && array_reduce($ce, fn($z, $s) => $z && is_string($s) && str_contains($a, $s), true)))
+                : (is_array($a) && array_is_list($a) && array_reduce($reqs, fn($z, $r) => $z && array_reduce($a, fn($f, $it) => $f || self::eq($it, $r), false), true));
+            if (!$ok) self::rV($k, 'contains');
         }
-        if (array_key_exists('approx', $expected)) {
-            $at = array_key_exists('abs_tol', $expected) && self::isFiniteNum($expected['abs_tol']) ? (float)$expected['abs_tol'] : 0.0;
-            $rt = array_key_exists('rel_tol', $expected) && self::isFiniteNum($expected['rel_tol']) ? (float)$expected['rel_tol'] : 0.0;
-            if (!self::isFiniteNum($actual) || !self::isFiniteNum($expected['approx']) || (!array_key_exists('abs_tol', $expected) && !array_key_exists('rel_tol', $expected)) || $at < 0.0 || $rt < 0.0) self::rejectValue($key, 'invalid approx');
-            $ap = (float)$expected['approx'];
-            if (abs((float)$actual - $ap) > $at + $rt * abs($ap)) self::rejectValue($key, 'outside approx');
+        if (self::h($e, 'forbid_keys')) {
+            if (!is_array($a) || (array_is_list($a) && $a)) self::rV($k, 'expected object');
+            $ir = ($a === $o);
+            if (is_array($e['forbid_keys'])) { foreach ($e['forbid_keys'] as $fk) if (self::hasK($a, (string)$fk, $ir)) self::rV($k, "forbidden key {$fk}"); }
+            elseif (!is_string($e['forbid_keys']) || !self::hasK($a, $e['forbid_keys'], $ir)) self::rV($k, 'forbid_keys');
         }
-        if (!$series && array_key_exists('min', $expected) && (!self::isFiniteNum($actual) || !self::isFiniteNum($expected['min']) || (float)$actual + 1e-9 < (float)$expected['min'])) self::rejectValue($key, '< min');
-        if (!$series && array_key_exists('max', $expected) && (!self::isFiniteNum($actual) || !self::isFiniteNum($expected['max']) || (float)$actual - 1e-9 > (float)$expected['max'])) self::rejectValue($key, '> max');
-        if (array_key_exists('len', $expected) && (!is_int($expected['len']) || $expected['len'] < 0 || $len !== $expected['len'])) self::rejectValue($key, 'len mismatch');
-        if (array_key_exists('min_len', $expected) && (!is_int($expected['min_len']) || $expected['min_len'] < 0 || $len < 0 || $len < $expected['min_len'])) self::rejectValue($key, '< min_len');
-        if (array_key_exists('max_len', $expected) && (!is_int($expected['max_len']) || $expected['max_len'] < 0 || $len < 0 || $len > $expected['max_len'])) self::rejectValue($key, '> max_len');
-        if (array_key_exists('non_empty', $expected) && (!is_bool($expected['non_empty']) || $len < 0 || ($expected['non_empty'] ? $len <= 0 : $len !== 0))) self::rejectValue($key, 'non_empty violation');
-        if (array_key_exists('prefix', $expected) && (!is_string($expected['prefix']) || !is_string($actual) || !str_starts_with($actual, $expected['prefix']))) self::rejectValue($key, 'prefix violation');
-        if (array_key_exists('suffix', $expected) && (!is_string($expected['suffix']) || !is_string($actual) || !str_ends_with($actual, $expected['suffix']))) self::rejectValue($key, 'suffix violation');
-        if (array_key_exists('contains', $expected)) {
-            $ce = $expected['contains'];
-            $reqs = is_array($ce) && array_is_list($ce) ? $ce : [$ce];
-            $ok = is_string($actual) ? (is_string($ce) ? str_contains($actual, $ce) : (is_array($ce) && array_is_list($ce) && array_reduce($ce, fn($a, $s) => $a && is_string($s) && str_contains($actual, $s), true)))
-                : (is_array($actual) && array_is_list($actual) && array_reduce($reqs, fn($a, $r) => $a && array_reduce($actual, fn($f, $it) => $f || self::valuesEqual($it, $r), false), true));
-            if (!$ok) self::rejectValue($key, 'contains violation');
+        if (self::h($e, 'allowed_keys')) {
+            if (!is_array($a) || !is_array($e['allowed_keys'])) self::rV($k, 'expected object');
+            foreach (array_keys($a) as $ak) if (!((string)$ak === '_frame' && is_array($a[$ak])) && !in_array((string)$ak, $e['allowed_keys'], true)) self::rV($k, "key {$ak} not allowed");
         }
-        if (array_key_exists('forbid_keys', $expected)) {
-            if (!is_array($actual) || (array_is_list($actual) && !empty($actual))) self::rejectValue($key, 'expected object');
-            $isRoot = ($actual === $observed);
-            if (is_array($expected['forbid_keys'])) {
-                foreach ($expected['forbid_keys'] as $fk) if (self::hasKeyRecursive($actual, (string)$fk, $isRoot)) self::rejectValue($key, "forbidden key {$fk}");
-            } elseif (!is_string($expected['forbid_keys']) || !self::hasKeyRecursive($actual, $expected['forbid_keys'], $isRoot)) self::rejectValue($key, 'forbid_keys violation');
-        }
-        if (array_key_exists('allowed_keys', $expected)) {
-            if (!is_array($actual) || !is_array($expected['allowed_keys'])) self::rejectValue($key, 'expected object');
-            foreach (array_keys($actual) as $ak) {
-                if (!((string)$ak === '_frame' && is_array($actual[$ak])) && !in_array((string)$ak, $expected['allowed_keys'], true)) self::rejectValue($key, "key {$ak} not allowed");
-            }
-        }
-        $tol = $expected['abs_tol'] ?? 1e-9;
+        $tol = $e['abs_tol'] ?? 1e-9;
         foreach (['le_field', 'ge_field', 'eq_field'] as $op) {
-            if (!array_key_exists($op, $expected)) continue;
-            [$found, $peer] = self::resolvePeer($observed, $projThen, $expected[$op], $whenEnv);
-            $ok = $found && ($op === 'eq_field' ? self::valuesEqual($actual, $peer) : (self::isFiniteNum($actual) && self::isFiniteNum($peer) && ($op === 'le_field' ? $actual - $tol <= $peer : $actual + $tol >= $peer)));
-            if (!$ok) self::rejectValue($key, "{$op} violation");
+            if (!self::h($e, $op)) continue;
+            [$f, $pr] = self::resolvePeer($o, $pt, $e[$op], $we);
+            if (!($f && ($op === 'eq_field' ? self::eq($a, $pr) : (self::fin($a) && self::fin($pr) && ($op === 'le_field' ? $a - $tol <= $pr : $a + $tol >= $pr))))) self::rV($k, $op);
         }
         foreach (['sum_fields', 'balance_fields'] as $op) {
-            if (!array_key_exists($op, $expected)) continue;
-            $expr = $expected[$op];
-            if (!is_array($expr) || !self::isFiniteNum($actual) || ($op === 'sum_fields' && count($expr) < 2)) self::rejectValue($key, "invalid {$op}");
-            $sides = $op === 'sum_fields' ? ['add' => $expr] : $expr;
-            $total = 0.0; $mag = 0.0;
-            foreach (['add' => 1, 'sub' => -1] as $side => $sign) {
-                foreach (($sides[$side] ?? []) as $ref) {
-                    [$found, $peer] = self::resolvePeer($observed, $projThen, $ref, $whenEnv);
-                    if (!$found || !self::isFiniteNum($peer)) self::rejectValue($key, "missing peer {$ref}");
-                    $total += $sign * $peer; $mag += abs((float)$peer);
-                }
+            if (!self::h($e, $op)) continue;
+            $ex = $e[$op]; if (!is_array($ex) || !self::fin($a) || ($op === 'sum_fields' && count($ex) < 2)) self::rV($k, $op);
+            $sd = $op === 'sum_fields' ? ['add' => $ex] : $ex; $tot = 0.0; $mag = 0.0;
+            foreach (['add' => 1, 'sub' => -1] as $s => $sg) foreach (($sd[$s] ?? []) as $ref) {
+                [$f, $pr] = self::resolvePeer($o, $pt, $ref, $we);
+                if (!$f || !self::fin($pr)) self::rV($k, "missing peer {$ref}");
+                $tot += $sg * $pr; $mag += abs((float)$pr);
             }
-            $pTol = (array_key_exists('abs_tol', $expected) || array_key_exists('rel_tol', $expected))
-                ? ((float)($expected['abs_tol'] ?? 0.0) + (float)($expected['rel_tol'] ?? 0.0) * $mag) : 1e-9;
-            if (!is_finite($total) || abs($actual - $total) > $pTol) self::rejectValue($key, "{$op} violation");
+            $ptol = (self::h($e, 'abs_tol') || self::h($e, 'rel_tol')) ? ((float)($e['abs_tol'] ?? 0.0) + (float)($e['rel_tol'] ?? 0.0) * $mag) : 1e-9;
+            if (!is_finite($tot) || abs($a - $tot) > $ptol) self::rV($k, $op);
         }
-        if ($series) {
-            if (!is_array($actual) || !$actual || ((array_key_exists('monotonic', $expected) || array_key_exists('step_max_delta', $expected)) && !array_is_list($actual))) self::rejectValue($key, 'bad sequence');
-            $vals = array_values($actual);
-            foreach ($vals as $i => $v) {
-                if (!self::isFiniteNum($v) || (array_key_exists('min', $expected) && $v + $tol < $expected['min']) || (array_key_exists('max', $expected) && $v - $tol > $expected['max'])) self::rejectValue($key, 'sequence bounds');
+        if ($ser) {
+            if (!is_array($a) || !$a || ((self::h($e, 'monotonic') || self::h($e, 'step_max_delta')) && !array_is_list($a))) self::rV($k, 'bad sequence');
+            $vs = array_values($a);
+            foreach ($vs as $i => $v) {
+                if (!self::fin($v) || (self::h($e, 'min') && $v + $tol < $e['min']) || (self::h($e, 'max') && $v - $tol > $e['max'])) self::rV($k, 'sequence bounds');
                 if ($i === 0) continue;
-                $prev = $vals[$i - 1];
-                if (array_key_exists('monotonic', $expected) && !match ($expected['monotonic']) { 'non_decreasing' => $prev - $tol <= $v, 'non_increasing' => $prev + $tol >= $v, 'strictly_increasing' => $prev + $tol < $v, 'strictly_decreasing' => $prev - $tol > $v, default => false }) self::rejectValue($key, 'monotonic violation');
-                if (array_key_exists('step_max_delta', $expected) && (!self::isFiniteNum($expected['step_max_delta']) || $expected['step_max_delta'] <= 0 || abs($v - $prev) > $expected['step_max_delta'] + $tol)) self::rejectValue($key, 'step_max_delta violation');
+                $pv = $vs[$i - 1];
+                if (self::h($e, 'monotonic') && !match ($e['monotonic']) { 'non_decreasing' => $pv - $tol <= $v, 'non_increasing' => $pv + $tol >= $v, 'strictly_increasing' => $pv + $tol < $v, 'strictly_decreasing' => $pv - $tol > $v, default => false }) self::rV($k, 'monotonic');
+                if (self::h($e, 'step_max_delta') && (!self::fin($e['step_max_delta']) || $e['step_max_delta'] <= 0 || abs($v - $pv) > $e['step_max_delta'] + $tol)) self::rV($k, 'step_max_delta');
             }
-            if (array_key_exists('sum_total', $expected)) {
-                $tot = array_sum($vals);
-                $b = is_array($expected['sum_total']) ? $expected['sum_total'] : ['eq' => $expected['sum_total']];
-                if (!is_finite((float)$tot) || !$b) self::rejectValue($key, 'invalid sum_total');
-                foreach ($b as $op => $bnd) if (!self::isFiniteNum($bnd) || !match ($op) { 'eq' => abs($tot - $bnd) <= $tol, 'min' => $tot + $tol >= $bnd, 'max' => $tot - $tol <= $bnd, default => false }) self::rejectValue($key, 'sum_total violation');
+            if (self::h($e, 'sum_total')) {
+                $tot = array_sum($vs); $b = is_array($e['sum_total']) ? $e['sum_total'] : ['eq' => $e['sum_total']];
+                if (!is_finite((float)$tot) || !$b) self::rV($k, 'sum_total');
+                foreach ($b as $op => $bd) if (!self::fin($bd) || !match ($op) { 'eq' => abs($tot - $bd) <= $tol, 'min' => $tot + $tol >= $bd, 'max' => $tot - $tol <= $bd, default => false }) self::rV($k, 'sum_total');
             }
         }
     }
@@ -217,95 +178,121 @@ final class Drift
     {
         $checked = false;
         $lbl = $isAmbient ? "undeclared write on perimeter resource \"{$res}\"" : "frame.violation:{$res}";
-        if (is_int($obs) && $obs >= 0) {
-            if ($obs > 0) self::reject("{$lbl}: expected 0 writes, observed {$obs}");
-            return;
-        }
+        if (is_int($obs) && $obs >= 0) { if ($obs > 0) self::rej("{$lbl}: expected 0 writes, observed {$obs}"); return; }
         if (is_array($obs) && !array_is_list($obs)) {
             foreach (['writes', 'operations', 'events'] as $wk) {
-                if (!array_key_exists($wk, $obs)) continue;
+                if (!self::h($obs, $wk)) continue;
                 $wv = $obs[$wk];
                 if ((is_int($wv) && $wv >= 0) || (is_array($wv) && array_is_list($wv))) {
                     $checked = true;
-                    if ((is_int($wv) ? $wv : count($wv)) > 0) self::reject("{$lbl}: expected 0 writes");
-                } else self::reject("frame.invalid:{$res}: {$wk} must be a non-negative integer");
+                    if ((is_int($wv) ? $wv : count($wv)) > 0) self::rej("{$lbl}: expected 0 writes");
+                } else self::rej("frame.invalid:{$res}: {$wk} must be a non-negative integer");
             }
-            if (array_key_exists('before', $obs) && array_key_exists('after', $obs)) {
+            if (self::h($obs, 'before') && self::h($obs, 'after')) {
                 $checked = true;
-                if (!self::valuesEqual($obs['before'], $obs['after'])) self::reject("{$lbl}: snapshots differ");
+                if (!self::eq($obs['before'], $obs['after'])) self::rej("{$lbl}: snapshots differ");
             }
         }
-        if (!$checked) self::reject("frame.invalid:{$res}: missing writes or snapshots");
+        if (!$checked) self::rej("frame.invalid:{$res}: missing writes or snapshots");
     }
 
-    public static function checkFrame(array $contractView, string $caseId, array $frames, array &$readKeys): void
+    public static function checkFrame(array $cv, string $cid, array $fr, array &$rk): void
     {
-        $scopeWrites = $contractView['scope']['writes'] ?? [];
-        $caseDef = $contractView['cases'][$caseId] ?? [];
-        $hasCw = array_key_exists('writes', $caseDef) && is_array($caseDef['writes']);
-        $allowed = $hasCw ? $caseDef['writes'] : $scopeWrites;
-        $checked = [];
-        if ($hasCw) {
-            foreach ($scopeWrites as $res) {
-                $base = explode('#', (string)$res)[0];
-                if (!in_array($res, $allowed, true) && !in_array($base, $allowed, true)) {
-                    $checked[] = (string)$res;
-                    $checked[] = $base;
-                    if (!array_key_exists($res, $frames) && !array_key_exists($base, $frames)) continue;
-                    $obs = array_key_exists($res, $frames) ? $frames[$res] : $frames[$base];
-                    $hasM = is_array($obs) && !array_is_list($obs) && (array_key_exists('writes', $obs) || array_key_exists('operations', $obs) || array_key_exists('events', $obs) || (array_key_exists('before', $obs) && array_key_exists('after', $obs)));
-                    if ($hasM) self::verifySinglePhpFrame((string)$res, $obs, false);
-                    if (is_array($obs) && !array_is_list($obs) && ($obs['observed'] ?? null) === false) continue;
-                    if (!$hasM) self::verifySinglePhpFrame((string)$res, $obs, false);
-                    $readKeys[] = "@frame:{$res}";
-                } else $readKeys[] = "@frame:{$res}";
+        $sw = $cv['scope']['writes'] ?? []; $cd = $cv['cases'][$cid] ?? [];
+        $hc = self::h($cd, 'writes') && is_array($cd['writes']); $al = $hc ? $cd['writes'] : $sw; $ck = [];
+        if ($hc) foreach ($sw as $r) {
+            $b = explode('#', (string)$r)[0];
+            if (!in_array($r, $al, true) && !in_array($b, $al, true)) {
+                $ck[] = (string)$r; $ck[] = $b;
+                if (!self::h($fr, (string)$r) && !self::h($fr, $b)) continue;
+                $o = self::h($fr, (string)$r) ? $fr[$r] : $fr[$b];
+                $hm = is_array($o) && !array_is_list($o) && (self::h($o, 'writes') || self::h($o, 'operations') || self::h($o, 'events') || (self::h($o, 'before') && self::h($o, 'after')));
+                if ($hm) self::verifySinglePhpFrame((string)$r, $o, false);
+                if (is_array($o) && !array_is_list($o) && ($o['observed'] ?? null) === false) continue;
+                if (!$hm) self::verifySinglePhpFrame((string)$r, $o, false);
             }
+            $rk[] = "@frame:{$r}";
         }
-        foreach ($frames as $fk => $fObs) {
-            $base = explode('#', (string)$fk)[0];
-            if (!in_array((string)$fk, $checked, true) && !in_array((string)$fk, $allowed, true) && !in_array($base, $allowed, true)) self::verifySinglePhpFrame((string)$fk, $fObs, true);
+        foreach ($fr as $fk => $fo) {
+            $b = explode('#', (string)$fk)[0];
+            if (!in_array((string)$fk, $ck, true) && !in_array((string)$fk, $al, true) && !in_array($b, $al, true)) self::verifySinglePhpFrame((string)$fk, $fo, true);
         }
     }
 
     private static function checkField(array $obs, string $k, string $ptr, mixed $exp, array $pp, array $we): void
     {
         [$ok, $act] = self::resolvePointer($obs, $ptr);
-        if (!$ok && array_key_exists($k, $obs)) [$ok, $act] = [true, $obs[$k]];
+        if (!$ok && self::h($obs, $k)) [$ok, $act] = [true, $obs[$k]];
         if (!$ok && is_array($exp) && (isset($exp['forbid_keys']) || isset($exp['allowed_keys']))) [$ok, $act] = [true, $obs];
         self::checkValue($k, $act, $exp, $ok, $obs, $pp, $we);
+    }
+
+    private static function sO(mixed $v, int $d): array
+    {
+        if ($d > 6) return [false, null];
+        if ($v === null || is_bool($v) || is_int($v)) return [true, $v];
+        if (is_float($v)) return [is_finite($v), $v];
+        if (is_string($v)) return [(function_exists('mb_strlen') ? mb_strlen($v, 'UTF-8') : strlen($v)) <= 1024, $v];
+        if (!is_array($v)) return [false, null];
+        $o = [];
+        if (array_is_list($v)) { foreach ($v as $x) { [$ok, $y] = self::sO($x, $d + 1); if (!$ok) return [false, null]; $o[] = $y; } return [true, $o]; }
+        ksort($v);
+        foreach ($v as $k => $x) {
+            $ks = (string)$k; if ($d === 0 && ($ks === '_frame' || $ks === '_when_env')) continue;
+            [$ok, $y] = self::sO($x, $d + 1); if (!$ok) return [false, null];
+            $o[str_starts_with($ks, '$') ? '$' . $ks : $ks] = $y;
+        }
+        return [true, $o];
+    }
+
+    private static function bO(array $pc, array $o, array $fr, bool $ef): ?array
+    {
+        $ks = [];
+        foreach (($pc['clauses'] ?? []) as $cl) {
+            if (isset($cl['pred'])) $ks[(string)$cl['pred']] = true;
+            foreach (array_merge([(string)($cl['pointer'] ?? '')], array_values($cl['peer_pointers'] ?? [])) as $p) {
+                $p = (string)$p; $c = strpos($p, ':/'); if ($c !== false) $p = substr($p, $c + 1);
+                $g = str_replace(['~1', '~0'], ['/', '~'], explode('/', ltrim($p, '/'), 2)[0]);
+                if ($g !== '') $ks[$g] = true;
+            }
+        }
+        $sub = []; foreach ($o as $k => $v) if (isset($ks[(string)$k])) $sub[$k] = $v;
+        [$ok, $pay] = self::sO($sub, 0); if (!$ok) return null;
+        $env = ['schema' => 'drift.observation/1', 'outcome' => 'returned', 'payload' => $pay];
+        if ($ef) {
+            $fw = []; ksort($fr);
+            foreach ($fr as $fk => $fo) if ((is_int($fo) && $fo > 0) || (is_array($fo) && ((isset($fo['writes']) && ((is_int($fo['writes']) && $fo['writes'] > 0) || (is_array($fo['writes']) && $fo['writes']))) || (self::h($fo, 'before') && self::h($fo, 'after') && !self::eq($fo['before'], $fo['after']))))) $fw[] = (string)$fk;
+            $env['frame'] = ['writes' => $fw];
+        }
+        $enc = json_encode($env, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        return (is_string($enc) && strlen($enc) <= 4096) ? $env : null;
     }
 
     public static function runPlanCase(array $planDoc, string $caseId, array $observed, array $frames = []): array
     {
         $pc = $planDoc['cases'][$caseId] ?? null;
-        if (!is_array($pc)) self::reject("unknown case {$caseId}");
-        $readKeys = [];
+        if (!is_array($pc)) self::rej("unknown case {$caseId}");
+        $rk = [];
         foreach (($pc['clauses'] ?? []) as $cl) {
-            $pred = (string)($cl['pred'] ?? '');
-            $ptr = (string)($cl['pointer'] ?? "/{$pred}");
-            if (!isset($cl['rel']) || !is_array($cl['rel'])) self::reject("missing precompiled rel in drift.bridge-plan/2 clause {$pred}");
-            $exp = $cl['rel'];
-            $peerPtrs = [];
-            foreach (($cl['peer_pointers'] ?? []) as $pk => $pv) {
-                $peerPtrs[(string)$pk] = (string)$pv;
-                if (str_starts_with((string)$pk, 'then.')) $peerPtrs[substr((string)$pk, 5)] = (string)$pv;
-            }
-            $whenEnv = array_replace($pc['when'] ?? [], $cl['when_peers'] ?? []);
-            self::checkField($observed, $pred, $ptr, $exp, $peerPtrs, $whenEnv);
-            if (str_starts_with((string)($cl['clause'] ?? ''), 'then.')) $readKeys[] = $pred;
+            $pred = (string)($cl['pred'] ?? ''); $ptr = (string)($cl['pointer'] ?? "/{$pred}");
+            if (!isset($cl['rel']) || !is_array($cl['rel'])) self::rej("missing precompiled rel in drift.bridge-plan/2 clause {$pred}");
+            $pp = [];
+            foreach (($cl['peer_pointers'] ?? []) as $pk => $pv) { $pp[(string)$pk] = (string)$pv; if (str_starts_with((string)$pk, 'then.')) $pp[substr((string)$pk, 5)] = (string)$pv; }
+            self::checkField($observed, $pred, $ptr, $cl['rel'], $pp, array_replace($pc['when'] ?? [], $cl['when_peers'] ?? []));
+            if (str_starts_with((string)($cl['clause'] ?? ''), 'then.')) $rk[] = $pred;
         }
-        $sw = $planDoc['scope_writes'] ?? [];
-        $enforces = ($pc['enforces_frame'] ?? false) === true;
-        self::checkFrame(['scope' => ['writes' => $sw], 'cases' => [$caseId => $enforces ? ['writes' => $pc['permitted_writes'] ?? []] : []]], $caseId, $frames, $readKeys);
-        $reqFrames = $enforces ? array_map(fn($r) => "@frame:{$r}", $sw) : [];
-        $verified = array_reduce($reqFrames, fn($ok, $k) => $ok && in_array((string)$k, $readKeys, true), true);
-        return ['verified' => $verified, 'read' => array_values(array_unique($readKeys))];
+        $sw = $planDoc['scope_writes'] ?? []; $ef = ($pc['enforces_frame'] ?? false) === true;
+        self::checkFrame(['scope' => ['writes' => $sw], 'cases' => [$caseId => $ef ? ['writes' => $pc['permitted_writes'] ?? []] : []]], $caseId, $frames, $rk);
+        $ok = array_reduce($ef ? array_map(fn($r) => "@frame:{$r}", $sw) : [], fn($z, $k) => $z && in_array((string)$k, $rk, true), true);
+        $res = ['verified' => $ok, 'read' => array_values(array_unique($rk))];
+        if ($ok && ($oe = self::bO($pc, $observed, $frames, $ef)) !== null) $res['observation'] = $oe;
+        return $res;
     }
 
     public static function runProjectionChecks(array $planDoc, string $caseId, array $observed, array $frames = []): array
     {
-        $schema = (string)($planDoc['schema'] ?? '');
-        if ($schema !== 'drift.bridge-plan/2') self::reject("unsupported bridge-plan schema {$schema} (expected drift.bridge-plan/2)");
+        $s = (string)($planDoc['schema'] ?? '');
+        if ($s !== 'drift.bridge-plan/2') self::rej("unsupported bridge-plan schema {$s} (expected drift.bridge-plan/2)");
         return self::runPlanCase($planDoc, $caseId, $observed, $frames);
     }
 
@@ -333,11 +320,18 @@ final class Drift
             $inputsMap[$testId] = $phpInputs;
             $ev = ['contract' => (string)$contractView['id'], 'digest' => (string)$contractView['digest'], 'cases' => $r['cases'], 'level' => (string)($r['level'] ?? 'unit'), 'test' => $testId, 'outcome' => (string)$r['outcome']];
             if (!empty($r['read'])) $ev['read'] = $r['read'];
-            if (($contractView['drift'] ?? '') === '0.3') { $ev['schema'] = '0.3'; $ev['capabilities'] = ['rel-keys-guard/1', 'rel-peer-sum/1', 'rel-tol/1']; }
+            if (($contractView['drift'] ?? '') === '0.3') {
+                $ev['schema'] = '0.3';
+                $ev['capabilities'] = ['rel-keys-guard/1', 'rel-peer-sum/1', 'rel-tol/1'];
+                if ($ev['outcome'] === 'passed') {
+                    if (!empty($r['observations']) && is_array($r['observations'])) $ev['observations'] = $r['observations'];
+                    elseif (!empty($r['observation']) && is_array($r['observation']) && count($r['cases']) === 1) $ev['observations'] = [(string)$r['cases'][0] => $r['observation']];
+                }
+            }
             $lines[] = json_encode($ev, JSON_UNESCAPED_SLASHES);
         }
         file_put_contents($eventsPath, implode("\n", $lines) . "\n");
-        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.12.2', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
+        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.13.1', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
         file_put_contents((string)preg_replace('/\.jsonl$/', '.meta.json', $eventsPath), json_encode($meta, JSON_UNESCAPED_SLASHES) . "\n");
     }
 }

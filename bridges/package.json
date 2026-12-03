@@ -1,0 +1,43 @@
+{
+  "name": "@rad-ox/drift-bridge",
+  "version": "0.13.1",
+  "description": "Zero-dependency MIT JavaScript/TypeScript test bridge for DRIFT 0.3 behaviour contracts.",
+  "license": "MIT",
+  "author": "Lukasz Radkiewicz <rad-ox@users.noreply.github.com>",
+  "type": "module",
+  "main": "./drift.mjs",
+  "types": "./drift.d.mts",
+  "exports": {
+    ".": {
+      "types": "./drift.d.mts",
+      "import": "./drift.mjs"
+    }
+  },
+  "files": [
+    "*.mjs",
+    "*.d.mts",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/rad-ox/drift#readme",
+  "bugs": {
+    "url": "https://github.com/rad-ox/drift/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rad-ox/drift.git",
+    "directory": "bridges"
+  },
+  "keywords": [
+    "drift",
+    "test-integrity",
+    "ai-agents",
+    "coding-agents",
+    "release-gate",
+    "vitest",
+    "jest"
+  ]
+}

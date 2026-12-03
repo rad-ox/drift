@@ -1,0 +1,87 @@
+# DRIFT Dual-Surface & Binary Edition License Terms
+
+DRIFT is distributed under a dual-surface license model:
+
+1. **Open Integration Surface (MIT License — see [`LICENSE`](LICENSE))** — All
+   test bridges (`bridges/`), the independent reference proof
+   verifier and CI companions (`verifier/`), editor and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots
+   (`release/`, `release-component.sh`, `configure-pi.py`),
+   JSON schemas (`schemas/`), starter profiles (`profiles/`), agent skill definitions (`skill/drift/`, `skills/drift/`), example areas (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`),
+   CI and governance templates (`templates/`), Codespaces container
+   definitions (`.devcontainer/`), GitHub Action and
+   Python packaging manifests (`action.yml`, `pyproject.toml`), live showcase
+   wrappers (`drift-demo`), installers (`install.sh`, `install.ps1`,
+   `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and
+   documentation (`*.md`, `docs/`) are licensed under the **MIT License** in
+   [`LICENSE`](LICENSE). You may freely copy, vendor, modify, and distribute
+   them inside personal, open-source, or commercial repositories.
+2. **DRIFT Free CLI Engine (`drift` / `drift.exe`)** — The precompiled `drift`
+   command-line executable is proprietary software provided under the **DRIFT
+   Free Edition License** in Part II below.
+3. **DRIFT Pro & Enterprise Editions (`drift-pro`, `drift-enterprise`)** — The
+   `drift-pro` (`drift-pro.exe`) and `drift-enterprise` (`drift-enterprise.exe`)
+   executables and the companion Pro, Enterprise, and `drift-recall` agent
+   skills are proprietary commercial software governed by Part III below.
+
+---
+
+## Part I — Open Integration Surface (MIT License)
+
+All Open Integration Surface files listed above are governed by the standard
+SPDX **MIT License** in [`LICENSE`](LICENSE) (`Copyright (c) 2026 Lukasz Radkiewicz (rad-ox)`).
+
+---
+
+## Part II — DRIFT Free Edition License (CLI Binary)
+
+Copyright (c) 2026 Lukasz Radkiewicz (rad-ox). All rights reserved.
+
+1. **Grant of License.** Subject to the terms below, the copyright holder
+   grants you a perpetual, worldwide, non-exclusive, royalty-free license to
+   download, install, and execute the unmodified `drift` Free Edition binary for
+   personal, academic, internal business, and commercial software development,
+   including execution inside automated Continuous Integration / Continuous
+   Delivery (CI/CD) pipelines.
+2. **Redistribution.** You may mirror or redistribute the official, unmodified
+   release archives alongside their `SHA256SUMS` digests within your
+   organization or development environments, provided that [`LICENSE`](LICENSE)
+   and this `LICENSE-BINARY` file are retained intact.
+3. **Restrictions.** You may not decompile, disassemble, reverse-engineer,
+   binary-patch, or modify the `drift` CLI executable, nor circumvent edition
+   boundaries (`DRIFT Pro` / `DRIFT Enterprise`).
+4. **Disclaimer of Warranty.** THE DRIFT CLI BINARY IS PROVIDED "AS IS",
+   WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+
+---
+
+## Part III — DRIFT Pro & Enterprise Commercial Editions
+
+Copyright (c) 2026 Lukasz Radkiewicz (rad-ox). All rights reserved.
+
+1. **Commercial License Required.** The `drift-pro` (`drift-pro.exe`) and
+   `drift-enterprise` (`drift-enterprise.exe`) executables, together with the
+   `drift-pro`, `drift-enterprise`, and `drift-recall` agent skill packages,
+   are proprietary commercial software. Copying, installing, or executing them
+   in local development or CI/CD environments requires an active DRIFT Pro or
+   DRIFT Enterprise commercial license, an Open-Source Maintainer Grant under
+   Section 2 below, or an authorized evaluation agreement with the copyright
+   holder (`rad-ox@users.noreply.github.com`).
+2. **Open-Source Maintainer Grant (Complimentary Upon Request).** Maintainers
+   and owners of public open-source repositories distributed under an
+   OSI-approved open-source license may request a complimentary,
+   non-transferable **DRIFT Enterprise** license for their open-source
+   repositories by contacting `rad-ox@users.noreply.github.com` with the
+   repository URL. Complimentary grants are issued at the copyright holder's
+   discretion, are restricted to the named public open-source repository (not
+   private repositories or internal commercial workloads), prohibit committing
+   or publicly mirroring the `drift-pro` / `drift-enterprise` binaries or
+   exposing them as downloadable CI artifacts, and are provided "AS IS" without
+   commercial SLA obligations. The grant terminates automatically if the
+   covered repository becomes proprietary or closed-source.
+3. **Open Surface Unchanged.** Even inside a DRIFT Pro or DRIFT Enterprise
+   distribution archive, all Open Integration Surface files listed above remain
+   licensed under the **MIT License** in [`LICENSE`](LICENSE).
+4. **Restrictions & Disclaimer.** The restrictions on reverse-engineering,
+   modification, and tier circumvention in Part II, Section 3, and the
+   warranty disclaimer in Part II, Section 4, apply equally to the DRIFT Pro
+   and DRIFT Enterprise executables.

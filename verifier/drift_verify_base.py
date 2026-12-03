@@ -361,13 +361,77 @@ def unesc_lit_03(v: Any) -> Any:
     return {k: unesc_lit_03(val) for k, val in v.items()} if isinstance(v, dict) else v
 
 
+_CORE_POLICY_KEYS = frozenset((
+    "pack", "approvers", "proof", "ignore", "uncovered", "sweep", "max_lines", "max_open",
+    "warn_ratio", "performance_reuse", "forbid_imports", "security", "simulation",
+    "priority_weights", "companion_edits", "patch_scope", "require_signed_approval",
+    "require_observations", "block_redundancy_erosion", "grant_lock", "pact_locks",
+    "signatures", "autonomy",
+))
+_PW_KEYS = frozenset(("fragile_card", "symmetric_witness", "shared_test", "boundary_operator", "security_case"))
+_DR2G_RE = re.compile(r"^dr2g:(?:[0-9a-f]{12}|sha256:[0-9a-f]{64})$")
+_DR2P_RE = re.compile(r"^dr2p:(?:[0-9a-f]{12}|sha256:[0-9a-f]{64})$")
+
+
 def validate_config_ext_py(raw: dict[str, Any], pol: dict[str, Any]) -> bool:
     def _rel_glob(pat: Any) -> bool:
         return isinstance(pat, str) and bool(pat) and pat == pat.strip() and not pat.startswith(("/", "\\")) and "://" not in pat and all(s not in ("", ".", "..") for s in pat.replace("\\", "/").split("/"))
-    if pol.get("pack") == "core@1" and "uncovered" in pol:
-        unc = pol.get("uncovered")
-        if not isinstance(unc, list) or len(set(unc)) != len(unc) or not all(_rel_glob(g) for g in unc):
+
+    def _uniq_strs(val: Any, non_empty: bool = False) -> bool:
+        return isinstance(val, list) and (not non_empty or bool(val)) and len(set(val)) == len(val) and all(isinstance(x, str) and bool(x.strip()) and x == x.strip() for x in val)
+
+    def _forbid_pat(pat: Any) -> bool:
+        if not isinstance(pat, str) or not pat or pat != pat.strip() or pat.startswith(("/", "\\")) or "://" in pat:
             return False
+        norm, allow_p = pat.replace("\\", "/"), True
+        for seg in norm.split("/"):
+            if not seg or (seg == "." and (not allow_p or not norm.startswith("./"))) or (seg == ".." and not allow_p):
+                return False
+            if seg != "..":
+                allow_p = False
+        return True
+
+    if "pack" in pol:
+        if pol.get("pack") != "core@1" or any(k not in _CORE_POLICY_KEYS for k in pol):
+            return False
+        if not _uniq_strs(pol.get("approvers"), True) or pol.get("proof") not in ("bound", "verified", "killed"):
+            return False
+        for k in ("ignore", "uncovered"):
+            if k in pol and (not _uniq_strs(pol[k]) or not all(_rel_glob(g) for g in pol[k])):
+                return False
+        if "sweep" in pol and not (pol["sweep"] == "soundness" or (_uniq_strs(pol["sweep"], True) and all(x == "soundness" for x in pol["sweep"]))):
+            return False
+        for k in ("max_lines", "max_open"):
+            if k in pol and (isinstance(pol[k], bool) or not isinstance(pol[k], int) or pol[k] < 1):
+                return False
+        if "warn_ratio" in pol and (isinstance(pol["warn_ratio"], bool) or not isinstance(pol["warn_ratio"], (int, float)) or not (0.0 < float(pol["warn_ratio"]) < 1.0)):
+            return False
+        for k, vals in (("performance_reuse", ("off", "execution")), ("companion_edits", ("none", "imports_only")), ("patch_scope", ("optional", "required")), ("simulation", ("off", "required"))):
+            if k in pol and pol[k] not in vals:
+                return False
+        if any(k in pol and not isinstance(pol[k], bool) for k in ("require_signed_approval", "require_observations", "block_redundancy_erosion")):
+            return False
+        if "forbid_imports" in pol and (not _uniq_strs(pol["forbid_imports"]) or not all(_forbid_pat(g) for g in pol["forbid_imports"])):
+            return False
+        if "security" in pol and (not _uniq_strs(pol["security"], True) or any(x not in ("sast", "fuzz", "policy", "deps") for x in pol["security"])):
+            return False
+        if "priority_weights" in pol and (not isinstance(pw := pol["priority_weights"], dict) or any(k not in _PW_KEYS or isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 32) for k, v in pw.items())):
+            return False
+        if "grant_lock" in pol and (not isinstance(pol["grant_lock"], str) or not _DR2G_RE.fullmatch(pol["grant_lock"])):
+            return False
+        if "pact_locks" in pol and (not _uniq_strs(pol["pact_locks"], True) or not all(_DR2P_RE.fullmatch(x) for x in pol["pact_locks"])):
+            return False
+        if "signatures" in pol:
+            sp = pol["signatures"]
+            if (
+                not isinstance(sp, dict)
+                or any(k not in ("required_meanings", "min_signers", "distinct_signers", "enforce") for k in sp)
+                or ("required_meanings" in sp and not _uniq_strs(sp["required_meanings"]))
+                or ("min_signers" in sp and (isinstance(sp["min_signers"], bool) or not isinstance(sp["min_signers"], int) or sp["min_signers"] < 1))
+                or ("distinct_signers" in sp and not isinstance(sp["distinct_signers"], bool))
+                or ("enforce" in sp and sp["enforce"] not in ("execution", "release"))
+            ):
+                return False
     if "runners" in raw:
         runners = raw.get("runners")
         allowed = {"argv", "widen_argv", "cwd", "filter_mode", "compile_scope", "env", "match"}

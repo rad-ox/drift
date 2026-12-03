@@ -1,0 +1,12 @@
+{
+  "name": "DRIFT Sandbox & Live False-Green Demo",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "postCreateCommand": "python3 -B verifier/drift_verify.py --self-test && python3 -B verifier/drift_demo.py",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "tamasfe.even-better-toml"
+      ]
+    }
+  }
+}

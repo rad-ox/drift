@@ -1,8 +1,8 @@
 # Polyglot Test Bridges & Observation Protocol
 
-> **Tier:** Free (All 11 bridges, `drift eval`, compiled `.plans/<id>.plan.json`, `drift.observation/1`, `drift.bridge-session/1`)
+> **Tier:** Free (All 12 bridges, `drift eval`, compiled `.plans/<id>.plan.json`, `drift.observation/1`, `drift.bridge-session/1`)
 
-DRIFT ships **11 zero-dependency, MIT-licensed test bridges** covering **12 runtime rows** below (Java JUnit 5 and Scala MUnit share the `drift-junit` JVM artifact). Expected values live once—in `.drift/contracts/<id>.toml`—and bound tests read inputs (`when`), check observed outputs (`then`), and emit `<shard>.jsonl` proof events + `<shard>.meta.json` discovery inventories.
+DRIFT ships **12 zero-dependency, MIT-licensed test bridges** covering **13 runtime rows** below (Java JUnit 5 and Scala MUnit share the `drift-junit` JVM artifact). Expected values live once—in `.drift/contracts/<id>.toml`—and bound tests read inputs (`when`), check observed outputs (`then`), and emit `<shard>.jsonl` proof events + `<shard>.meta.json` discovery inventories.
 
 ---
 
@@ -10,11 +10,12 @@ DRIFT ships **11 zero-dependency, MIT-licensed test bridges** covering **12 runt
 
 | Runtime | Artifact | Baseline | CI Verification Status | Proof & Anti-Cheat Capabilities |
 |---|---|---|---|---|
-| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.12.2`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
-| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.12.2`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
+| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.13.1`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
+| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.13.1`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
 | **JavaScript / TypeScript** | `bridges/drift.mjs` | Node.js 24 LTS (18+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `runDriftCase`, `d.check`, `node --test`, Vitest, Jest, in-process mutants |
 | **Python 3** | `bridges/drift.py` | Python 3.14 (3.11+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `run_drift_case`, `d.check`, `pytest`, `unittest`, in-process mutants |
-| **Rust** | `bridges/rust` (`drift_rust`) | Rust Edition 2024 | **Public CI `cargo test`** + Private E2E parity | `#![forbid(unsafe_code)]`, `run_drift_case`, `check_projection`, subprocess mutants |
+| **Go** | `bridges/go` (`drift`) | Go 1.22+ | **Public CI `go test`** | `RunDriftCase`, `d.When`, `d.Check`, `BuildOutput` self-stub guard, `drift.observation/1`, `.meta.json` sidecar |
+| **Rust** | `bridges/rust` (`drift_rust`) | Rust 1.80+ (Edition 2021) | **Public CI `cargo test`** + Private E2E parity | `#![forbid(unsafe_code)]`, `run_drift_case`, `check_projection`, subprocess mutants |
 | **V** | `bridges/v/drift_v` | V 0.5.2 | **Private CI E2E** (no V compiler installed on public runner) | `vlib`-only `run_drift_case`, `touched_symbols` L2 witness, PID-sharded mutants |
 | **C++20** | `bridges/drift_cpp.hpp` | C++20 | **Public CI Smoke (`g++ -std=c++20`)** + Private E2E | Single-header, `series` trajectory invariants, `tol`, `peer.balance`/`peer.sum`, canonical sidecar `emitProofBatch`, typed `ObsScalar` / `emitObservedProofBatch` (`drift.observation/1`), `replayCounterexamples`, `sim-receipt/1` |
 | **C# / .NET / Unity** | `bridges/Drift.cs` | .NET 8.0+ | **Public CI Smoke (`dotnet`)** when runtime present | Single-file, `series`, `tol`, `peer.balance`, `sim-receipt/1` |
@@ -53,13 +54,13 @@ drift run -- pytest -q && drift gate .drift/contracts --events .drift-work/event
 
 ### Java (JUnit 5 & Maven Plugin)
 
-Add `drift-junit` and `drift-maven-plugin` (`0.12.2`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
+Add `drift-junit` and `drift-maven-plugin` (`0.13.1`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
 
 ```xml
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.12.2</version>
+  <version>0.13.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -82,13 +83,22 @@ class ItemHttpTest {
 }
 ```
 
+For Java architecture testing with ArchUnit (`com.tngtech.archunit:archunit-junit5:1.5.1`) under `proof = "verified"` and `require_observations = true`, copy `templates/archunit/`—it pairs `@DriftCase(..., strictWhen = true)`, `rule.evaluate(eligibleClasses)`, and `c.verify("analyzed_classes", eligibleCount, "violations", violations)` so empty package scans and disabled tests fail closed without modifying `drift-junit`.
+
 ### Java (Gradle + JUnit 5)
 
-Add `drift-junit` (`0.12.2`) as a test dependency alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
+Resolve `drift-junit` (`0.13.1`) from your local Maven repository alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
 
 ```kotlin
+repositories {
+    mavenLocal {
+        content { includeGroup("io.github.rad-ox") }
+    }
+    mavenCentral()
+}
+
 dependencies {
-    testImplementation("io.github.rad-ox:drift-junit:0.12.2")
+    testImplementation("io.github.rad-ox:drift-junit:0.13.1")
 }
 
 tasks.withType<Test>().configureEach {
@@ -122,7 +132,7 @@ Operational notes for Gradle / JUnit 5:
 
 ### Scala 3 / sbt (MUnit)
 
-Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.12.2" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
+Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.13.1" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
 
 ```scala
 import drift.Drift
@@ -146,13 +156,13 @@ Operational notes for sbt / MUnit:
 - **Standalone emission boundary**: without JUnit 5 `TestExecutionListener`, proof events are emitted by `c.verify(...)`, `c.checkProjection(...)`, and `c.checkFrame(...)`; plain MUnit assertions or exceptions thrown before `c.verify(...)` do not emit proof events.
 - **Scala version note**: `c.verify(caseClass)` inspects `Product.productElementName`, which requires **Scala 2.13+** (on Scala 2.12, pass `(key -> value)` tuples, key/value arguments, or maps).
 
-### JavaScript / TypeScript (`bridges/drift.mjs` + `bridges/drift.d.mts`)
+### JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs` + `bridges/drift.d.mts`)
 
-Compatible with `node --test`, **Vitest**, and **Jest** (pass `test: 'Suite#case'` when not using `node:test`'s `t`; ship `drift.d.mts` alongside `drift.mjs` for strict `tsc` typecheck). For multi-project runners (e.g., Vitest `zod` + `compile-mode`), pass `project: '<name>'` or set `DRIFT_TEST_PREFIX=<name>` so projects emit distinct test IDs (`superseded = 0`). Enable `strictWhen: true` or `DRIFT_STRICT_WHEN=1` to fail closed if declared `when.*` keys are never read.
+Compatible with `node --test`, **Vitest**, and **Jest** (pass `test: 'Suite#case'` when not using `node:test`'s `t`; install `./vendor/drift-bridge-0.13.1.tgz` via `npm install -D ./vendor/drift-bridge-0.13.1.tgz` so `drift.d.mts` types and all ESM modules resolve offline across clones). For multi-project runners (e.g., Vitest `zod` + `compile-mode`), pass `project: '<name>'` or set `DRIFT_TEST_PREFIX=<name>` so projects emit distinct test IDs (`superseded = 0`). Enable `strictWhen: true` or `DRIFT_STRICT_WHEN=1` to fail closed if declared `when.*` keys are never read.
 
 ```js
 import { test } from 'node:test';
-import { runDriftCase } from './drift.mjs';
+import { runDriftCase } from '@rad-ox/drift-bridge';
 
 test('GET /items/1 returns existing item', async (t) => {
   await runDriftCase({ contract: 'item-get', t, cases: ['found'], level: 'http' }, async (d) => {

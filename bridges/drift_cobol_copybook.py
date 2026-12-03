@@ -4,148 +4,96 @@ from __future__ import annotations
 from typing import Any
 
 
-def _to_snake(name: str) -> str:
-    out: list[str] = []
-    for i, ch in enumerate(name):
-        if "A" <= ch <= "Z":
-            if i > 0 and out and out[-1] != "_" and not ("A" <= name[i - 1] <= "Z"):
-                out.append("_")
-            out.append(ch.lower())
-        elif ch.isalnum():
-            out.append(ch.lower())
-        elif ch in "-./:" and out and out[-1] != "_":
-            out.append("_")
-    res = "".join(out).strip("_") or "field"
-    return f"f_{res}" if res[0].isdigit() else res
+def _to_snake(name):
+    o = []
+    for i, c in enumerate(name):
+        if "A" <= c <= "Z":
+            if i > 0 and o and o[-1] != "_" and not ("A" <= name[i - 1] <= "Z"): o.append("_")
+            o.append(c.lower())
+        elif c.isalnum(): o.append(c.lower())
+        elif c in "-./:" and o and o[-1] != "_": o.append("_")
+    r = "".join(o).strip("_") or "field"
+    return f"f_{r}" if r[0].isdigit() else r
 
 
-def _parse_pic_spec(raw_pic: str) -> dict[str, Any]:
-    spec = raw_pic.rstrip(".;").upper()
-    signed = spec.startswith("S")
+def _parse_pic_spec(raw_pic):
+    s = raw_pic.rstrip(".;").upper()
+    sg = s.startswith("S")
+    if sg: s = s[1:]
+    id_, dd, al, av, i = 0, 0, 0, False, 0
+    while i < len(s):
+        c = s[i]
+        if c in ("V", "."): av, i = True, i + 1; continue
+        n = 1
+        if i + 1 < len(s) and s[i + 1] == "(":
+            e = s.find(")", i + 2)
+            if e > i + 2 and s[i + 2 : e].isdigit(): n, i = int(s[i + 2 : e]), e + 1
+            else: i += 1
+        else: i += 1
+        if c in ("X", "A", "N"): al += n
+        elif c in ("9", "Z"):
+            if av: dd += n
+            else: id_ += n
+    if id_ or dd: return {"kind": "decimal" if dd else "int", "byte_len": id_ + dd + int(sg), "digits": id_, "scale": dd, "signed": sg}
+    return {"kind": "alpha", "byte_len": max(al, 1), "digits": 0, "scale": 0, "signed": False}
+
+
+def parse_copybook_layout(copybook_text):
+    lay, off = [], 0
+    for rl in copybook_text.splitlines():
+        ln = rl.rstrip()
+        if len(ln) >= 7 and all(c.isdigit() or c == " " for c in ln[:6]):
+            if ln[6] in ("*", "/", "D", "d"): continue
+            ln = ln[7:72]
+        if "*>" in ln: ln = ln.split("*>", 1)[0]
+        tr = ln.strip().rstrip(".")
+        if not tr or tr.startswith("*"): continue
+        ps = tr.split()
+        if len(ps) < 2 or not ps[0].isdigit(): continue
+        lv, nm, up = int(ps[0]), ps[1], [p.upper() for p in ps]
+        if lv in (1, 66, 77, 88) and "PIC" not in up and "PICTURE" not in up: continue
+        pr = ""
+        for idx in range(2, len(ps) - 1):
+            if up[idx] in ("PIC", "PICTURE"):
+                pr = ps[idx + 2] if up[idx + 1] == "IS" and idx + 2 < len(ps) else ps[idx + 1]; break
+        if not pr: continue
+        oc = next((int(ps[idx + 1]) for idx in range(2, len(ps) - 1) if up[idx] == "OCCURS" and ps[idx + 1].isdigit()), 1)
+        inf = _parse_pic_spec(pr)
+        if nm.upper() != "FILLER": lay.append({"name": nm, "key": _to_snake(nm), "offset": off, "occurs": oc, **inf})
+        off += inf["byte_len"] * oc
+    return lay
+
+
+def _fmt_num(mag, blen, signed, neg):
     if signed:
-        spec = spec[1:]
-    int_d, dec_d, alpha_l, after_v, i = 0, 0, 0, False, 0
-    while i < len(spec):
-        ch = spec[i]
-        if ch in ("V", "."):
-            after_v, i = True, i + 1
-            continue
-        cnt = 1
-        if i + 1 < len(spec) and spec[i + 1] == "(":
-            end = spec.find(")", i + 2)
-            if end > i + 2 and spec[i + 2 : end].isdigit():
-                cnt, i = int(spec[i + 2 : end]), end + 1
-            else:
-                i += 1
-        else:
-            i += 1
-        if ch in ("X", "A", "N"):
-            alpha_l += cnt
-        elif ch in ("9", "Z"):
-            if after_v:
-                dec_d += cnt
-            else:
-                int_d += cnt
-    if int_d > 0 or dec_d > 0:
-        return {
-            "kind": "decimal" if dec_d > 0 else "int",
-            "byte_len": int_d + dec_d + (1 if signed else 0),
-            "digits": int_d,
-            "scale": dec_d,
-            "signed": signed,
-        }
-    return {"kind": "alpha", "byte_len": max(alpha_l, 1), "digits": 0, "scale": 0, "signed": False}
-
-
-def parse_copybook_layout(copybook_text: str) -> list[dict[str, Any]]:
-    layout: list[dict[str, Any]] = []
-    offset = 0
-    for raw_line in copybook_text.splitlines():
-        line = raw_line.rstrip()
-        if len(line) >= 7 and all(c.isdigit() or c == " " for c in line[:6]):
-            if line[6] in ("*", "/", "D", "d"):
-                continue
-            line = line[7:72]
-        if "*>" in line:
-            line = line.split("*>", 1)[0]
-        trimmed = line.strip().rstrip(".")
-        if not trimmed or trimmed.startswith("*"):
-            continue
-        parts = trimmed.split()
-        if len(parts) < 2 or not parts[0].isdigit():
-            continue
-        lvl, name = int(parts[0]), parts[1]
-        up_parts = [p.upper() for p in parts]
-        if lvl in (1, 66, 77, 88) and "PIC" not in up_parts and "PICTURE" not in up_parts:
-            continue
-        pic_raw = ""
-        for idx in range(2, len(parts) - 1):
-            if up_parts[idx] in ("PIC", "PICTURE"):
-                pic_raw = parts[idx + 2] if up_parts[idx + 1] == "IS" and idx + 2 < len(parts) else parts[idx + 1]
-                break
-        if not pic_raw:
-            continue
-        occurs = 1
-        for idx in range(2, len(parts) - 1):
-            if up_parts[idx] == "OCCURS" and parts[idx + 1].isdigit():
-                occurs = int(parts[idx + 1])
-                break
-        info = _parse_pic_spec(pic_raw)
-        if name.upper() != "FILLER":
-            layout.append({
-                "name": name,
-                "key": _to_snake(name),
-                "offset": offset,
-                "byte_len": info["byte_len"],
-                "occurs": occurs,
-                "kind": info["kind"],
-                "digits": info["digits"],
-                "scale": info["scale"],
-                "signed": info["signed"],
-            })
-        offset += info["byte_len"] * occurs
-    return layout
-
-
-def _fmt_num_field(mag: int, blen: int, signed: bool, neg: bool) -> str:
-    if signed:
-        width = blen - 1
-        return ("-" if neg else "+") + str(mag).zfill(width)[-width:]
+        w = blen - 1
+        return ("-" if neg else "+") + str(mag).zfill(w)[-w:]
     return str(mag).zfill(blen)[-blen:]
 
 
-def marshal_record(layout: list[dict[str, Any]], values: dict[str, Any]) -> str:
-    chunks: list[str] = []
-    offset = 0
-    for fld in layout:
-        chunks.append(" " * max(0, fld["offset"] - offset))
-        raw_val = values.get(fld["key"], values.get(fld["name"]))
-        blen, kind, signed = fld["byte_len"], fld["kind"], fld["signed"]
-        offset = fld["offset"] + blen
-        if kind == "alpha":
-            chunks.append(("" if raw_val is None else str(raw_val))[:blen].ljust(blen, " "))
-        elif kind == "int":
-            iv = 0 if raw_val is None else int(raw_val)
-            chunks.append(_fmt_num_field(abs(iv) if signed else max(0, iv), blen, signed, iv < 0))
+def marshal_record(layout, values):
+    ch, off = [], 0
+    for f in layout:
+        ch.append(" " * max(0, f["offset"] - off))
+        v, bl, kd, sg = values.get(f["key"], values.get(f["name"])), f["byte_len"], f["kind"], f["signed"]
+        off = f["offset"] + bl
+        if kd == "alpha": ch.append(("" if v is None else str(v))[:bl].ljust(bl, " "))
+        elif kd == "int":
+            iv = 0 if v is None else int(v)
+            ch.append(_fmt_num(abs(iv) if sg else max(0, iv), bl, sg, iv < 0))
         else:
-            fv = 0.0 if raw_val is None else float(raw_val)
-            scaled = int(round(abs(fv) * (10 ** fld["scale"])))
-            chunks.append(_fmt_num_field(scaled, blen, signed, fv < 0))
-    return "".join(chunks)
+            fv = 0.0 if v is None else float(v)
+            ch.append(_fmt_num(int(round(abs(fv) * (10 ** f["scale"]))), bl, sg, fv < 0))
+    return "".join(ch)
 
 
-def unmarshal_record(layout: list[dict[str, Any]], raw_record: str) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for fld in layout:
-        off, blen, kind = fld["offset"], fld["byte_len"], fld["kind"]
-        seg = raw_record[off : off + blen].ljust(blen, " ")
-        if kind == "alpha":
-            out[fld["key"]] = seg.rstrip(" ")
-        elif kind == "int":
-            out[fld["key"]] = int(seg.strip() or "0")
+def unmarshal_record(layout, raw_record):
+    o = {}
+    for f in layout:
+        seg, kd = raw_record[f["offset"] : f["offset"] + f["byte_len"]].ljust(f["byte_len"], " "), f["kind"]
+        if kd == "alpha": o[f["key"]] = seg.rstrip(" ")
+        elif kd == "int": o[f["key"]] = int(seg.strip() or "0")
         else:
-            signed, scale = fld["signed"], fld["scale"]
-            sign = (-1 if seg[0] == "-" else 1) if signed else 1
-            digits = (seg[1:] if signed else seg).strip() or "0"
-            out[fld["key"]] = round(sign * (int(digits) / (10 ** scale)), scale)
-    return out
+            sg, sc = f["signed"], f["scale"]
+            o[f["key"]] = round(((-1 if seg[0] == "-" else 1) if sg else 1) * (int((seg[1:] if sg else seg).strip() or "0") / (10 ** sc)), sc)
+    return o

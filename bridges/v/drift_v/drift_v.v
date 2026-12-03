@@ -5,8 +5,8 @@ import crypto.sha256
 import os
 import x.json2
 
-pub const adapter_id = 'drift_v.v@0.12.2'
-pub const bridge_version = '0.12.2'
+pub const adapter_id = 'drift_v.v@0.13.1'
+pub const bridge_version = '0.13.1'
 pub const bridge_runtime_baseline = 'v-0.5.2'
 pub const bridge_capabilities_list = ['allowed_keys', 'case_frames', 'counterexample_replay',
 	'forbid_keys', 'inventory_sidecar', 'mutants', 'not_in', 'predicates', 'projections',
@@ -39,6 +39,7 @@ pub mut:
 	inputs          map[string]string
 	touched_symbols []string
 	observations    map[string]json2.Any
+	obs_frames      map[string][]string
 	self_stubbed    bool
 	in_mutation     bool
 	mutant_case     string
@@ -99,7 +100,7 @@ fn resolve_env_map() !map[string]string {
 		'drift':     bridge_version
 		'policy':    'core@1'
 		'runner':    'v-test'
-		'toolchain': 'v@0.12.2'
+		'toolchain': 'v@0.13.1'
 	}
 	if raw != '' {
 		doc := json2.decode[json2.Any](raw) or { return error('DRIFT_ENV must be valid JSON') }
@@ -142,10 +143,8 @@ fn load_contract_plan(contract_id string, resolved_dir string, view map[string]j
 	txt := os.read_file(os.join_path(rdir, '.plans', '${contract_id}.plan.json')) or { return {} }
 	doc := json2.decode[json2.Any](txt) or { return {} }
 	pm := j_map(doc) or { return {} }
-	schema := j_str(pm['schema'] or { json2.Null{} }) or { '' }
-	pdig := (pm['digest'] or { json2.Any('') }).str()
-	vdig := (view['digest'] or { json2.Any('') }).str()
-	vref := (view['ref'] or { json2.Any('') }).str()
+	schema := str_field(pm, 'schema')
+	pdig, vdig, vref := str_field(pm, 'digest'), str_field(view, 'digest'), str_field(view, 'ref')
 	if schema != 'drift.bridge-plan/2' || pdig == '' || (pdig != vdig && pdig != vref) {
 		return {}
 	}
@@ -317,10 +316,7 @@ pub fn (mut ctx DriftContext) check_adverse(case_id string, variants_json []stri
 }
 
 fn is_unobserved_frame_entry(obs json2.Any) bool {
-	if m := j_map(obs) {
-		return !(j_bool(m['observed'] or { json2.Any(true) }) or { true })
-	}
-	return false
+	return if m := j_map(obs) { !bool_field(m, 'observed', true) } else { false }
 }
 
 fn has_frame_metrics_entry(obs json2.Any) bool {
@@ -329,6 +325,24 @@ fn has_frame_metrics_entry(obs json2.Any) bool {
 			|| ('before' in m && 'after' in m)
 	}
 	return false
+}
+
+fn verify_frame_entry(pfx string, res string, obs json2.Any, is_ambient bool, strict bool) !bool {
+	has_m := has_frame_metrics_entry(obs)
+	if has_m {
+		verify_single_frame_obs(pfx, res, obs, is_ambient)!
+	}
+	if is_unobserved_frame_entry(obs) {
+		if strict {
+			lbl := if is_ambient { 'perimeter resource "${res}"' } else { '"${res}"' }
+			return error('${pfx}: frame.observer_missing for ${lbl}')
+		}
+		return false
+	}
+	if !has_m {
+		verify_single_frame_obs(pfx, res, obs, is_ambient)!
+	}
+	return true
 }
 
 pub fn (mut ctx DriftContext) check_frame(case_id string, frame_json string) ! {
@@ -342,29 +356,22 @@ fn (mut ctx DriftContext) check_frame_with_mode(case_id string, frame_json strin
 	fmap := j_map(doc) or { return error('frame_json must be a JSON object') }
 	pfx := '${ctx.contract_id}.${case_id}'
 	mut checked := map[string]bool{}
+	mut all_obs := true
+	mut obs_writes := []string{cap: fmap.len}
 	for res in forbidden {
 		base_res := res.all_before('#')
-		checked[res] = true
-		checked[base_res] = true
-		obs := fmap[res] or {
-			fmap[base_res] or {
-				if strict {
-					return error('${pfx}: missing frame observation for "${res}"')
-				}
-				continue
-			}
-		}
-		if has_frame_metrics_entry(obs) {
-			verify_single_frame_obs(pfx, res, obs, false)!
-		}
-		if is_unobserved_frame_entry(obs) {
+		checked[res], checked[base_res] = true, true
+		obs := any_of(fmap, res, base_res)
+		if res !in fmap && base_res !in fmap {
+			all_obs = false
 			if strict {
-				return error('${pfx}: frame.observer_missing for "${res}"')
+				return error('${pfx}: missing frame observation for "${res}"')
 			}
 			continue
 		}
-		if !has_frame_metrics_entry(obs) {
-			verify_single_frame_obs(pfx, res, obs, false)!
+		if !verify_frame_entry(pfx, res, obs, false, strict)! {
+			all_obs = false
+			continue
 		}
 		ctx.mark_read(case_id, '@frame:${res}')
 	}
@@ -372,33 +379,38 @@ fn (mut ctx DriftContext) check_frame_with_mode(case_id string, frame_json strin
 	mut fkeys := fmap.keys()
 	fkeys.sort()
 	for k in fkeys {
-		if k in checked || is_write_resource_allowed(k, allowed, bases) {
-			continue
-		}
 		obs_k := fmap[k] or { continue }
-		if has_frame_metrics_entry(obs_k) {
-			verify_single_frame_obs(pfx, k, obs_k, true)!
-		}
 		if is_unobserved_frame_entry(obs_k) {
-			if strict {
-				return error('${pfx}: frame.observer_missing for perimeter resource "${k}"')
-			}
-			continue
+			all_obs = false
 		}
-		if !has_frame_metrics_entry(obs_k) {
-			verify_single_frame_obs(pfx, k, obs_k, true)!
+		if frame_entry_wrote(obs_k) {
+			obs_writes << k
+		}
+		if k !in checked && !is_write_resource_allowed(k, allowed, bases) {
+			_ = verify_frame_entry(pfx, k, obs_k, true, strict)!
+		}
+	}
+	if !ctx.in_mutation {
+		if all_obs && (forbidden.len > 0 || obs_writes.len > 0) {
+			ctx.obs_frames[case_id] = obs_writes
+		} else {
+			ctx.obs_frames.delete(case_id)
 		}
 	}
 }
 
 pub fn (mut ctx DriftContext) check_projection(case_id string, payload_json string) ! {
+	if !ctx.in_mutation {
+		ctx.observations.delete(case_id)
+	}
 	cm := ctx.case_map(case_id)!
 	t_map := j_map(cm['then'] or { json2.Null{} }) or {
 		return error('case "${case_id}" has no then table')
 	}
-	mut doc := json2.decode[json2.Any](payload_json) or {
+	orig_doc := json2.decode[json2.Any](payload_json) or {
 		return error('payload is not valid JSON')
 	}
+	mut doc := orig_doc
 	if dm_orig := j_map(doc) {
 		mut dm := dm_orig.clone()
 		if 'when' !in dm && 'before' !in dm {
@@ -483,9 +495,22 @@ pub fn (mut ctx DriftContext) check_projection(case_id string, payload_json stri
 			ctx.check_frame_with_mode(case_id, json2.Any(fr).json_str(), !has_unobs)!
 		}
 	}
+	if !ctx.in_mutation && !ctx.self_stubbed {
+		om := j_map(orig_doc) or {
+			map[string]json2.Any{}
+		}
+		is_ui := str_field(om, 'schema') == 'drift.ui-observation/1' || j_map(om['evidence'] or {
+			json2.Null{}
+		}) != none
+		if !is_ui {
+			if clean := sanitize_obs_value(orig_doc, 0) {
+				ctx.record_observation(case_id, clean)
+			}
+		}
+	}
 }
 
-fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, case_id string) !string {
+fn check_stubbable_case(view map[string]json2.Any, case_id string) ! {
 	cm_all := j_map(view['cases'] or { json2.Null{} }) or { return error('contract has no cases') }
 	cm := j_map(cm_all[case_id] or { json2.Null{} }) or {
 		return error('unknown case "${case_id}"')
@@ -495,31 +520,18 @@ fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, ca
 			return error('cannot synthesize stub for ${st} case "${case_id}"')
 		}
 	}
-	if plan.len > 0 {
-		if pc := j_map((j_map(plan['cases'] or { json2.Null{} }) or {
-			map[string]json2.Any{}
-		})[case_id] or { json2.Null{} })
-		{
-			if stub_out := pc['stub_output'] {
-				return stub_out.json_str()
-			}
-		}
+}
+
+fn build_projected_json(view map[string]json2.Any, plan map[string]json2.Any, case_id string) !string {
+	check_stubbable_case(view, case_id)!
+	if stub_out := map_field(map_field(plan, 'cases'), case_id)['stub_output'] {
+		return stub_out.json_str()
 	}
 	return error('missing drift.bridge-plan/2 stub_output for "${case_id}"')
 }
 
 fn (mut ctx DriftContext) build_self_stub(case_id string) !string {
-	cm_all := j_map(ctx.view['cases'] or { json2.Null{} }) or {
-		return error('contract has no cases')
-	}
-	cm := j_map(cm_all[case_id] or { json2.Null{} }) or {
-		return error('unknown case "${case_id}"')
-	}
-	if st := j_str(cm['status'] or { json2.Null{} }) {
-		if st != '' {
-			return error('cannot synthesize stub for ${st} case "${case_id}"')
-		}
-	}
+	check_stubbable_case(ctx.view, case_id)!
 	if !ctx.in_mutation {
 		ctx.self_stubbed = true
 		ctx.record_input('.drift/self-stub/${ctx.contract_id}', 'sha256:self-stub')
@@ -681,15 +693,13 @@ fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, base_
 	_, _, canon_test := canonical_test_id(opts.test)!
 	for c_item in contracts_arr {
 		cm := j_map(c_item) or { continue }
-		if (cm['id'] or { json2.Any('') }).str() != opts.contract {
+		if str_field(cm, 'id') != opts.contract {
 			continue
 		}
-		cdig := (cm['digest'] or { json2.Any('') }).str()
-		for item in j_arr(cm['mutants'] or { continue }) or { continue } {
+		cdig := str_field(cm, 'digest')
+		for item in arr_field(cm, 'mutants') {
 			mm := j_map(item) or { continue }
-			mcase := (mm['case'] or { json2.Any('') }).str()
-			mid := (mm['id'] or { json2.Any('') }).str()
-			mpath := (mm['path'] or { json2.Any('') }).str()
+			mcase, mid, mpath := str_field(mm, 'case'), str_field(mm, 'id'), str_field(mm, 'path')
 			mafter := mm['after'] or { continue }
 			if mcase !in opts.cases || mid == '' {
 				continue
@@ -707,8 +717,6 @@ fn run_in_process_mutants(opts RunOptions, base_view map[string]json2.Any, base_
 				level:          opts.level
 				view:           apply_mutant_to_view(base_view, mcase, mpath, mafter)
 				plan:           base_plan
-				read_keys:      map[string]map[string]bool{}
-				inputs:         map[string]string{}
 				in_mutation:    true
 				mutant_case:    mcase
 				mutant_rel:     mrel
@@ -784,8 +792,9 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 		if digest != '' {
 			ev['digest'] = json2.Any(digest)
 		}
+		mut read_list := []string{}
 		if outcome == 'passed' {
-			read_list := ctx.fully_read_cases()
+			read_list = ctx.fully_read_cases()
 			if read_list.len > 0 {
 				ev['read'] = json2.Any(read_list.map(json2.Any(it)))
 			}
@@ -800,27 +809,38 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 			}
 			ev['schema'] = json2.Any('0.3')
 			ev['capabilities'] = json2.Any(supported_03.map(json2.Any(it)))
-			if ctx.observations.len > 0 {
+			if outcome == 'passed' && !ctx.self_stubbed && ctx.observations.len > 0 {
 				mut syms := ctx.touched_symbols.clone()
 				if syms.len > 1 {
 					syms.sort()
 				}
-				obs_outcome := if outcome == 'passed' { 'returned' } else { 'thrown' }
 				mut obs_out := map[string]json2.Any{}
 				mut ckeys := ctx.observations.keys()
 				ckeys.sort()
 				for ck in ckeys {
+					if ck !in read_list {
+						continue
+					}
 					payload := ctx.observations[ck] or { continue }
 					if !observation_fits(payload) {
 						continue
 					}
+					has_fr := ck in ctx.obs_frames
+					if forbidden_writes_of(view, ck).len > 0 && !has_fr {
+						continue
+					}
 					mut env_m := {
-						'outcome': json2.Any(obs_outcome)
+						'outcome': json2.Any('returned')
 						'payload': payload
 						'schema':  json2.Any('drift.observation/1')
 					}
 					if syms.len > 0 {
 						env_m['touched_symbols'] = json2.Any(syms.map(json2.Any(it)))
+					}
+					if has_fr {
+						env_m['frame'] = json2.Any({
+							'writes': json2.Any(ctx.obs_frames[ck].map(json2.Any(it)))
+						})
 					}
 					obs_out[ck] = json2.Any(env_m)
 				}

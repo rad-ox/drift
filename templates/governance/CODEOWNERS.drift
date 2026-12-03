@@ -1,0 +1,26 @@
+# DRIFT Anti-False-Green CODEOWNERS Template
+#
+# Copy to `.github/CODEOWNERS` and replace `@org/owners`, `@org/security`, and
+# `@org/qa` with your real GitHub team handles.
+#
+# Keep `ci/allowed_signers` and `ci/junit-waivers.json` OUTSIDE `.drift/` so
+# PR edits inside a contract area cannot self-authorize signers or waivers.
+
+# DRIFT policy, contracts, profiles, and detached owner approval signatures
+/.drift/config.toml            @org/owners @org/security
+/.drift/contracts/             @org/owners
+/.drift/profiles/              @org/owners
+/.drift/signatures/            @org/owners
+
+# External CI trust root and JUnit ratchet waiver policy (outside .drift/)
+/ci/allowed_signers            @org/security @org/owners
+/ci/junit-waivers.json         @org/owners
+
+# CI workflow definitions, ownership rules, and vendored verifier
+/.github/workflows/            @org/owners @org/security
+/.github/CODEOWNERS            @org/owners @org/security
+/verifier/                     @org/owners @org/security
+
+# Acceptance tests (keep isolated from routine PR edits where possible)
+/tests/acceptance/             @org/owners @org/qa
+/acceptance-tests/             @org/owners @org/qa

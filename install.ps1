@@ -30,6 +30,7 @@ param(
     [switch]$NoSkill,
     [switch]$NoMaven,
     [switch]$NoPath,
+    [switch]$NoRegister,
     [switch]$DryRun,
     [switch]$Uninstall,
     [ValidateSet('', 'en', 'it')]
@@ -153,8 +154,8 @@ public static class DriftInstallerNative {
 }
 
 function Test-SameDir([string]$A, [string]$B) {
-    $x = [Environment]::ExpandEnvironmentVariables($A).Trim().TrimEnd('\')
-    $y = [Environment]::ExpandEnvironmentVariables($B).Trim().TrimEnd('\')
+    $x = [Environment]::ExpandEnvironmentVariables($A).Trim().TrimEnd('\', '/')
+    $y = [Environment]::ExpandEnvironmentVariables($B).Trim().TrimEnd('\', '/')
     return $x -ieq $y
 }
 
@@ -209,6 +210,7 @@ Opzioni:
                     .m2\settings.xml, altrimenti %USERPROFILE%\.m2\repository)
   -NoMaven          non installa il bridge JUnit e il plugin Maven
   -NoPath           non modifica il PATH dell'utente
+  -NoRegister       non registra DRIFT in Impostazioni > App
   -DryRun           mostra cosa cambierebbe, senza cambiare nulla
   -Uninstall        rimuove quanto installato (anche da Impostazioni > App)
   -Lang en|it       lingua dei messaggi (predefinita: quella di Windows)
@@ -237,6 +239,7 @@ Options:
                     .m2\settings.xml, else %USERPROFILE%\.m2\repository)
   -NoMaven          do not install the JUnit bridge and the Maven plugin
   -NoPath           do not change the user PATH
+  -NoRegister       do not register DRIFT in Settings > Apps
   -DryRun           show what would change, change nothing
   -Uninstall        remove what was installed (also from Settings > Apps)
   -Lang en|it       language of messages (default: the Windows language)
@@ -368,8 +371,17 @@ try {
                 }
             }
         }
-        if ($onWindows -and (Test-Path $arpKey)) {
-            Invoke-Step "remove $arpKey" { Remove-Item -Path $arpKey -Recurse -Force }
+        if ($onWindows -and -not $NoRegister -and (Test-Path $arpKey)) {
+            $arpLoc = ''
+            try {
+                $arpProps = Get-ItemProperty -Path $arpKey -Name InstallLocation -ErrorAction Stop
+                if ($arpProps -and $arpProps.PSObject.Properties['InstallLocation']) {
+                    $arpLoc = [string]$arpProps.InstallLocation
+                }
+            } catch {}
+            if ($arpLoc -and (Test-SameDir $arpLoc $Prefix)) {
+                Invoke-Step "remove $arpKey" { Remove-Item -Path $arpKey -Recurse -Force }
+            }
         }
         try {
             Remove-Safely $Prefix 'drift'
@@ -401,8 +413,13 @@ try {
             if ((Test-Path -LiteralPath $signersFile) -and (Select-String -LiteralPath $signersFile -Pattern '^[^#\s]+\s+ssh-' -Quiet)) {
                 $sigTmp = Join @($tmpD, 'SHA256SUMS.sig')
                 Invoke-WebRequest -Uri "$baseU/SHA256SUMS.sig" -OutFile $sigTmp -UseBasicParsing
-                $verifyOut = Get-Content -LiteralPath $sumsTmp -Raw | & ssh-keygen -Y verify -f $signersFile -I 'release@rad-ox.github.io' -n 'drift-release' -s $sigTmp 2>&1
-                if ($LASTEXITCODE -ne 0) {
+                $psi = New-Object Diagnostics.ProcessStartInfo 'ssh-keygen', ('-Y verify -f "{0}" -I release@rad-ox.github.io -n drift-release -s "{1}"' -f $signersFile, $sigTmp)
+                $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $proc = [Diagnostics.Process]::Start($psi)
+                $rawSums = [IO.File]::ReadAllBytes($sumsTmp)
+                $proc.StandardInput.BaseStream.Write($rawSums, 0, $rawSums.Length); $proc.StandardInput.Close()
+                $verifyOut = $proc.StandardError.ReadToEnd(); [void]$proc.StandardOutput.ReadToEnd(); $proc.WaitForExit()
+                if ($proc.ExitCode -ne 0) {
                     Stop-Install "OpenSSH signature verification failed for SHA256SUMS: $verifyOut" "Verifica della firma OpenSSH di SHA256SUMS fallita: $verifyOut"
                 }
             } elseif ($env:DRIFT_ALLOW_UNVERIFIED_DOWNLOAD -ne '1') {
@@ -416,7 +433,9 @@ try {
                 foreach ($tf in @('tuf-root.json', 'tuf-timestamp.json', 'tuf-snapshot.json', 'tuf-targets.json')) {
                     Invoke-WebRequest -Uri "$baseU/$tf" -OutFile (Join @($tmpD, $tf)) -UseBasicParsing
                 }
-                & python $tufVerifier verify --root $tufRoot --meta-dir $tmpD --target "$pkgN.zip" --file $zipFile | Out-Null
+                $tufState = if ($env:DRIFT_TUF_STATE) { $env:DRIFT_TUF_STATE } else { Join @($env:LOCALAPPDATA, 'drift', 'tuf-state.json') }
+                $pyCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+                & $pyCmd $tufVerifier verify --root $tufRoot --meta-dir $tmpD --state $tufState --target "$pkgN.zip" --file $zipFile | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Stop-Install 'TUF release verification failed.' 'Verifica TUF della release fallita.'
                 }
@@ -475,7 +494,7 @@ try {
                 $file = Join @($here, $name)
                 if (Test-Path -LiteralPath $file -PathType Leaf) { $file }
             }
-            foreach ($dir in @('bin', 'bridges', 'example', 'hooks', 'map-ui', 'maven', 'release', 'schemas', 'skill', 'ui', 'verifier')) {
+            foreach ($dir in @('bin', 'bridges', 'example', 'hooks', 'map-ui', 'maven', 'profiles', 'release', 'schemas', 'skill', 'ui', 'verifier')) {
                 $path = Join @($here, $dir)
                 if (Test-Path -LiteralPath $path -PathType Container) {
                     Get-ChildItem -LiteralPath $path -Recurse -Force -File | ForEach-Object { $_.FullName }
@@ -609,6 +628,14 @@ try {
     if (Test-Path -LiteralPath (Join @($here, 'schemas'))) {
         Remove-Safely (Join @($Prefix, 'schemas')) 'schemas'
         Invoke-Step "copy schemas to $Prefix" { Copy-Item -LiteralPath (Join @($here, 'schemas')) -Destination (Join @($Prefix, 'schemas')) -Recurse -Force }
+    }
+    if (Test-Path -LiteralPath (Join @($here, 'profiles'))) {
+        Remove-Safely (Join @($Prefix, 'profiles')) 'profiles'
+        Invoke-Step "copy profiles to $Prefix" { Copy-Item -LiteralPath (Join @($here, 'profiles')) -Destination (Join @($Prefix, 'profiles')) -Recurse -Force }
+    }
+    if (Test-Path -LiteralPath (Join @($here, 'verifier'))) {
+        Remove-Safely (Join @($Prefix, 'verifier')) 'verifier'
+        Invoke-Step "copy verifier to $Prefix" { Copy-Item -LiteralPath (Join @($here, 'verifier')) -Destination (Join @($Prefix, 'verifier')) -Recurse -Force }
     }
     if (Test-Path -LiteralPath (Join @($here, 'hooks'))) {
         Invoke-Step "copy hooks to $Prefix" {
@@ -919,7 +946,7 @@ try {
         }
     }
 
-    if ($onWindows) {
+    if ($onWindows -and -not $NoRegister) {
         Invoke-Step "register DRIFT in Settings > Apps ($arpKey)" {
             $size = [int]((Get-ChildItem -LiteralPath $Prefix -Recurse -File | Measure-Object -Sum Length).Sum / 1KB)
             New-Item -Path $arpKey -Force | Out-Null
@@ -1000,7 +1027,11 @@ try {
     Write-Host "  drift check `"$example`""
     Write-Host '  drift help'
     Write-Host ((T 'Guide:     ' 'Guida:      ') + $guide)
-    Write-Host ((T 'Uninstall: Settings > Apps > DRIFT, or ' 'Rimozione: Impostazioni > App > DRIFT, oppure ') + (Join @($Prefix, 'uninstall.cmd')))
+    if ($onWindows -and -not $NoRegister) {
+        Write-Host ((T 'Uninstall: Settings > Apps > DRIFT, or ' 'Rimozione: Impostazioni > App > DRIFT, oppure ') + (Join @($Prefix, 'uninstall.cmd')))
+    } else {
+        Write-Host ((T 'Uninstall: ' 'Rimozione: ') + (Join @($Prefix, 'uninstall.cmd')))
+    }
 } catch {
     $code = 1
     if ($color) { Write-Host ('x ' + $_.Exception.Message) -ForegroundColor Red } else { Write-Host ('x ' + $_.Exception.Message) }

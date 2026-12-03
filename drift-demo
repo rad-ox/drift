@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+# DRIFT 60-second live showcase wrapper (MIT License)
+set -eu
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+for cand in \
+  "$SELF_DIR/verifier/drift_demo.py" \
+  "$SELF_DIR/../share/drift/verifier/drift_demo.py" \
+  "$SELF_DIR/../../scripts/drift_demo.py" \
+  "$HOME/.local/share/drift/verifier/drift_demo.py"
+do
+  if [ -f "$cand" ]; then
+    exec python3 -B "$cand" "$@"
+  fi
+done
+
+echo "drift-demo: cannot locate drift_demo.py" >&2
+exit 2

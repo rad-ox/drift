@@ -1,6 +1,6 @@
 # Adopt DRIFT on an Existing Repository (Shadow Mode & Brownfield)
 
-> **Tier:** Free (Shadow Mode, 2-phase JUnit XML adapter, `--unshadow`) · Pro (`[policy].uncovered`, `[runners.<id>]`, incremental selection)
+> **Tier:** Free (Shadow Mode, 2-phase JUnit XML adapter, `--graduate`, `--unshadow`) · Pro (`[policy].uncovered`, `[runners.<id>]`, incremental selection)
 
 You can evaluate and adopt DRIFT on any existing, legacy, or third-party repository **without committing a single `.drift/` file** into its Git history.
 
@@ -32,34 +32,40 @@ drift status /path/to/repo
 
 ## 2. Credit Existing JUnit XML Suites (Two-Phase Provenance)
 
-Before wiring a runtime bridge into every test, credit existing JUnit XML test runs using the MIT-licensed two-phase adapter (`verifier/drift_shadow_junit.py`):
+Map existing canonical `Class#method` test IDs to approved `<contract>:<case>` pairs in `<state-dir>/.drift/proves.toml`:
+
+```toml
+[tests."example.ItemTest#returnsExistingItem"]
+proves = ["item-get:found"]
+```
+
+Then run your suite in one command via the installed MIT adapter (`~/.local/share/drift/verifier/drift_shadow_junit.py`), which prepares an isolated empty `{reports_dir}` (`DRIFT_SHADOW_REPORTS_DIR`), executes your runner directly without a shell, canonicalizes parameterized JUnit 5 / pytest suffixes into strict sidecar test IDs while ignoring unmapped display-name tests, and verifies post-run tree snapshots:
 
 ```bash
-# Capture pre-run tree snapshot
-python3 verifier/drift_shadow_junit.py begin --state-dir ~/.drift-shadows/my-service --run-id run-01
-
-# Run your existing test suite unmodified
-mvn -f /path/to/repo/pom.xml test
-cp /path/to/repo/target/surefire-reports/*.xml ~/.drift-shadows/my-service/.drift-work/runs/run-01/reports/
-
-# Verify post-run snapshot and emit proof shards
-python3 verifier/drift_shadow_junit.py finish --state-dir ~/.drift-shadows/my-service --run-id run-01
+# Single-command two-phase shadow run (Maven Surefire or pytest --junitxml={reports_dir}/junit.xml)
+python3 ~/.local/share/drift/verifier/drift_shadow_junit.py run \
+  --state-dir ~/.drift-shadows/my-service --run-id run-01 -- \
+  mvn -f /path/to/repo/pom.xml test -Dsurefire.reportsDirectory={reports_dir}
 
 # Evaluate the gate
 drift gate ~/.drift-shadows/my-service/.drift/contracts --events ~/.drift-shadows/my-service/.drift-work/events
 ```
 
+*(You can also invoke `begin` and `finish` separately around multi-step builds, directing reports into `<state-dir>/.drift-work/runs/<run-id>/reports`—never copy pre-existing XML files from `target/`.)*
+
 **Epistemic cap:** XML-credited runs reach at most **`bound`** (they prove mapped tests executed and passed against the snapshot, not that assertions read every `then.*` field). If your `[policy]` sets `proof = "verified"`, wire a language bridge (see **[Bridges](../bridges.md)**) to promote cases to `verified`.
 
 ---
 
-## 3. Graduate In-Tree When Ready (`--unshadow`)
+## 3. Graduate In-Tree When Ready (`--graduate`)
 
-Once the team is ready to commit `.drift/` into the repository, promote the shadow area while preserving existing approval digests:
+Once the team is ready to commit `.drift/` into the repository, promote the shadow area while preserving current approval digests:
 
 ```bash
-drift init --unshadow /path/to/repo --state-dir ~/.drift-shadows/my-service
+drift init /path/to/repo --graduate --state-dir ~/.drift-shadows/my-service
 ```
+
+`--graduate` promotes `config.toml`, `profiles/`, `upstream/`, and `contracts/` into `<repo>/.drift/`, leaves any external `.drift/proves.toml`, `harness/`, or `fixtures/` intact in `<state-dir>` (printing a `stderr` notice when present), and requires a fresh in-tree test proof to turn the gate green. To discard a local shadow registration without promoting files into the repository, run `drift init /path/to/repo --unshadow`.
 
 ---
 

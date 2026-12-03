@@ -1,0 +1,554 @@
+# DRIFT Protected-Ref Two-Job Proof Gate (Turnkey Hardened Template)
+#
+# Threat boundary & trust assumptions:
+# - Job 1 (`pr-tests`) runs untrusted PR head (`head.sha`) code with read-only
+#   permissions and no signing keys or protected secrets, uploading proof events
+#   and optional JUnit XML.
+# - Job 2 (`protected-verify`) executes ZERO PR code, assuming the workflow
+#   definition itself is trusted (a `pull_request` workflow checks out base
+#   *inputs*, not the workflow YAML; when untrusted contributors can push
+#   same-repo workflow edits, enforce this check from an owner-controlled
+#   Organization Required Workflow / separate protected repository or an
+#   external trusted runner, because CODEOWNERS gates merge rather than
+#   pre-review execution and a status-check name does not attest workflow source).
+# - Job 2 loads `.drift/config.toml` (sealed `core@1` with
+#   `require_signed_approval = true`), `ci/allowed_signers` (outside `.drift/`),
+#   optional `ci/junit-waivers.json`, and the MIT verifier from `base.sha`,
+#   while verifying `_head/.drift/contracts`, `_head/.drift/profiles`, and
+#   `_head/.drift/signatures` from `head.sha`.
+# - What this blocks on this run: A01 (unsigned contract edits), A08
+#   (self-signed/unauthorized approvals), and A15 (PR policy downgrade from
+#   governing *this run*), while allowing legitimate owner-signed contract
+#   updates (such as P06). Note: base pinning does NOT automatically reject a
+#   policy-only downgrade PR targeting *future* runs; blocking that still
+#   requires independent human CODEOWNERS review + `require_last_push_approval`.
+# - What this CANNOT block alone: A10 (lookup tables) and A11 (in-process forged
+#   proof events or forged head JUnit XML emitted by untrusted Job 1 PR code)
+#   still require an isolated acceptance-test runner outside PR write access.
+#
+# Governance & prerequisites:
+# - NEVER change the trigger to `pull_request_target` with PR code checkout or
+#   execution. Keep every `uses:` action pinned to a full 40-char commit SHA.
+# - Bootstrap hardened signing (`core@1` + `require_signed_approval = true`,
+#   `ci/allowed_signers`, and initial `.drift/signatures/`) on your default
+#   branch BEFORE enabling `templates/governance/ruleset-anti-false-green.json`
+#   and `templates/governance/CODEOWNERS.drift`.
+
+name: DRIFT Protected Proof Gate
+
+on:
+  pull_request:
+    # Unfiltered by branch name so rulesets targeting `~DEFAULT_BRANCH` always
+    # receive `protected-verify` whether your default branch is `main`,
+    # `master`, or `trunk`. If you add `branches: [<default-branch>]`, keep it
+    # identical to your repository's default branch.
+
+permissions: {}
+
+jobs:
+  pr-tests:
+    name: PR Tests (Untrusted)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head revision (untrusted)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Run PR test hook and emit DRIFT proof events + JUnit XML
+        env:
+          PR_TEST_HOOK: ${{ vars.DRIFT_PR_TEST_CMD || './ci/run-pr-tests.sh' }}
+          DRIFT_EVENTS_DIR: .drift-work/events
+          DRIFT_JUNIT_DIR: _reports/junit-head
+          ENABLE_JUNIT_RATCHET: ${{ vars.DRIFT_ENABLE_JUNIT_RATCHET || 'false' }}
+        run: |
+          set -euo pipefail
+          rm -rf "$DRIFT_EVENTS_DIR" "$DRIFT_JUNIT_DIR"
+          mkdir -p "$DRIFT_EVENTS_DIR" "$DRIFT_JUNIT_DIR"
+          if [ ! -x "$PR_TEST_HOOK" ]; then
+            echo "pr-tests: missing executable project test hook '${PR_TEST_HOOK}' (commit an executable ci/run-pr-tests.sh or set vars.DRIFT_PR_TEST_CMD)" >&2
+            exit 1
+          fi
+          "$PR_TEST_HOOK"
+          if [ -z "$(find "$DRIFT_EVENTS_DIR" -type f -name '*.jsonl' -print -quit)" ]; then
+            echo "pr-tests: '${PR_TEST_HOOK}' produced no *.jsonl proof event files under '${DRIFT_EVENTS_DIR}'" >&2
+            exit 1
+          fi
+          if [ "$ENABLE_JUNIT_RATCHET" = "true" ] && [ -z "$(find "$DRIFT_JUNIT_DIR" -type f -name '*.xml' -print -quit)" ]; then
+            echo "pr-tests: JUnit ratchet enabled but '${PR_TEST_HOOK}' produced no *.xml reports under '${DRIFT_JUNIT_DIR}'" >&2
+            exit 1
+          fi
+
+      - name: Upload untrusted proof events artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drift-pr-events
+          path: .drift-work/events
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload untrusted JUnit XML artifact (optional ratchet input)
+        if: ${{ vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drift-pr-junit-head
+          path: _reports/junit-head
+          if-no-files-found: error
+          retention-days: 7
+
+  protected-verify:
+    name: protected-verify
+    needs: pr-tests
+    # Restrict before checkout to the protected default branch covered by the
+    # ruleset, and use always() so a failed or skipped `pr-tests` job cannot
+    # cause GitHub to treat a skipped required `protected-verify` check as green.
+    if: ${{ always() && github.event.pull_request.base.ref == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # `security-events: write` is used only when opt-in vars.DRIFT_UPLOAD_SARIF == 'true'
+      # (requires public repository or GitHub Advanced Security Code Scanning).
+      security-events: write
+      # Optional (private repos when enabling EITHER vars.DRIFT_UPLOAD_SARIF == 'true'
+      # OR vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true'):
+      # Uncomment `actions: read` below because `github/codeql-action/upload-sarif`
+      # queries the current Actions run to compute its analysis key, and the JUnit
+      # ratchet queries cross-run baseline provenance via the Actions REST API.
+      # actions: read
+    steps:
+      - name: Require protected default branch and pr-tests success
+        id: preflight
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_TESTS_RESULT: ${{ needs.pr-tests.result }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_REF" ] || [ -z "$DEFAULT_BRANCH" ] || [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            echo "protected-verify: base ref '${BASE_REF}' does not exactly match protected default branch '${DEFAULT_BRANCH}' (case-sensitive); refusing to proceed" >&2
+            exit 1
+          fi
+          if [ "$PR_TESTS_RESULT" != "success" ]; then
+            echo "protected-verify: upstream job pr-tests finished with result '${PR_TESTS_RESULT}'; failing closed so required check cannot skip to green" >&2
+            exit 1
+          fi
+
+      - name: Checkout protected base ref (config, trust-root, waivers, verifier)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: _base
+          persist-credentials: false
+
+      - name: Checkout PR head contract data files only (zero PR code execution)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: _head
+          persist-credentials: false
+          sparse-checkout: |
+            .drift/contracts
+            .drift/profiles
+            .drift/signatures
+          sparse-checkout-cone-mode: false
+
+      - name: Download proof events from pr-tests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drift-pr-events
+          path: _artifacts/events
+
+      - name: Download head JUnit XML from pr-tests (when JUnit ratchet enabled)
+        if: ${{ vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drift-pr-junit-head
+          path: _artifacts/junit-head
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Verify contracts against protected base policy and trust root
+        # Threat boundary & fail-closed prerequisites:
+        # - Policy (_base/.drift/config.toml), trust root (_base/ci/allowed_signers
+        #   outside .drift/), and verifier scripts are loaded strictly from _base/.
+        # - Hardened signing is a mandatory prerequisite (exit 2 on missing setup,
+        #   distinct from exit 1 on rejected/missing signatures or proof failure).
+        # - Candidate contracts, profiles, and detached *.sig.json envelopes are
+        #   read strictly from _head/ (zero fallback to _base/.drift/profiles),
+        #   supporting signed updates like P06 while blocking A01/A08/A15 on this run.
+        # - Verification time is generated by this trusted CI runner clock (never
+        #   from PR data) and passed via --verify-time so time-bounded signers verify.
+        # - Alternative: invoke `uses: rad-ox/drift@<40-char-pinned-sha>` with
+        #   `mode: verifier`, `config: _base/.drift/config.toml`,
+        #   `trust-root: _base/ci/allowed_signers`,
+        #   `contracts: _head/.drift/contracts`,
+        #   `signatures: _head/.drift/signatures`, `verify-time: <utc>`,
+        #   `events: _work/events-only`.
+        run: |
+          set -euo pipefail
+          mkdir -p _work
+
+          if [ ! -f "_base/verifier/drift_verify.py" ]; then
+            echo "protected-verify: signing setup error: missing pinned verifier _base/verifier/drift_verify.py" >&2
+            exit 2
+          fi
+          if [ ! -f "_base/ci/allowed_signers" ] || [ ! -s "_base/ci/allowed_signers" ]; then
+            echo "protected-verify: signing setup error: missing or empty external trust root _base/ci/allowed_signers (bootstrap signing before enabling this hardened workflow)" >&2
+            exit 2
+          fi
+          python3 -B - _base/.drift/config.toml <<'PY'
+          import pathlib, sys, tomllib
+          cfg_path = pathlib.Path(sys.argv[1])
+          if not cfg_path.is_file():
+              print("protected-verify: signing setup error: missing _base/.drift/config.toml", file=sys.stderr)
+              sys.exit(2)
+          doc = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+          pol = doc.get("policy") or {}
+          appr = doc.get("approval") or {}
+          if pol.get("pack") != "core@1" or pol.get("require_signed_approval") is not True or not appr.get("ref"):
+              print(
+                  "protected-verify: signing setup error: _base/.drift/config.toml must enable sealed policy.pack = 'core@1' with policy.require_signed_approval = true",
+                  file=sys.stderr,
+              )
+              sys.exit(2)
+          PY
+
+          python3 -B - _head _artifacts/events _work/events-only <<'PY'
+          import os, pathlib, re, shutil, stat, sys, tomllib
+
+          PROFILE_REF_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*@[1-9][0-9]*$")
+          head_root = pathlib.Path(sys.argv[1])
+          raw_events_root = pathlib.Path(sys.argv[2])
+          segregated_events = pathlib.Path(sys.argv[3])
+
+          if not os.path.lexists(head_root) or os.path.islink(head_root) or not stat.S_ISDIR(os.lstat(head_root).st_mode):
+              print("protected-verify: invalid _head checkout root", file=sys.stderr)
+              sys.exit(1)
+          head_resolved = head_root.resolve()
+
+          for anc in (head_root, head_root / ".drift"):
+              if not os.path.lexists(anc) or os.path.islink(anc) or not stat.S_ISDIR(os.lstat(anc).st_mode):
+                  print(f"protected-verify: candidate ancestor '{anc}' must be a non-symlink directory", file=sys.stderr)
+                  sys.exit(1)
+
+          for req_sub in ("contracts", "profiles", "signatures"):
+              target = head_root / ".drift" / req_sub
+              if not os.path.lexists(target) or os.path.islink(target) or not stat.S_ISDIR(os.lstat(target).st_mode):
+                  if req_sub == "profiles":
+                      msg = "protected-verify: missing or non-directory _head/.drift/profiles in PR head; refusing to fall back to base profiles"
+                  elif req_sub == "signatures":
+                      msg = "protected-verify: missing required _head/.drift/signatures directory in PR head (owner approvals must live in the reviewed head tree)"
+                  else:
+                      msg = f"protected-verify: missing or non-directory candidate tree '{target}'"
+                  print(msg, file=sys.stderr)
+                  sys.exit(1)
+
+          contracts_root = head_root / ".drift" / "contracts"
+          profiles_root = head_root / ".drift" / "profiles"
+          sig_root = head_root / ".drift" / "signatures"
+
+          sig_count = 0
+          for tree_root in (contracts_root, profiles_root, sig_root):
+              for dirpath, dirnames, filenames in os.walk(tree_root, followlinks=False):
+                  dp = pathlib.Path(dirpath)
+                  for name in list(dirnames) + list(filenames):
+                      entry = dp / name
+                      st = os.lstat(entry)
+                      if stat.S_ISLNK(st.st_mode):
+                          print(f"protected-verify: refusing symlink in candidate tree: {entry}", file=sys.stderr)
+                          sys.exit(1)
+                      if name in dirnames:
+                          if not stat.S_ISDIR(st.st_mode):
+                              print(f"protected-verify: non-directory entry in candidate tree: {entry}", file=sys.stderr)
+                              sys.exit(1)
+                      elif not stat.S_ISREG(st.st_mode):
+                          print(f"protected-verify: non-regular file in candidate tree: {entry}", file=sys.stderr)
+                          sys.exit(1)
+                      resolved = entry.resolve()
+                      if head_resolved not in resolved.parents:
+                          print(f"protected-verify: candidate entry escapes _head root: {entry}", file=sys.stderr)
+                          sys.exit(1)
+                      if tree_root == sig_root and name.endswith(".sig.json"):
+                          sig_count += 1
+
+          if sig_count == 0:
+              print("protected-verify: _head/.drift/signatures contains no *.sig.json owner approval envelopes", file=sys.stderr)
+              sys.exit(1)
+
+          # Confine profile lookups before invoking verifier: validate use.profile and extends against <name>@<N>.
+          for cfile in sorted(contracts_root.rglob("*.toml")):
+              try:
+                  cdoc = tomllib.loads(cfile.read_text(encoding="utf-8"))
+              except tomllib.TOMLDecodeError as exc:
+                  print(f"protected-verify: malformed contract TOML '{cfile}': {exc}", file=sys.stderr)
+                  sys.exit(1)
+              use_tbl = cdoc.get("use")
+              if isinstance(use_tbl, dict) and "profile" in use_tbl:
+                  prof_ref = use_tbl["profile"]
+                  if not isinstance(prof_ref, str) or not PROFILE_REF_RE.fullmatch(prof_ref):
+                      print(f"protected-verify: invalid use.profile reference {prof_ref!r} in '{cfile}' (must match <name>@<N>)", file=sys.stderr)
+                      sys.exit(1)
+
+          for pfile in sorted(profiles_root.rglob("*.toml")):
+              try:
+                  pdoc = tomllib.loads(pfile.read_text(encoding="utf-8"))
+              except tomllib.TOMLDecodeError as exc:
+                  print(f"protected-verify: malformed profile TOML '{pfile}': {exc}", file=sys.stderr)
+                  sys.exit(1)
+              if "profile" in pdoc:
+                  pid = pdoc["profile"]
+                  if not isinstance(pid, str) or not PROFILE_REF_RE.fullmatch(pid):
+                      print(f"protected-verify: invalid profile id {pid!r} in '{pfile}' (must match <name>@<N>)", file=sys.stderr)
+                      sys.exit(1)
+              if "extends" in pdoc:
+                  exts = pdoc["extends"]
+                  if not isinstance(exts, list) or any(not isinstance(x, str) or not PROFILE_REF_RE.fullmatch(x) for x in exts):
+                      print(f"protected-verify: invalid profile extends reference in '{pfile}' (each entry must match <name>@<N>)", file=sys.stderr)
+                      sys.exit(1)
+
+          # Segregate event receipts: stage all regular non-symlink evidence files from
+          # _artifacts/events preserving relative paths (*.jsonl, *.meta.json, *.security.json,
+          # *.formal.json, *.model.json, *.sim.json, *.bundle.json, etc.) EXCEPT detached
+          # signature envelopes (*.sig.json), so owner approvals remain strictly confined to
+          # _head/.drift/signatures.
+          if not os.path.lexists(raw_events_root) or os.path.islink(raw_events_root) or not stat.S_ISDIR(os.lstat(raw_events_root).st_mode):
+              print(f"protected-verify: invalid proof events directory '{raw_events_root}'", file=sys.stderr)
+              sys.exit(1)
+          raw_events_resolved = raw_events_root.resolve()
+          if segregated_events.exists():
+              shutil.rmtree(segregated_events)
+          segregated_events.mkdir(parents=True, exist_ok=True)
+          for dirpath, dirnames, filenames in os.walk(raw_events_root, followlinks=False):
+              dp = pathlib.Path(dirpath)
+              for dname in list(dirnames):
+                  dpath = dp / dname
+                  dst_st = os.lstat(dpath)
+                  if stat.S_ISLNK(dst_st.st_mode) or not stat.S_ISDIR(dst_st.st_mode):
+                      print(f"protected-verify: refusing symlink or non-directory in proof events: {dpath}", file=sys.stderr)
+                      sys.exit(1)
+              for fname in filenames:
+                  src = dp / fname
+                  st = os.lstat(src)
+                  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                      print(f"protected-verify: refusing non-regular file in proof events: {src}", file=sys.stderr)
+                      sys.exit(1)
+                  if raw_events_resolved not in src.resolve().parents:
+                      print(f"protected-verify: proof event entry escapes artifacts root: {src}", file=sys.stderr)
+                      sys.exit(1)
+                  if not fname.endswith(".sig.json"):
+                      rel = src.relative_to(raw_events_root)
+                      dst = segregated_events / rel
+                      dst.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(src, dst)
+          PY
+
+          verify_time="$(date -u +%Y%m%d%H%M%SZ)"
+          echo "protected-verify: verify_time=${verify_time}" >&2
+
+          verify_args=(
+            _head/.drift/contracts
+            --config _base/.drift/config.toml
+            --profiles _head/.drift/profiles
+            --trust-root _base/ci/allowed_signers
+            --signatures _head/.drift/signatures
+            --verify-time "$verify_time"
+            --events _work/events-only
+            --json
+          )
+
+          set +e
+          python3 -B _base/verifier/drift_verify.py "${verify_args[@]}" > _work/drift-verdict.json
+          gate_rc=$?
+          set -e
+
+          if [ -s _work/drift-verdict.json ]; then
+            python3 -B _base/verifier/drift_sarif.py \
+              --input _work/drift-verdict.json \
+              --sarif _work/drift-gate.sarif \
+              --summary "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          exit "$gate_rc"
+
+      - name: Acquire provenance-verified base-SHA JUnit baseline and run ratchet (optional)
+        # Base-SHA JUnit baseline provenance hygiene:
+        # - A dedicated default-branch `push` workflow (default `junit-baseline.yml`,
+        #   overridable via `vars.DRIFT_JUNIT_BASELINE_WORKFLOW`) must upload the
+        #   baseline artifact per matrix leg, e.g. `junit-baseline-${{ github.sha }}-linux-x64`.
+        # - This step resolves the exact successful `push` workflow run on the
+        #   protected base branch for `base.sha` in this repository, then fetches
+        #   the exact matrix artifact FROM THAT RUN ID (rejecting missing,
+        #   ambiguous, or API-errored matches; never falling back to head).
+        # - Waivers are loaded strictly from _base/ci/junit-waivers.json.
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+          BASELINE_WORKFLOW: ${{ vars.DRIFT_JUNIT_BASELINE_WORKFLOW || 'junit-baseline.yml' }}
+          MATRIX_LEG: linux-x64
+        run: |
+          set -euo pipefail
+          mkdir -p _artifacts/junit-base _work
+
+          python3 -B - _work/junit-base.zip <<'PY'
+          import json, os, pathlib, subprocess, sys, urllib.parse
+
+          repo = os.environ["REPO"]
+          base_sha = os.environ["BASE_SHA"]
+          base_branch = os.environ["BASE_BRANCH"]
+          workflow = os.environ["BASELINE_WORKFLOW"]
+          matrix_leg = os.environ["MATRIX_LEG"]
+          artifact_name = f"junit-baseline-{base_sha}-{matrix_leg}"
+          out_zip = pathlib.Path(sys.argv[1])
+
+          def gh_api_json(endpoint: str) -> dict:
+              proc = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True)
+              if proc.returncode != 0:
+                  raise SystemExit(f"drift-junit-ratchet: gh api failed for {endpoint}: {proc.stderr.strip() or proc.stdout.strip()}")
+              return json.loads(proc.stdout)
+
+          def gh_api_list(base_endpoint: str, key: str) -> list[dict]:
+              sep = "&" if "?" in base_endpoint else "?"
+              items: list[dict] = []
+              page = 1
+              while True:
+                  doc = gh_api_json(f"{base_endpoint}{sep}per_page=100&page={page}")
+                  batch = doc.get(key)
+                  if not isinstance(batch, list):
+                      raise SystemExit(f"drift-junit-ratchet: malformed response for {base_endpoint} (missing list '{key}')")
+                  items.extend(batch)
+                  if len(batch) < 100:
+                      break
+                  page += 1
+              return items
+
+          qs = urllib.parse.urlencode({
+              "event": "push",
+              "branch": base_branch,
+              "head_sha": base_sha,
+              "status": "completed",
+          })
+          all_runs = gh_api_list(f"repos/{repo}/actions/workflows/{urllib.parse.quote(workflow, safe='')}/runs?{qs}", "workflow_runs")
+          matching_runs = []
+          for r in all_runs:
+              if not isinstance(r, dict):
+                  raise SystemExit("drift-junit-ratchet: malformed workflow run record (expected object); failing closed")
+              head_repo = r.get("head_repository")
+              run_id_val = r.get("id")
+              head_sha_val = r.get("head_sha")
+              if (
+                  not isinstance(run_id_val, int)
+                  or isinstance(run_id_val, bool)
+                  or not isinstance(head_sha_val, str)
+                  or not head_sha_val
+                  or not isinstance(head_repo, dict)
+                  or not isinstance(head_repo.get("full_name"), str)
+                  or not isinstance(r.get("event"), str)
+                  or not isinstance(r.get("head_branch"), str)
+                  or not isinstance(r.get("conclusion"), str)
+              ):
+                  raise SystemExit(
+                      f"drift-junit-ratchet: workflow run record is missing required provenance fields; failing closed"
+                  )
+              if (
+                  head_sha_val == base_sha
+                  and r["event"] == "push"
+                  and r["head_branch"] == base_branch
+                  and r["conclusion"] == "success"
+                  and head_repo["full_name"] == repo
+              ):
+                  matching_runs.append(r)
+          if len(matching_runs) != 1:
+              raise SystemExit(
+                  f"drift-junit-ratchet: expected exactly 1 successful push run of '{workflow}' on {repo}@{base_branch} ({base_sha}), found {len(matching_runs)}; failing closed"
+              )
+
+          run_id = matching_runs[0]["id"]
+          art_qs = urllib.parse.urlencode({"name": artifact_name})
+          all_arts = gh_api_list(f"repos/{repo}/actions/runs/{run_id}/artifacts?{art_qs}", "artifacts")
+          matching_arts = []
+          for a in all_arts:
+              if not isinstance(a, dict):
+                  raise SystemExit(f"drift-junit-ratchet: malformed artifact record on baseline run {run_id}; failing closed")
+              art_id_val = a.get("id")
+              art_name_val = a.get("name")
+              expired_val = a.get("expired")
+              if (
+                  not isinstance(art_id_val, int)
+                  or isinstance(art_id_val, bool)
+                  or not isinstance(art_name_val, str)
+                  or not art_name_val
+                  or not isinstance(expired_val, bool)
+              ):
+                  raise SystemExit(
+                      f"drift-junit-ratchet: artifact record on baseline run {run_id} is missing required provenance fields; failing closed"
+                  )
+              if art_name_val == artifact_name and not expired_val:
+                  matching_arts.append(a)
+          if len(matching_arts) != 1:
+              raise SystemExit(
+                  f"drift-junit-ratchet: expected exactly 1 non-expired artifact '{artifact_name}' on baseline run {run_id}, found {len(matching_arts)}; failing closed"
+              )
+
+          art_id = matching_arts[0]["id"]
+          dl = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{art_id}/zip"], capture_output=True)
+          if dl.returncode != 0:
+              raise SystemExit(
+                  f"drift-junit-ratchet: failed to download artifact {art_id} from baseline run {run_id}: {dl.stderr.decode('utf-8', 'replace').strip()}"
+              )
+          out_zip.write_bytes(dl.stdout)
+          PY
+
+          python3 -B - _work/junit-base.zip _artifacts/junit-base <<'PY'
+          import pathlib, sys, zipfile
+          dst_root = pathlib.Path(sys.argv[2]).resolve()
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  rel = pathlib.PurePosixPath(info.filename)
+                  if rel.is_absolute() or ".." in rel.parts or not rel.name.endswith(".xml"):
+                      raise SystemExit(f"unsafe or non-XML entry in baseline archive: {info.filename}")
+                  out_path = (dst_root / pathlib.Path(*rel.parts)).resolve()
+                  if dst_root not in out_path.parents:
+                      raise SystemExit(f"archive path escapes destination: {info.filename}")
+                  out_path.parent.mkdir(parents=True, exist_ok=True)
+                  out_path.write_bytes(zf.read(info))
+          PY
+
+          ratchet_args=(
+            --base _artifacts/junit-base
+            --head _artifacts/junit-head
+            --sarif _work/junit-ratchet.sarif
+            --summary "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          )
+          if [ -f "_base/ci/junit-waivers.json" ]; then
+            ratchet_args+=(--waivers _base/ci/junit-waivers.json)
+          fi
+          python3 -B _base/verifier/drift_junit_ratchet.py "${ratchet_args[@]}"
+
+      - name: Upload DRIFT SARIF report (opt-in; requires Code Scanning)
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_UPLOAD_SARIF == 'true' && hashFiles('_work/drift-gate.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47 # v3.28.18
+        with:
+          sarif_file: _work/drift-gate.sarif
+          category: drift-protected-gate
+
+      - name: Upload JUnit Ratchet SARIF report (opt-in; requires Code Scanning)
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_UPLOAD_SARIF == 'true' && hashFiles('_work/junit-ratchet.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47 # v3.28.18
+        with:
+          sarif_file: _work/junit-ratchet.sarif
+          category: drift-junit-ratchet

@@ -228,12 +228,13 @@ def load_proof_events_impl(
 
         line_count = 0
         unev_tokens = unev_by_shard.get(sf, ())
-        for idx, raw_line in enumerate(raw.decode("utf-8").split("\n"), 1):
-            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-            if not line.strip():
+        for idx, raw_bytes in enumerate(raw.split(b"\n"), 1):
+            if raw_bytes.endswith(b"\r"):
+                raw_bytes = raw_bytes[:-1]
+            if not raw_bytes.strip():
                 continue
             try:
-                ev = validate_event_line_impl(line)
+                ev = validate_event_line_impl(raw_bytes.decode("utf-8"))
             except Exception as exc:
                 errors.append(f"events:{sf.name}:{idx}: DR-E701 {exc}")
                 continue

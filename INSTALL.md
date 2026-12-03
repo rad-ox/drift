@@ -4,7 +4,7 @@
 
 DRIFT is one command, `drift`, plus optional parts: an agent skill, a JUnit /
 Scala MUnit bridge and Maven plugin for JVM projects, and zero-dependency
-bridges for JavaScript (`drift.mjs`), Python (`drift.py`), Rust (`drift_rust`),
+bridges for JavaScript (`drift.mjs`), Python (`drift.py`), Go (`bridges/go`), Rust (`drift_rust`),
 V (`drift_v`), C++20 (`drift_cpp.hpp`), C# (`Drift.cs`), GDScript (`drift.gd`),
 PHP (`Drift.php`), COBOL (`drift_cobol.py`), and legacy JUnit 4 (`DriftJUnit4.java`).
 The installer puts all of them in your user account. It
@@ -16,8 +16,8 @@ a clone without local binaries downloads the matching release archive.
 
 | | Ubuntu and other Linux | macOS (Apple Silicon & Intel) | Windows 10 and 11 |
 |---|---|---|---|
-| You receive | `drift-0.12.2-linux-x64.tar.gz` | `drift-0.12.2-macos-arm64.tar.gz` or `drift-0.12.2-macos-x64.tar.gz` | `drift-0.12.2-windows-x64.zip` |
-| Install | `tar -xzf drift-0.12.2-linux-x64.tar.gz`<br>`./drift-0.12.2-linux-x64/install.sh` | `tar -xzf drift-0.12.2-macos-arm64.tar.gz`<br>`./drift-0.12.2-macos-arm64/install.sh` | Extract the zip, double-click `install.cmd` |
+| You receive | `drift-0.13.1-linux-x64.tar.gz` | `drift-0.13.1-macos-arm64.tar.gz` or `drift-0.13.1-macos-x64.tar.gz` | `drift-0.13.1-windows-x64.zip` |
+| Install | `tar -xzf drift-0.13.1-linux-x64.tar.gz`<br>`./drift-0.13.1-linux-x64/install.sh` | `tar -xzf drift-0.13.1-macos-arm64.tar.gz`<br>`./drift-0.13.1-macos-arm64/install.sh` | Extract the zip, double-click `install.cmd` |
 | Check | `drift version` | `drift version` | `drift version` in a new terminal |
 | Remove | `~/.local/share/drift/install.sh --uninstall` | `~/.local/share/drift/install.sh --uninstall` | Settings › Apps › DRIFT › Uninstall |
 
@@ -51,21 +51,21 @@ channel.
    sha256sum --ignore-missing -c SHA256SUMS
    ```
 
-   You should see `drift-0.12.2-linux-x64.tar.gz: OK`. Anything else means a
+   You should see `drift-0.13.1-linux-x64.tar.gz: OK`. Anything else means a
    damaged or different file: ask for it again. (If you received only the
    `.tar.gz`, step 2 verifies the internal `SHA256SUMS` inside the archive.)
 2. Extract and install:
 
    ```bash
-   tar -xzf drift-0.12.2-linux-x64.tar.gz
-   (cd drift-0.12.2-linux-x64 && sha256sum -c SHA256SUMS)
-   ./drift-0.12.2-linux-x64/install.sh
+   tar -xzf drift-0.13.1-linux-x64.tar.gz
+   (cd drift-0.13.1-linux-x64 && sha256sum -c SHA256SUMS)
+   ./drift-0.13.1-linux-x64/install.sh
    ```
 
    Every step prints `✓`. A line with `!` tells you what to do next, for
    example `~/.local/bin enters PATH at your next login; in this terminal
    run: . ~/.profile`.
-3. Check: `drift version` prints `drift 0.12.2 (schema 0.3, digest dr2, build <id>)`,
+3. Check: `drift version` prints `drift 0.13.1 (schema 0.3, digest dr2, build <id>)`,
    where `<id>` names the source the package was built from (the build field
    is omitted when unknown). Contracts and profiles use schema **`0.3`**
    with independent `dr2b` / `dr2a` seals (`.drift/config.toml` seals with `dr1`); see the [guide](GUIDE.md).
@@ -78,7 +78,7 @@ You can delete the extracted folder afterwards.
    PowerShell there and check the download:
 
    ```powershell
-   (Get-FileHash .\drift-0.12.2-windows-x64.zip).Hash -eq (-split (Select-String windows-x64 .\SHA256SUMS).Line)[0]
+   (Get-FileHash .\drift-0.13.1-windows-x64.zip).Hash -eq (-split (Select-String windows-x64 .\SHA256SUMS).Line)[0]
    ```
 
    You should see `True`. (The extracted folder also includes an internal
@@ -103,8 +103,8 @@ Apps. You can delete the extracted folder afterwards.
 | JS and Python bridges | `~/.local/share/drift/bridges/drift.mjs`, `drift.py` | `%LOCALAPPDATA%\Programs\drift\bridges\drift.mjs`, `drift.py` |
 | Agent skill | `~/.copilot/skills/drift/` (and `~/.agents/skills/` when present or with `--hooks`) | `%USERPROFILE%\.copilot\skills\drift\` (and `%USERPROFILE%\.agents\skills\`) |
 | Agent hooks (opt-in) | `~/.pi/agent/extensions/drift.ts`, `~/.copilot/hooks/drift.json`, `~/.codex/hooks.json`, `~/.claude/settings.json` | `%USERPROFILE%\.pi\agent\extensions\drift.ts`, `%USERPROFILE%\.copilot\hooks\drift.json` |
-| JUnit bridge | `~/.m2/repository/io/github/rad-ox/drift-junit/0.12.2/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-junit\0.12.2\` |
-| Maven plugin | `~/.m2/repository/io/github/rad-ox/drift-maven-plugin/0.12.2/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-maven-plugin\0.12.2\` |
+| JUnit bridge | `~/.m2/repository/io/github/rad-ox/drift-junit/0.13.1/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-junit\0.13.1\` |
+| Maven plugin | `~/.m2/repository/io/github/rad-ox/drift-maven-plugin/0.13.1/` | `%USERPROFILE%\.m2\repository\io\github\rad-ox\drift-maven-plugin\0.13.1\` |
 | Settings changed | none: the installer only prints a PATH hint | user PATH and an entry in Settings › Apps |
 
 If `~/.m2/settings.xml` sets `<localRepository>`, the bridge and the plugin
@@ -149,12 +149,13 @@ The POSIX component requires Python 3; Windows uses its native PowerShell.
 
 ## First steps
 
-The installer leaves a small example next to this guide:
+The installer leaves a small example next to this guide (plus a runnable live HTTP Hello Gate in `example/hello-js`):
 
 ```bash
 drift check ~/.local/share/drift/example/.drift                                    # prints: ok: 3 file(s)
 drift review ~/.local/share/drift/example/.drift --brief                           # deterministic review packet
 drift show ~/.local/share/drift/example/.drift/contracts/item-get.toml --as json   # resolved view for tests
+cp -R ~/.local/share/drift/example/hello-js /tmp/hello-js && (cd /tmp/hello-js && drift run --events ./ev --gate -- node --test)
 drift help
 drift explain DR-E601
 ```
@@ -172,7 +173,7 @@ installed skill explains how to tag tests, in `references/jvm-bridge.md`.
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.12.2</version>
+  <version>0.13.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -181,7 +182,7 @@ installed skill explains how to tag tests, in `references/jvm-bridge.md`.
 <plugin>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-maven-plugin</artifactId>
-  <version>0.12.2</version>
+  <version>0.13.1</version>
   <executions>
     <execution>
       <goals>
@@ -206,7 +207,7 @@ from the local Maven repository in `build.sbt`:
 ```scala
 scalaVersion := "3.9.0"
 resolvers += Resolver.mavenLocal
-libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.12.2" % Test
+libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.13.1" % Test
 Test / fork := true
 Test / javaOptions ++= Seq(
   s"-Ddrift.resolved=${baseDirectory.value}/target/drift/resolved",
@@ -254,16 +255,29 @@ splits it at the dot.
 
 The installer places the zero-dependency JavaScript and Python 3 bridges in
 `~/.local/share/drift/bridges/` on Linux and
-`%LOCALAPPDATA%\Programs\drift\bridges\` on Windows (also at `bridges/drift.mjs`
-and `bridges/drift.py` inside the extracted package). Copy the bridge for your
-runtime into your project's test folder (for example `test/drift.mjs` or
-`tests/drift.py`), or add the `bridges` folder to `NODE_PATH` / `PYTHONPATH`.
+`%LOCALAPPDATA%\Programs\drift\bridges\` on Windows (also at `bridges/drift.mjs`,
+`bridges/drift-bridge-0.13.1.tgz`, and `bridges/drift.py` inside the extracted
+package). Never copy `drift.mjs` or `drift.py` alone without their sibling
+modules:
+- **JavaScript / TypeScript**: install from npm with `npm i -D @rad-ox/drift-bridge`,
+  or for offline repositories copy `bridges/drift-bridge-0.13.1.tgz` into your
+  repository's `vendor/` folder and run `npm install -D ./vendor/drift-bridge-0.13.1.tgz`
+  so `package-lock.json` stays portable across clones and offline CI (`npm ci --offline`),
+  or import directly from `~/.local/share/drift/bridges/drift.mjs` in local throwaway
+  checks (Node ESM ignores `NODE_PATH`).
+- **Python 3**: install the standalone MIT test bridge from PyPI with
+  `pip install drift-bridge` (supports `from drift_bridge import run_drift_case`
+  and `import drift`), or for offline checkouts pass
+  `PYTHONPATH="$HOME/.local/share/drift/bridges"` (on Windows PowerShell:
+  `$env:PYTHONPATH = "$env:LOCALAPPDATA\Programs\drift\bridges"`). For
+  zero-binary CI proof verification without the native CLI, install
+  `pip install drift-verify`.
 
 In **JavaScript / TypeScript** (`node --test`, Vitest or Jest):
 
 ```js
 import { test } from 'node:test';
-import { runDriftCase } from './drift.mjs';
+import { runDriftCase } from '@rad-ox/drift-bridge';
 
 test('returns item', async (t) => {
   await runDriftCase({ contract: 'item-get', t, cases: ['found'], level: 'http' }, async (d) => {
@@ -276,17 +290,17 @@ test('returns item', async (t) => {
 Under Vitest or Jest, pass `test: 'ItemTest#returns_item'` instead of the
 `node:test` context `t`.
 
-In **Python 3** (`pytest` or `python3 -m unittest`):
+In **Python 3** (`pytest` or `python3 -m unittest`, via `pip install drift-bridge` or offline `PYTHONPATH`):
 
 ```python
-import drift
+from drift import run_drift_case  # or: from drift_bridge import run_drift_case (PyPI wheel)
 
 def test_found():
     def verify(d):
         res = send(d.when("found", "request"))
         d.check("found", {"status": res.status, "name": res.name})
 
-    drift.run_drift_case(
+    run_drift_case(
         contract="item-get",
         test="test_items.py#test_found",
         cases=["found"],
@@ -353,11 +367,11 @@ and `skill\drift` to `%USERPROFILE%\.copilot\skills\drift` by hand.
 **Windows asks whether to run `install.cmd`, or blocks `drift.exe`.** The
 files are not signed and came from another computer. Choose **Run**; to avoid
 the question, unblock the zip before extracting it: right-click › Properties ›
-Unblock, or `Unblock-File .\drift-0.12.2-windows-x64.zip`. If company rules
+Unblock, or `Unblock-File .\drift-0.13.1-windows-x64.zip`. If company rules
 block programs in `%LOCALAPPDATA%`, install with `-Prefix` into an allowed
 folder or ask IT.
 
-**Maven: `Could not find artifact io.github.rad-ox:drift-junit:jar:0.12.2`** (or
+**Maven: `Could not find artifact io.github.rad-ox:drift-junit:jar:0.13.1`** (or
 `drift-maven-plugin`). Maven uses a different local repository than the
 installer did, for example through `-Dmaven.repo.local` or a settings file in
 another place. Run the installer again with `--maven-repo DIR` or
@@ -383,4 +397,4 @@ its proxy in `~/.m2/settings.xml`.
 
 **macOS Gatekeeper quarantine.** If macOS blocks the unsigned binary downloaded
 from a browser, clear the quarantine attribute on the extracted folder before
-running `install.sh`: `xattr -dr com.apple.quarantine ./drift-0.12.2-macos-*`.
+running `install.sh`: `xattr -dr com.apple.quarantine ./drift-0.13.1-macos-*`.

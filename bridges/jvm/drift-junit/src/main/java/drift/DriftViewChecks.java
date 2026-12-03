@@ -3,11 +3,13 @@ package drift;
 import static java.util.Collections.*;
 import java.util.*;
 import java.util.function.*;
+import java.util.regex.Pattern;
 import static drift.Json.*;
 
 final class DriftViewChecks {
-    private static final java.util.regex.Pattern COMPARATIVE_BASELINE_PATTERN =
-            java.util.regex.Pattern.compile("^(?:invariato|unchanged|same|nessuna variazione|[+-]\\s*\\d).*");
+    private static final Pattern COMPARATIVE_BASELINE_PATTERN =
+            Pattern.compile("^(?:invariato|unchanged|same|nessuna variazione|[+-]\\s*\\d).*");
+    private static final PointerLookup MISS = new PointerLookup(false, null);
     private static final Set<String> NON_VERIFIED_OP_STATES = Set.of(
             "prepared", "accepted", "queued", "running", "in_progress",
             "partial_failure", "cancellation_requested", "unknown");
@@ -34,89 +36,49 @@ final class DriftViewChecks {
     private static boolean isF(Object v) { return Boolean.FALSE.equals(v); }
 
     private static int lengthOfValue(Object v) {
-        if (v instanceof String s) {
-            return s.codePointCount(0, s.length());
-        }
-        if (v instanceof List<?> l) {
-            return l.size();
-        }
-        if (v instanceof Map<?, ?> m) {
-            return m.size();
-        }
-        return -1;
+        return v instanceof String s ? s.codePointCount(0, s.length()) : v instanceof List<?> l ? l.size() : v instanceof Map<?, ?> m ? m.size() : -1;
     }
 
-    static Json.PointerLookup resolvePeer(Object payload, Map<String, String> proj, Object rawRef) {
-        return resolvePeer(null, payload, proj, rawRef);
-    }
+    static PointerLookup resolvePeer(Object payload, Map<String, String> proj, Object rawRef) { return resolvePeer(null, payload, proj, rawRef, false); }
+    static PointerLookup resolvePeer(Drift.Case c, Object payload, Map<String, String> proj, Object rawRef) { return resolvePeer(c, payload, proj, rawRef, false); }
 
-    static Json.PointerLookup resolvePeer(Drift.Case c, Object payload, Map<String, String> proj, Object rawRef) {
-        return resolvePeer(c, payload, proj, rawRef, false);
-    }
-
-    static Json.PointerLookup resolvePeer(Drift.Case c, Object payload, Map<String, String> proj, Object rawRef, boolean barePeer) {
-        if (!(rawRef instanceof String rawStr) || rawStr.isBlank()) {
-            return new Json.PointerLookup(false, null);
-        }
+    static PointerLookup resolvePeer(Drift.Case c, Object payload, Map<String, String> proj, Object rawRef, boolean barePeer) {
+        if (!(rawRef instanceof String rawStr) || rawStr.isBlank()) return MISS;
         String ref = rawStr.trim();
         if (ref.startsWith("when.")) {
             String wk = ref.substring(5);
-            if (wk.isEmpty()) return new Json.PointerLookup(false, null);
+            if (wk.isEmpty()) return MISS;
             if (payload instanceof Map<?, ?> pm) {
-                if (pm.containsKey(ref)) return new Json.PointerLookup(true, pm.get(ref));
-                if (pm.get("when") instanceof Map<?, ?> wm) {
-                    return wm.containsKey(wk) ? new Json.PointerLookup(true, wm.get(wk)) : new Json.PointerLookup(false, null);
-                }
-                if (pm.get("before") instanceof Map<?, ?> bm) {
-                    return bm.containsKey(wk) ? new Json.PointerLookup(true, bm.get(wk)) : new Json.PointerLookup(false, null);
-                }
+                if (pm.containsKey(ref)) return new PointerLookup(true, pm.get(ref));
+                if (pm.get("when") instanceof Map<?, ?> wm) return wm.containsKey(wk) ? new PointerLookup(true, wm.get(wk)) : MISS;
+                if (pm.get("before") instanceof Map<?, ?> bm) return bm.containsKey(wk) ? new PointerLookup(true, bm.get(wk)) : MISS;
             }
             if (c != null) {
                 Object wv = c.whenRaw().get(wk);
                 if (wv instanceof Map<?, ?> wm) {
-                    if (wm.containsKey("eq") && !wm.containsKey("peer") && !wm.containsKey("eq_field")) {
-                        return new Json.PointerLookup(true, wm.get("eq"));
-                    }
-                } else if (wv != null) {
-                    return new Json.PointerLookup(true, wv);
-                }
+                    if (wm.containsKey("eq") && !wm.containsKey("peer") && !wm.containsKey("eq_field")) return new PointerLookup(true, wm.get("eq"));
+                } else if (wv != null) return new PointerLookup(true, wv);
             }
-            return new Json.PointerLookup(false, null);
+            return MISS;
         }
-        String effRef = ref.startsWith("then.") ? ref.substring(5) : ref;
-        if (effRef.isEmpty()) return new Json.PointerLookup(false, null);
-        if (effRef.startsWith("/")) {
-            return readJsonPointer(payload, effRef, barePeer);
-        }
-        if (proj != null && proj.containsKey(effRef)) {
-            return readJsonPointer(payload, proj.get(effRef), barePeer);
-        }
+        String eff = ref.startsWith("then.") ? ref.substring(5) : ref;
+        if (eff.isEmpty()) return MISS;
+        if (eff.startsWith("/")) return readJsonPointer(payload, eff, barePeer);
+        if (proj != null && proj.containsKey(eff)) return readJsonPointer(payload, proj.get(eff), barePeer);
         if (payload instanceof Map<?, ?> m) {
-            if (m.containsKey(effRef)) return new Json.PointerLookup(true, m.get(effRef));
-            if (m.containsKey(ref)) return new Json.PointerLookup(true, m.get(ref));
+            if (m.containsKey(eff)) return new PointerLookup(true, m.get(eff));
+            if (m.containsKey(ref)) return new PointerLookup(true, m.get(ref));
         }
-        return new Json.PointerLookup(false, null);
+        return MISS;
     }
 
-    static boolean checkRelationalConstraint(
-            Drift.Case c,
-            String key,
-            Object expected,
-            Object actual,
-            Object payload,
-            Map<String, String> proj) {
-        if (!(expected instanceof Map<?, ?> rawExp) || rawExp.isEmpty()) {
-            return false;
-        }
-        for (Object rk : rawExp.keySet()) {
-            if (!(rk instanceof String s) || !RELATIONAL_KEYS.contains(s)) {
-                return false;
-            }
-        }
-        Map<String, Object> exp = Json.desugar03Rel(rawExp);
+    static boolean checkRelationalConstraint(Drift.Case c, String key, Object expected, Object actual, Object payload, Map<String, String> proj) {
+        if (!(expected instanceof Map<?, ?> rawExp) || rawExp.isEmpty()) return false;
+        for (Object rk : rawExp.keySet()) if (!(rk instanceof String s) || !RELATIONAL_KEYS.contains(s)) return false;
+        Map<String, Object> exp = desugar03Rel(rawExp);
         if (rawExp.containsKey("convert_from")) {
-            Map<?, ?> context = payload instanceof Map<?, ?> pm && pm.containsKey("units") ? pm : Drift.view(c.contract());
-            Json.scaleConstraint03(exp, rawExp.get("convert_from"), context, key);
+            Map<?, ?> ctx = payload instanceof Map<?, ?> pm && pm.containsKey("units") ? pm : Drift.view(c.contract());
+            scaleConstraint03(exp, rawExp.get("convert_from"), ctx, key);
         }
         return checkDesugaredRel(c, key, exp, actual, payload, proj, false);
     }
@@ -125,17 +87,15 @@ final class DriftViewChecks {
         return evalPlanCase(c, pc, payload, thenProj, null, null);
     }
 
-    static boolean evalPlanCase(Drift.Case c, Map<?, ?> pc, Object payload, Map<String, String> thenProj, Map<String, ? extends java.util.function.Consumer<Object>> checks, Map<String, Object> mutRel) {
+    static boolean evalPlanCase(Drift.Case c, Map<?, ?> pc, Object payload, Map<String, String> thenProj, Map<String, ? extends Consumer<Object>> checks, Map<String, Object> mutRel) {
         if (!(pc.get("clauses") instanceof List<?> clauses)) return false;
         String pfx = c.contract() + "." + c.id();
         for (Object item : clauses) {
             if (!(item instanceof Map<?, ?> cl)) continue;
-            String pred = cl.get("pred") instanceof String s ? s : "";
-            String clName = cl.get("clause") instanceof String s ? s : "";
+            String pred = cl.get("pred") instanceof String s ? s : "", clName = cl.get("clause") instanceof String s ? s : "";
             Object rawRel = mutRel != null && mutRel.containsKey(clName) ? mutRel.get(clName) : cl.get("rel");
-            if (!(rawRel instanceof Map<?, ?> exp))
-                throw fail(pfx + ": missing precompiled rel in drift.bridge-plan/2 clause \"" + pred + "\"");
-            java.util.function.Consumer<Object> custom = checks == null ? null : checks.get(pred);
+            if (!(rawRel instanceof Map<?, ?> exp)) throw fail(pfx + ": missing precompiled rel in drift.bridge-plan/2 clause \"" + pred + "\"");
+            Consumer<Object> custom = checks == null ? null : checks.get(pred);
             if (custom != null && clName.startsWith("then.")) {
                 Drift.mark(c.contract(), c.id(), pred);
                 custom.accept(exp.size() == 1 && exp.containsKey("eq") ? exp.get("eq") : exp);
@@ -145,22 +105,18 @@ final class DriftViewChecks {
             String ptr = cl.get("pointer") instanceof String ps && !ps.isEmpty() ? ps : defPtr;
             Map<String, String> pPtrs = new LinkedHashMap<>();
             if (cl.get("peer_pointers") instanceof Map<?, ?> pp) {
-                for (Map.Entry<?, ?> pe : pp.entrySet()) {
-                    String pk = String.valueOf(pe.getKey()), pv = String.valueOf(pe.getValue());
-                    pPtrs.put(pk, pv);
-                    if (pk.startsWith("then.")) pPtrs.put(pk.substring(5), pv);
-                }
+                pp.forEach((k, v) -> { String pk = String.valueOf(k), pv = String.valueOf(v); pPtrs.put(pk, pv); if (pk.startsWith("then.")) pPtrs.put(pk.substring(5), pv); });
             }
             Object actual;
             if ((exp.containsKey("allowed_keys") || exp.containsKey("forbid_keys")) && !thenProj.containsKey(pred) && ptr.equals(defPtr)) {
                 actual = payload instanceof Map<?, ?> pm && pm.containsKey(pred) ? pm.get(pred) : payload;
             } else {
-                Json.PointerLookup rd = readJsonPointer(payload, ptr, true);
+                PointerLookup rd = readJsonPointer(payload, ptr, true);
                 if (!rd.found()) throw fail(pfx + ": missing projected path \"" + ptr + "\" for then." + pred);
                 actual = rd.value();
             }
             checkDesugaredRel(c, pred, exp, actual, payload, pPtrs, true);
-            if (cl.get("clause") instanceof String cn && cn.startsWith("then.")) Drift.mark(c.contract(), c.id(), pred);
+            if (clName.startsWith("then.")) Drift.mark(c.contract(), c.id(), pred);
         }
         return true;
     }

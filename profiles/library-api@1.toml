@@ -1,0 +1,10 @@
+drift = "0.3"
+profile = "library-api@1"
+
+[schema.when]
+input = { type = "any" }
+options = { type = "map" }
+
+[schema.then]
+output = { type = "any", ptr = "/output" }
+error = { type = "string", ptr = "/error" }

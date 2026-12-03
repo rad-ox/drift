@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -127,31 +128,45 @@ def verify_tool_pin_cli_core(argv: list[str], parse_lock_fn: Any = parse_securit
     return 0
 
 
+_APPR_KEYS = frozenset(("ref", "digest", "by", "at"))
+_DR1_REF_RE = re.compile(r"^dr1:[0-9a-f]{12}$")
+
+
 def verify_config_toml_impl(
     path: Path, dr1_digest_fn: Callable[[Any], str] = dr1_digest, dr1_ref_fn: Callable[[str], str] = dr1_ref,
 ) -> tuple[str, str, dict[str, Any]]:
     if not path.is_file():
         return "missing", "", {}
-    raw = tomllib.loads(path.read_text("utf-8"))
+    try:
+        raw = tomllib.loads(path.read_text("utf-8"))
+    except Exception:
+        return "invalid", "", {}
     if raw.get("drift") != "0.3":
         return "invalid", "", {}
+    has_appr = "approval" in raw
     appr = raw.pop("approval", None)
-    dig = dr1_digest_fn(raw)
+    settings = [v for k, v in raw.items() if k not in ("drift", "kind")]
     pol = raw.get("policy") if isinstance(raw.get("policy"), dict) else {}
-    if pol.get("pack") == "core@1" and (
-        ("patch_scope" in pol and pol["patch_scope"] not in ("optional", "required"))
-        or any(
-            k in pol and not isinstance(pol[k], bool)
-            for k in ("require_signed_approval", "require_observations", "block_redundancy_erosion")
-        )
-    ):
-        return "invalid", "", {}
-    if not validate_config_ext_py(raw, pol):
-        return "invalid", "", {}
-    if not isinstance(appr, dict) or not appr.get("ref"):
+    if raw.get("kind") != "config" or not settings or any(not isinstance(v, dict) for v in settings) or not validate_config_ext_py(raw, pol):
+        return ("invalid" if has_appr else "invalid_absent"), "", {}
+    try:
+        dig = dr1_digest_fn(raw)
+    except Exception:
+        return ("invalid" if has_appr else "invalid_absent"), "", {}
+    if not has_appr:
         return "absent", dig, pol
-    st = "current" if appr["ref"] == dr1_ref_fn(dig) else "stale"
-    return st, dig, (pol if st == "current" else {})
+    if not isinstance(appr, dict):
+        return "invalid", dig, {}
+    has_ref, has_dig = "ref" in appr, "digest" in appr
+    ref_v, dig_v = appr.get("ref"), appr.get("digest")
+    ref_ok = isinstance(ref_v, str) and bool(_DR1_REF_RE.fullmatch(ref_v))
+    dig_ok = isinstance(dig_v, str) and bool(dig_v.strip())
+    if (has_ref and ref_ok and ref_v != dr1_ref_fn(dig)) or (not has_ref and has_dig and dig_ok and dig_v != dig):
+        return "stale", dig, {}
+    by_v, at_v = appr.get("by"), appr.get("at")
+    if any(k not in _APPR_KEYS for k in appr) or (has_ref == has_dig) or (has_ref and not ref_ok) or (has_dig and not dig_ok) or not isinstance(by_v, str) or not by_v.strip() or not isinstance(at_v, datetime.datetime) or at_v.tzinfo is None:
+        return "invalid", dig, {}
+    return "current", dig, pol
 
 
 def strip_outside_digest_impl(cases: Any, decs: Any, is_prose_fn: Callable[[str], bool]) -> None:

@@ -1,0 +1,13 @@
+drift = "0.3"
+profile = "java-archunit@1"
+
+[requires]
+proof = "verified"
+
+[schema.when]
+base_package = { type = "string" }
+rule_id = { type = "string" }
+
+[schema.then]
+analyzed_classes = { type = "int", min = 1 }
+violations = { type = "int", min = 0, max = 0 }

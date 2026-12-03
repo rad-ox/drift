@@ -1,0 +1,16 @@
+drift = "0.3"
+kind = "config"
+
+[area]
+owner = "demo-team"
+
+[policy]
+pack = "core@1"
+approvers = ["demo-team"]
+proof = "verified"
+require_observations = true
+
+[approval]
+ref = "dr1:59e9c603fbb5"
+by = "demo-team"
+at = 2026-12-01T00:00:00Z

@@ -27,7 +27,7 @@ try:
 except ImportError:
     _checks = _load_sibling("drift_cobol_checks", "drift_cobol_checks.py")
 
-VERSION = "drift_cobol.py@0.12.2"
+VERSION = "drift_cobol.py@0.13.1"
 BRIDGE_RUNTIME_BASELINE = "cobol-85-batch"
 CAPABILITIES = [
     "predicates", "projections", "forbid_keys", "not_in", "case_frames",
@@ -65,114 +65,105 @@ def require_capabilities(required: list[str]) -> None:
             raise RuntimeError(f"bridge.capability_unsupported:{cap}")
 
 
-def verify_plan_case(
-    plan_doc: dict[str, Any],
-    case_id: str,
-    observed: dict[str, Any],
-    frames: dict[str, dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    pc = plan_doc.get("cases", {}).get(case_id)
-    if not isinstance(pc, dict):
-        raise RuntimeError(f"unknown case {case_id}")
-    read_k: list[str] = []
+_BAD = object()
+
+
+def _s(v, d):
+    if d > 6: return _BAD
+    if v is None or isinstance(v, (bool, int)): return v
+    if isinstance(v, float): return v if v == v and abs(v) != float("inf") else _BAD
+    if isinstance(v, str): return v if len(v) <= 1024 else _BAD
+    if isinstance(v, (list, tuple)):
+        o = [_s(x, d + 1) for x in v]
+        return _BAD if any(x is _BAD for x in o) else o
+    if not isinstance(v, dict): return _BAD
+    o = {}
+    for k in sorted(v):
+        ks = str(k)
+        if d == 0 and ks in ("_frame", "_when_env"): continue
+        y = _s(v[k], d + 1)
+        if y is _BAD: return _BAD
+        o[f"${ks}" if ks.startswith("$") else ks] = y
+    return o
+
+
+def _obs(pc, obs, fr, ef):
+    ks = set()
     for cl in pc.get("clauses", []):
-        pred, ptr = str(cl.get("pred", "")), str(cl.get("pointer", ""))
-        exp = cl.get("rel")
-        if not isinstance(exp, dict):
-            raise RuntimeError(f"missing precompiled rel in drift.bridge-plan/2 clause {pred}")
-        raw_pp = cl.get("peer_pointers") or {}
-        pp = {str(k[5:] if str(k).startswith("then.") else k): str(v) for k, v in raw_pp.items()} | {
-            str(k): str(v) for k, v in raw_pp.items()
-        }
-        we = {
-            str(k[5:] if str(k).startswith("when.") else k): v
-            for k, v in {**(pc.get("when") or {}), **(cl.get("when_peers") or {})}.items()
-        }
-        ok_p, act = _checks.resolve_observed_field(observed, pred, ptr, exp)
-        check_value(pred, act, exp, ok_p, observed, pp, we)
-        if str(cl.get("clause", "")).startswith("then.") and pred not in read_k:
-            read_k.append(pred)
+        if isinstance(cl.get("pred"), str): ks.add(cl["pred"])
+        for p in [cl.get("pointer", ""), *(cl.get("peer_pointers") or {}).values()]:
+            s = str(p or "").split(":/", 1)[-1].lstrip("/").split("/", 1)[0].replace("~1", "/").replace("~0", "~")
+            if s: ks.add(s)
+    pay = _s({k: v for k, v in obs.items() if str(k) in ks}, 0)
+    if pay is _BAD: return None
+    e = {"schema": "drift.observation/1", "outcome": "returned", "payload": pay}
+    if ef:
+        e["frame"] = {"writes": [
+            str(k) for k, o in sorted((fr or {}).items())
+            if (isinstance(o, int) and not isinstance(o, bool) and o > 0)
+            or (isinstance(o, dict) and ((isinstance(o.get("writes"), int) and o["writes"] > 0) or (isinstance(o.get("writes"), list) and o["writes"]) or ("before" in o and "after" in o and not _values_equal(o["before"], o["after"]))))
+        ]}
+    return e if len(json.dumps(e, ensure_ascii=False, separators=(",", ":")).encode()) <= 4096 else None
+
+
+def verify_plan_case(plan_doc, case_id, observed, frames=None):
+    pc = plan_doc.get("cases", {}).get(case_id)
+    if not isinstance(pc, dict): raise RuntimeError(f"unknown case {case_id}")
+    rk = []
+    for cl in pc.get("clauses", []):
+        pred, ptr, exp = str(cl.get("pred", "")), str(cl.get("pointer", "")), cl.get("rel")
+        if not isinstance(exp, dict): raise RuntimeError(f"missing precompiled rel in drift.bridge-plan/2 clause {pred}")
+        rp = cl.get("peer_pointers") or {}
+        pp = {str(k[5:] if str(k).startswith("then.") else k): str(v) for k, v in rp.items()} | {str(k): str(v) for k, v in rp.items()}
+        we = {str(k[5:] if str(k).startswith("when.") else k): v for k, v in {**(pc.get("when") or {}), **(cl.get("when_peers") or {})}.items()}
+        ok, act = _checks.resolve_observed_field(observed, pred, ptr, exp)
+        check_value(pred, act, exp, ok, observed, pp, we)
+        if str(cl.get("clause", "")).startswith("then.") and pred not in rk: rk.append(pred)
     sw = [str(x) for x in plan_doc.get("scope_writes", [])]
-    cw = list(pc.get("permitted_writes", [])) if pc.get("enforces_frame") else None
-    _checks.verify_case_write_frames(sw, cw, frames, read_k)
-    verified = cw is None or all(f"@frame:{r}" in read_k for r in sw)
-    return {"verified": verified, "read": read_k}
+    ef = bool(pc.get("enforces_frame"))
+    cw = list(pc.get("permitted_writes", [])) if ef else None
+    _checks.verify_case_write_frames(sw, cw, frames, rk)
+    ver = cw is None or all(f"@frame:{r}" in rk for r in sw)
+    res = {"verified": ver, "read": rk}
+    if ver and (oe := _obs(pc, observed, frames, ef)) is not None: res["observation"] = oe
+    return res
 
 
-def verify_case_observation(
-    plan_doc: dict[str, Any],
-    case_id: str,
-    observed: dict[str, Any],
-    frames: dict[str, dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    schema = str(plan_doc.get("schema", ""))
-    if schema != "drift.bridge-plan/2":
-        raise RuntimeError(f"unsupported bridge-plan schema {schema!r} (expected drift.bridge-plan/2)")
+def verify_case_observation(plan_doc, case_id, observed, frames=None):
+    s = str(plan_doc.get("schema", ""))
+    if s != "drift.bridge-plan/2": raise RuntimeError(f"unsupported bridge-plan schema {s!r} (expected drift.bridge-plan/2)")
     return verify_plan_case(plan_doc, case_id, observed, frames)
 
 
 verify_case = verify_case_observation
 
 
-def replay_counterexamples(
-    contract_view: dict[str, Any],
-    case_id: str,
-    fixtures: list[dict[str, Any]],
-    runner: Callable[[dict[str, Any]], dict[str, Any]],
-    frames: dict[str, dict[str, Any]] | None = None,
-) -> int:
-    cid, n = contract_view.get("id", ""), 0
+def replay_counterexamples(cv, case_id, fixtures, runner, frames=None):
+    cid, n = cv.get("id", ""), 0
     for fx in fixtures:
         if fx.get("contract") == cid and fx.get("case") == case_id:
-            verify_case_observation(contract_view, case_id, runner(fx.get("witness", {}).get("when", {})), frames)
-            n += 1
+            verify_case_observation(cv, case_id, runner(fx.get("witness", {}).get("when", {})), frames); n += 1
     return n
 
 
-def emit_cobol_proof_shard(
-    events_path: str | Path,
-    cv: dict[str, Any],
-    runs: list[dict[str, Any]],
-    src_in: dict[str, str],
-    env_meta: dict[str, str] | None = None,
-) -> None:
+def emit_cobol_proof_shard(events_path, cv, runs, src_in, env_meta=None):
     p, lines, tests, classes, in_map = Path(events_path), [], [], [], {}
     for r in runs:
-        tid = str(r["test"])
-        tests.append(tid)
+        tid = str(r["test"]); tests.append(tid)
         cls = tid.split("#", 1)[0]
-        if cls not in classes:
-            classes.append(cls)
+        if cls not in classes: classes.append(cls)
         in_map[tid] = dict(src_in)
-        ev: dict[str, Any] = {
-            "contract": cv["id"],
-            "digest": cv["digest"],
-            "cases": list(r["cases"]),
-            "level": r.get("level", "unit"),
-            "test": tid,
-            "outcome": r["outcome"],
-        }
-        if r.get("read"):
-            ev["read"] = list(r["read"])
+        ev = {"contract": cv["id"], "digest": cv["digest"], "cases": list(r["cases"]), "level": r.get("level", "unit"), "test": tid, "outcome": r["outcome"]}
+        if r.get("read"): ev["read"] = list(r["read"])
         if cv.get("drift") == "0.3":
-            ev.update({
-                "schema": "0.3",
-                "capabilities": ["rel-keys-guard/1", "rel-peer-sum/1", "rel-series/1", "rel-tol/1"],
-            })
+            ev.update({"schema": "0.3", "capabilities": ["rel-keys-guard/1", "rel-peer-sum/1", "rel-series/1", "rel-tol/1"]})
+            if ev["outcome"] == "passed":
+                if isinstance(r.get("observations"), dict) and r["observations"]: ev["observations"] = dict(r["observations"])
+                elif isinstance(r.get("observation"), dict) and len(ev["cases"]) == 1: ev["observations"] = {ev["cases"][0]: r["observation"]}
         lines.append(json.dumps(ev, separators=(",", ":")))
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    env = {
-        "toolchain": BRIDGE_RUNTIME_BASELINE,
-        "deps": "copybook-lock-1",
-        "config": "cobc-batch-1",
-        "runner": "drift-cobol",
-        "drift": "0.12.2",
-        "adapter": VERSION,
-        "policy": "core@1",
-        **(env_meta or {}),
-    }
-    meta = {"version": 1, "classes": classes, "tests": tests, "inputs": in_map, "env": env}
-    p.with_suffix(".meta.json").write_text(json.dumps(meta, separators=(",", ":")) + "\n", encoding="utf-8")
+    env = {"toolchain": BRIDGE_RUNTIME_BASELINE, "deps": "copybook-lock-1", "config": "cobc-batch-1", "runner": "drift-cobol", "drift": "0.13.1", "adapter": VERSION, "policy": "core@1", **(env_meta or {})}
+    p.with_suffix(".meta.json").write_text(json.dumps({"version": 1, "classes": classes, "tests": tests, "inputs": in_map, "env": env}, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
 def generate_cutover_parity_receipt(
