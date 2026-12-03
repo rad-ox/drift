@@ -39,7 +39,7 @@ You can also install `drift-lsp.vsix` via **Extensions: Install from VSIX...** i
 
 - **`drift.path`** (default `"drift"`) is declared with **`"scope": "machine"`**. Untrusted repositories cannot override it through `.vscode/settings.json` to execute arbitrary binaries. Set it in your User / Machine settings if `drift` is not on your `PATH`.
 - **Workspace Trust:** the extension declares `untrustedWorkspaces.supported = "limited"` and refuses to spawn `drift lsp` while a workspace is untrusted.
-- **Version check:** before launching `drift lsp`, the client runs `drift version --json` and verifies DRIFT CLI `>= 0.13.1` (falling back to `drift help lsp`). Older CLI installations display a single warning instead of crash-looping.
+- **Version check:** before launching `drift lsp`, the client runs `drift version --json` and verifies DRIFT CLI `>= 0.13.2` (falling back to `drift help lsp`). Older CLI installations display a single warning instead of crash-looping.
 - **Formatting opt-in:** `drift.enableFormatting` defaults to `false` so Taplo formatting is never silently overridden.
 
 ## Neovim and Helix

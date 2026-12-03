@@ -186,9 +186,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import tempfile, tomllib
-          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
+          import hashlib, json, os, subprocess, sys, time, urllib.error as ue, urllib.parse as uq, urllib.request as ur
           from pathlib import Path
-          ua = {'User-Agent': 'drift-release/1.0'}
+          ua = {'User-Agent': 'Apache-Maven/3.9 (drift-release/1.0; +https://github.com/rad-ox/drift)'}
           s = lambda v: str(v or '').strip()
           env_s = lambda k, d='': os.environ.get(k, d).strip()
           is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
@@ -196,16 +196,33 @@ jobs:
           q = lambda v: uq.quote(v, safe='')
           sha256_b = lambda b: hashlib.sha256(b).hexdigest()
           read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def http_err_detail(e):
+            try:
+              return ' '.join(e.read().decode('utf-8', 'replace').split())[:300]
+            except Exception:
+              return ''
           def fetch(u, h=None, b=None, m=None):
-            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
-              return r.read()
+            base_d = float(env_s('HTTP_RETRY_DELAY', '1.0') or '1.0')
+            for att in range(4):
+              try:
+                with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+                  return r.read()
+              except ue.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and att < 3:
+                  ra = s(e.headers.get('Retry-After')) if e.headers else ''
+                  wait = min(float(ra), 15.0) if ra.isdigit() else min(base_d * (2 ** att), 15.0)
+                  if wait > 0:
+                    time.sleep(wait)
+                  continue
+                raise
           def fetch_opt(u, h=None):
             try:
               return fetch(u, h)
             except ue.HTTPError as e:
               if e.code == 404:
                 return None
-              sys.exit(f'HTTP {e.code} for {u}')
+              det = http_err_detail(e)
+              sys.exit(f'HTTP {e.code} for {u}' + (f': {det}' if det else ''))
             except ue.URLError as e:
               sys.exit(f'query failed: {e}')
           def get_json(u, h=None, b=None, m=None):
@@ -248,21 +265,22 @@ jobs:
               fail(f'checksum mismatch ({lsha} != {psha})')
             print(f'crates.io: drift_rust {ver} already published, skipping (verified sha256={lsha})')
             sys.exit(0)
-          oidc = ''
+          oidc, oidc_err = '', ''
           try:
             jwt = gh_jwt(reg.split('://', 1)[-1])
             if jwt:
               oidc = s(post_json(tp, {'jwt': jwt}).get('token'))
-          except (ue.URLError, ValueError):
-            oidc = ''
+          except ue.HTTPError as e:
+            det = http_err_detail(e)
+            oidc_err = f'HTTP {e.code}' + (f': {det}' if det else '')
+          except (ue.URLError, ValueError) as e:
+            oidc_err = str(e)
           if oidc:
             print(f'::add-mask::{oidc}', flush=True)
             tok = oidc
           else:
             if not is_true('ALLOW_BOOTSTRAP_TOKEN'):
-              fail('allow_bootstrap_token is not enabled')
-            if fetch_opt(api) is not None:
-              fail('crate exists; bootstrap is initial-only')
+              fail(f'OIDC failed ({oidc_err or "no token"}); allow_bootstrap_token is not enabled (configure Trusted Publishing at https://crates.io/crates/drift_rust/settings or dispatch with allow_bootstrap_token=true)')
             tok = env_s('FALLBACK_CARGO_TOKEN')
             if not tok:
               fail('no token')
@@ -331,9 +349,9 @@ jobs:
         run: |
           python3 -B - <<'MAVEN_PY'
           import base64, xml.etree.ElementTree as ET
-          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
+          import hashlib, json, os, subprocess, sys, time, urllib.error as ue, urllib.parse as uq, urllib.request as ur
           from pathlib import Path
-          ua = {'User-Agent': 'drift-release/1.0'}
+          ua = {'User-Agent': 'Apache-Maven/3.9 (drift-release/1.0; +https://github.com/rad-ox/drift)'}
           s = lambda v: str(v or '').strip()
           env_s = lambda k, d='': os.environ.get(k, d).strip()
           is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
@@ -341,16 +359,33 @@ jobs:
           q = lambda v: uq.quote(v, safe='')
           sha256_b = lambda b: hashlib.sha256(b).hexdigest()
           read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def http_err_detail(e):
+            try:
+              return ' '.join(e.read().decode('utf-8', 'replace').split())[:300]
+            except Exception:
+              return ''
           def fetch(u, h=None, b=None, m=None):
-            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
-              return r.read()
+            base_d = float(env_s('HTTP_RETRY_DELAY', '1.0') or '1.0')
+            for att in range(4):
+              try:
+                with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+                  return r.read()
+              except ue.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and att < 3:
+                  ra = s(e.headers.get('Retry-After')) if e.headers else ''
+                  wait = min(float(ra), 15.0) if ra.isdigit() else min(base_d * (2 ** att), 15.0)
+                  if wait > 0:
+                    time.sleep(wait)
+                  continue
+                raise
           def fetch_opt(u, h=None):
             try:
               return fetch(u, h)
             except ue.HTTPError as e:
               if e.code == 404:
                 return None
-              sys.exit(f'HTTP {e.code} for {u}')
+              det = http_err_detail(e)
+              sys.exit(f'HTTP {e.code} for {u}' + (f': {det}' if det else ''))
             except ue.URLError as e:
               sys.exit(f'query failed: {e}')
           def get_json(u, h=None, b=None, m=None):
@@ -427,7 +462,9 @@ jobs:
             if d['published']:
               fail(f'{mod}:{ver} published in Portal')
           sf, cmr = state_file(ver), 'confirm_maven_redeploy=true'
-          confirmed = is_true('CONFIRM_MAVEN_REDEPLOY') and env_s('GITHUB_EVENT_NAME') == 'workflow_dispatch' and env_s('GITHUB_RUN_ATTEMPT') == '1'
+          ev_name, run_att = env_s('GITHUB_EVENT_NAME'), env_s('GITHUB_RUN_ATTEMPT')
+          fresh_release = ev_name == 'release' and run_att == '1'
+          confirmed = is_true('CONFIRM_MAVEN_REDEPLOY') and ev_name == 'workflow_dispatch' and run_att == '1'
           if sf.is_file():
             sd = json.loads(sf.read_text('utf-8'))
             if not isinstance(sd, dict) or sd.get('version') != ver:
@@ -451,7 +488,7 @@ jobs:
                 fail(f'unknown Portal state {st!r}')
               if not confirmed:
                 fail(f'{dep_id} FAILED does not prove absence; set {cmr}')
-          elif not confirmed:
+          elif not (fresh_release or confirmed):
             fail(f'no Portal receipt; set {cmr}')
           write_out('deploy_action', 'deploy')
           MAVEN_PY
@@ -567,9 +604,9 @@ jobs:
         run: |
           python3 -B - <<'PYPI_PY'
           import gzip, io, tarfile, tempfile, time, tomllib, zipfile
-          import hashlib, json, os, subprocess, sys, urllib.error as ue, urllib.parse as uq, urllib.request as ur
+          import hashlib, json, os, subprocess, sys, time, urllib.error as ue, urllib.parse as uq, urllib.request as ur
           from pathlib import Path
-          ua = {'User-Agent': 'drift-release/1.0'}
+          ua = {'User-Agent': 'Apache-Maven/3.9 (drift-release/1.0; +https://github.com/rad-ox/drift)'}
           s = lambda v: str(v or '').strip()
           env_s = lambda k, d='': os.environ.get(k, d).strip()
           is_true = lambda k: env_s(k).lower() in ('true', '1', 'yes')
@@ -577,16 +614,33 @@ jobs:
           q = lambda v: uq.quote(v, safe='')
           sha256_b = lambda b: hashlib.sha256(b).hexdigest()
           read_ver = lambda p='VERSION': Path(p).read_text('utf-8').splitlines()[0].strip()
+          def http_err_detail(e):
+            try:
+              return ' '.join(e.read().decode('utf-8', 'replace').split())[:300]
+            except Exception:
+              return ''
           def fetch(u, h=None, b=None, m=None):
-            with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
-              return r.read()
+            base_d = float(env_s('HTTP_RETRY_DELAY', '1.0') or '1.0')
+            for att in range(4):
+              try:
+                with ur.urlopen(ur.Request(u, b, h or ua, method=m), timeout=20) as r:
+                  return r.read()
+              except ue.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and att < 3:
+                  ra = s(e.headers.get('Retry-After')) if e.headers else ''
+                  wait = min(float(ra), 15.0) if ra.isdigit() else min(base_d * (2 ** att), 15.0)
+                  if wait > 0:
+                    time.sleep(wait)
+                  continue
+                raise
           def fetch_opt(u, h=None):
             try:
               return fetch(u, h)
             except ue.HTTPError as e:
               if e.code == 404:
                 return None
-              sys.exit(f'HTTP {e.code} for {u}')
+              det = http_err_detail(e)
+              sys.exit(f'HTTP {e.code} for {u}' + (f': {det}' if det else ''))
             except ue.URLError as e:
               sys.exit(f'query failed: {e}')
           def get_json(u, h=None, b=None, m=None):
@@ -656,7 +710,11 @@ jobs:
             jwt = gh_jwt(aud) if aud else ''
             if not jwt:
               fail('missing GitHub OIDC')
-            tok = s(post_json(f'{pypi}/_/oidc/mint-token', {'token': jwt}).get('token'))
+            try:
+              tok = s(post_json(f'{pypi}/_/oidc/mint-token', {'token': jwt}).get('token'))
+            except ue.HTTPError as e:
+              det = http_err_detail(e)
+              fail(f'OIDC mint HTTP {e.code} ({det or e.reason}); add Pending/Trusted Publishers at https://pypi.org/manage/account/publishing/ (rad-ox/drift, publish.yml, env release)')
             if not tok:
               fail('mint failed')
             print(f'::add-mask::{tok}', flush=True)
@@ -762,5 +820,7 @@ jobs:
               fail('integrity mismatch')
             print(f'npm: {spec} verified, skipping')
             sys.exit(0)
-          run('publish', '--provenance', '--access', 'public', check=True)
+          pub_res = run('publish', '--provenance', '--access', 'public')
+          if pub_res.returncode:
+            fail(f'publish rc={pub_res.returncode}; ensure {name} has a Trusted Publisher on npmjs.com (rad-ox/drift, publish.yml, env release)')
           NPM_PY

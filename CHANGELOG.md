@@ -2,6 +2,11 @@
 
 User-visible changes and capabilities by release.
 
+## 0.13.2
+
+- Release `0.13.2`.
+- Add `429`/`5xx` HTTP retry/backoff, direct fresh-`release` attempt-1 Maven Central deploy, transitional `allow_bootstrap_token` crates dispatch, and actionable OIDC hints in `publish.yml`.
+
 ## 0.13.1
 
 - Release `0.13.1`.
