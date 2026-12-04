@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "drift-bridge"
-version = "0.13.2"
+name = "rad-ox-drift-bridge"
+version = "0.13.3"
 description = "Zero-dependency MIT Python 3 test bridge (pytest / unittest) for DRIFT 0.3 behaviour contracts."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -2,6 +2,12 @@
 
 User-visible changes and capabilities by release.
 
+## 0.13.3
+
+- Release `0.13.3`.
+- Namespace PyPI packages as `rad-ox-drift-verify` and `rad-ox-drift-bridge` (keeping `drift-verify` CLI and `drift_bridge` imports) to avoid PyPI anti-typosquatting name collisions.
+- Add `release-preflight`/`release-dry-run`, `vars.ENABLED_REGISTRIES` on-release gate in `publish.yml`, and Windows `-gc none` `Array_string_free` static guard (`win_gc_none_guard.py`).
+
 ## 0.13.2
 
 - Release `0.13.2`.

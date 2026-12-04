@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "drift-verify"
-version = "0.13.2"
+name = "rad-ox-drift-verify"
+version = "0.13.3"
 description = "Zero-dependency MIT proof verifier, SARIF reporter, JUnit test-erosion ratchet, and live false-green showcase for DRIFT 0.3 contracts."
 readme = "README.md"
 requires-python = ">=3.11"

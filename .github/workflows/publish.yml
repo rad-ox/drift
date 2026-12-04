@@ -153,7 +153,7 @@ jobs:
   publish-crates:
     name: Publish crates.io
     needs: [verify-release-assets]
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'crates' }}
+    if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',crates,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',crates ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' crates,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' crates '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'crates')) }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -299,7 +299,7 @@ jobs:
   publish-maven:
     name: Publish Maven Central
     needs: [verify-release-assets]
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
+    if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',maven,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',maven ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' maven,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' maven '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'maven')) }}
     concurrency:
       group: publish-maven-${{ github.sha }}
       cancel-in-progress: false
@@ -565,7 +565,7 @@ jobs:
   publish-pypi:
     name: Publish PyPI
     needs: [verify-release-assets]
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi' }}
+    if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',pypi,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',pypi ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' pypi,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' pypi '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'pypi')) }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -656,7 +656,7 @@ jobs:
           epoch = int(env_s('SOURCE_DATE_EPOCH') or subprocess.check_output(['git', 'log', '-1', '--format=%ct'], text=True).strip())
           pypi, ver_exp = env_s('PYPI_REGISTRY_URL', 'https://pypi.org').rstrip('/'), read_ver()
           fail = lambda m: sys.exit(f'pypi: {m}')
-          pkgs = [(Path('.'), 'drift-verify')] + ([(Path('bridges/py'), 'drift-bridge')] if Path('bridges/py/pyproject.toml').is_file() else [])
+          pkgs = [(Path('.'), 'rad-ox-drift-verify')] + ([(Path('bridges/py'), 'rad-ox-drift-bridge')] if Path('bridges/py/pyproject.toml').is_file() else [])
           for pd, exp_n in pkgs:
             proj = tomllib.loads((pd / 'pyproject.toml').read_text('utf-8')).get('project') or {}
             if (s(proj.get('name')), s(proj.get('version'))) != (exp_n, ver_exp):
@@ -746,7 +746,7 @@ jobs:
   publish-npm:
     name: Publish npm
     needs: [verify-release-assets]
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'npm' }}
+    if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',npm,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',npm ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' npm,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' npm '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'npm')) }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:

@@ -1,10 +1,10 @@
-# drift-bridge
+# rad-ox-drift-bridge
 
 Zero-dependency MIT Python 3 test bridge for [DRIFT](https://github.com/rad-ox/drift) 0.3 behaviour contracts.
 
 - **Zero runtime dependencies**: Python 3.11+ standard library only (Python 3.14 supported).
-- **Lean test dependency**: published separately from `drift-verify` so test suites do not pull in CLI/SARIF/verifier tooling.
-- **Compatible imports**: use `from drift_bridge import run_drift_case` (recommended) or the top-level compatibility module `import drift` — both share the same runtime state and caches without colliding with `drift-verify`.
+- **Lean test dependency**: published separately from `rad-ox-drift-verify` so test suites do not pull in CLI/SARIF/verifier tooling.
+- **Compatible imports**: use `from drift_bridge import run_drift_case` (recommended) or the top-level compatibility module `import drift` — both share the same runtime state and caches without colliding with `rad-ox-drift-verify`.
 - **Framework agnostic**: works with `pytest` and standard-library `unittest`.
 
 ## Installation
@@ -12,13 +12,13 @@ Zero-dependency MIT Python 3 test bridge for [DRIFT](https://github.com/rad-ox/d
 Install as a test dependency from PyPI:
 
 ```bash
-pip install drift-bridge
+pip install rad-ox-drift-bridge
 ```
 
 To also verify proof events in CI using the zero-binary MIT verifier:
 
 ```bash
-pip install drift-verify
+pip install rad-ox-drift-verify
 ```
 
 ## Usage

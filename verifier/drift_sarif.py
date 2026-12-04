@@ -35,7 +35,7 @@ def _rule_meta(reason: str) -> tuple[str, str, str]:
     return rule_id, desc, ERROR_DOC_BASE
 
 
-def build_sarif(report: dict[str, Any], version: str = "0.13.2") -> dict[str, Any]:
+def build_sarif(report: dict[str, Any], version: str = "0.13.3") -> dict[str, Any]:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
         raise ValueError("input JSON must contain a 'contracts' list")
@@ -204,7 +204,7 @@ def _validate_junit_ratchet_report(diff: dict[str, Any]) -> bool:
     return ok
 
 
-def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.13.2") -> dict[str, Any]:
+def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.13.3") -> dict[str, Any]:
     _validate_junit_ratchet_report(diff)
 
     rules_by_id: dict[str, dict[str, Any]] = {}
