@@ -1,7 +1,6 @@
 package example.items;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import drift.Drift;
 import drift.DriftCase;
@@ -37,13 +36,21 @@ class ItemGetTest {
         return HTTP.send(req, HttpResponse.BodyHandlers.ofString());
     }
 
+    private static String jsonField(String body, String key) {
+        String marker = "\"" + key + "\":\"";
+        int i = body.indexOf(marker);
+        if (i < 0) return "";
+        int start = i + marker.length();
+        int end = body.indexOf('"', start);
+        return end < 0 ? "" : body.substring(start, end);
+    }
+
     @Test
     @DriftCase(contract = "item-get", cases = "found", level = "http")
     void returnsAnExistingItem() throws Exception {
         Drift.Case c = Drift.expect("item-get", "found");
         HttpResponse<String> r = send(c.whenString("request"));
-        assertEquals(c.thenInt("status"), r.statusCode());
-        assertTrue(r.body().contains("\"name\":\"" + c.thenString("name") + "\""), r.body());
+        c.verify("status", r.statusCode(), "name", jsonField(r.body(), "name"));
     }
 
     @Test
@@ -51,8 +58,7 @@ class ItemGetTest {
     void answersNotFoundForAnUnknownId() throws Exception {
         Drift.Case c = Drift.expect("item-get", "not-found");
         HttpResponse<String> r = send(c.whenString("request"));
-        assertEquals(c.thenInt("status"), r.statusCode());
-        assertTrue(r.body().contains("\"error\":\"" + c.thenString("error") + "\""), r.body());
+        c.verify("status", r.statusCode(), "error", jsonField(r.body(), "error"));
     }
 
     @Test
@@ -60,8 +66,7 @@ class ItemGetTest {
     void refusesAnIdThatIsNotAPositiveInteger() throws Exception {
         Drift.Case c = Drift.expect("item-get", "bad-id");
         HttpResponse<String> r = send(c.whenString("request"));
-        assertEquals(c.thenInt("status"), r.statusCode());
-        assertTrue(r.body().contains("\"error\":\"" + c.thenString("error") + "\""), r.body());
+        c.verify("status", r.statusCode(), "error", jsonField(r.body(), "error"));
     }
 
     @Test
@@ -70,7 +75,7 @@ class ItemGetTest {
         Drift.Case c = Drift.expect("item-get", "read-only");
         String id = c.whenString("request").substring("GET /items/".length());
         Map<Long, String> before = Map.copyOf(ITEMS);
-        assertEquals(c.thenInt("status"), server.get(id).status());
+        c.verify("status", server.get(id).status());
         assertEquals(before, ITEMS);
     }
 }

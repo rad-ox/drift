@@ -559,9 +559,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "expected adapter_output_cap_exceeded reason: $capOut" }
           foreach ($m in @('refuse1', 'refuse255')) {
             $rOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy $m
-            if ($LASTEXITCODE -ne 0) { throw "expected clean refusal $m exit 0, got $LASTEXITCODE: $rOut" }
+            if ($LASTEXITCODE -ne 0) { throw "expected clean refusal $m exit 0, got ${LASTEXITCODE}: $rOut" }
             $rOut | python -c "import json, sys; by_id = {p['id']: p for p in json.loads(sys.stdin.read())['probes']}; assert by_id['l0-plan-v1-reject']['observed_verdict'] == 'refused_no_evidence', by_id"
-            if ($LASTEXITCODE -ne 0) { throw "expected refused_no_evidence for $m: $rOut" }
+            if ($LASTEXITCODE -ne 0) { throw "expected refused_no_evidence for ${m}: $rOut" }
           }
           $abOut = & $installedExe bridge certify --capabilities $l0Caps --timeout-ms 5000 --as json -- $pyExe $negPy sigabrt
           if ($LASTEXITCODE -ne 1) { throw "expected sigabrt exit 1, got $LASTEXITCODE" }

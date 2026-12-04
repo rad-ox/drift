@@ -2,6 +2,11 @@
 
 User-visible changes and capabilities by release.
 
+## 0.13.4
+
+- Release `0.13.4`.
+- Upgrade `examples/items` `ItemGetTest` to observation-emitting `c.verify(...)` (`verified` parity), fix `pwsh` `${LASTEXITCODE}:`/`${m}:` syntax in `verify.yml`, and guard `pwsh` parsing in CI.
+
 ## 0.13.3
 
 - Release `0.13.3`.

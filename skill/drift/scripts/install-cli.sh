@@ -4,7 +4,7 @@
 # the skill was installed standalone (e.g. via `npx skills add rad-ox/drift`).
 set -eu
 
-DEFAULT_VERSION="0.13.3"
+DEFAULT_VERSION="0.13.4"
 REPO="${DRIFT_GITHUB_REPO:-rad-ox/drift}"
 force=0
 custom_prefix=""
