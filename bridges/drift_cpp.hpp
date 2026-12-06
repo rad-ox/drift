@@ -36,7 +36,7 @@ using Sz = std::size_t;
 using std::fabs;
 using std::isfinite;
 
-inline constexpr const char* VERSION = "drift.cpp@0.13.4";
+inline constexpr const char* VERSION = "drift.cpp@0.14.1";
 inline constexpr const char* BRIDGE_RUNTIME_BASELINE = "cpp-20";
 inline constexpr char kHx[] = "0123456789abcdef";
 

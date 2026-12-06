@@ -1,24 +1,14 @@
 """Zero-dependency Python 3 bridge for DRIFT (unittest / pytest)."""
 from __future__ import annotations
 
-import atexit
-import contextvars
-import hashlib
-import inspect
-import json
-import os
-import sys
-import threading
-import time
+import atexit, contextvars, hashlib, inspect, json, os, sys, threading, time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-try:
-    from . import drift_probes as _pm
+try: from . import drift_probes as _pm
 except ImportError:
-    try:
-        import drift_probes as _pm  # type: ignore[no-redef]
+    try: import drift_probes as _pm  # type: ignore[no-redef]
     except ImportError:
         import importlib.util as _iu
         _s = _iu.spec_from_file_location('drift_probes', Path(__file__).with_name('drift_probes.py'))
@@ -26,11 +16,7 @@ except ImportError:
         _pm = _iu.module_from_spec(_s); sys.modules['drift_probes'] = _pm; _s.loader.exec_module(_pm)
 _checks = _pm.sib(__package__, __file__, 'drift_checks')
 _probes = _checks._uic
-
-ThenView = _checks.ThenView
-expand_domain = _checks.expand_domain
-_escape_ptr = _checks.escape_pointer
-_apply_mutation = _checks.apply_mutation
+ThenView, expand_domain, _escape_ptr, _apply_mutation = _checks.ThenView, _checks.expand_domain, _checks.escape_pointer, _checks.apply_mutation
 
 _VIEWS, _TOML_DIRS, _WARMED, _BATCH = {}, {}, set(), {}
 _cli_key = _cli_bin = ''
@@ -41,10 +27,22 @@ _DISC_CLASSES, _DISC_TESTS = set(), set()
 _CTX_VAR = contextvars.ContextVar('drift_ctx', default=None)
 _MUT_VAR = contextvars.ContextVar('drift_mut', default=())
 _IO_LOCK, _exit_hook = threading.RLock(), False
+_WARNED = set()
 
 _BAD_CLS = frozenset(('/', '\\', '#', '[', ']'))
 _BAD_MTH = frozenset(('#', '[', ']'))
 _ENV_KEYS = ('adapter', 'config', 'deps', 'drift', 'policy', 'runner', 'toolchain')
+
+
+def _warn_obs(cid, n):
+    key = os.getpid(), cid
+    with _IO_LOCK:
+        if key in _WARNED: return
+        _WARNED.add(key)
+    try:
+        sys.stderr.write(f'drift: obs >4096B ({n}B) omitted ({cid})\n')
+    except Exception:
+        pass
 
 
 _strip_bom = _checks._ce.strip_bom
@@ -68,7 +66,7 @@ def _resolve_env():
     if not raw and pk not in ('1', 'true'): return None
     cache_key = f'{pk}\x00{raw}'
     if _env_cache is not None and _env_cache[0] == cache_key: return _env_cache[1]
-    base = _probes.build_env_dict('drift.py@0.13.4', raw, _strip_bom, _ENV_KEYS)
+    base = _probes.build_env_dict('drift.py@0.14.1', raw, _strip_bom, _ENV_KEYS)
     _env_cache = (cache_key, base)
     return base
 
@@ -104,31 +102,31 @@ def _resolve_stub_contract(id_or_res, case_id, base=None):
     if up is not None and cur is not None and id_or_res != cur.contract_id:
         cur.record_input(up[1])
     v = up[0] if up is not None else _load_view(id_or_res)
-    resolved_id = _checks.resolve_stub_case_id(v, id_or_res, case_id, base)
+    cid = _checks.resolve_stub_case_id(v, id_or_res, case_id, base)
     if cur is not None:
         if id_or_res == cur.contract_id or (up is None and v.get('id') == cur.contract_id):
             cur.record_input(f'.drift/self-stub/{cur.contract_id}', 'sha256:self-stub')
         else:
-            cur.record_input(f'.drift/seam-stub/{v.get("id") or id_or_res}#{resolved_id}', str(v.get('ref') or v.get('digest') or 'sha256:seam-stub'))
-    return (v, resolved_id)
+            cur.record_input(f'.drift/seam-stub/{v.get("id") or id_or_res}#{cid}', str(v.get('ref') or v.get('digest') or 'sha256:seam-stub'))
+    return v, cid
 
 
 def build_stub(id_or_res, case_id, base=None):
-    v, resolved_id = _resolve_stub_contract(id_or_res, case_id, base)
-    mut_then = _checks._up.resolve_seam_mutated_then(_CTX_VAR.get(), v, id_or_res, resolved_id, _escape_ptr, _apply_mutation)
-    return _checks.build_projected_output(v, resolved_id, base, mut_then)
+    v, cid = _resolve_stub_contract(id_or_res, case_id, base)
+    mut = _checks._up.resolve_seam_mutated_then(_CTX_VAR.get(), v, id_or_res, cid, _escape_ptr, _apply_mutation)
+    return _checks.build_projected_output(v, cid, base, mut)
 
 
 def build_stub_variants(id_or_res, case_id, base=None):
-    v, resolved_id = _resolve_stub_contract(id_or_res, case_id, base)
-    return _checks.build_projected_variants(v, resolved_id, base)
+    v, cid = _resolve_stub_contract(id_or_res, case_id, base)
+    return _checks.build_projected_variants(v, cid, base)
 
 
 def verify_stub(id_or_res, case_id, payload):
-    v, resolved_id = _resolve_stub_contract(id_or_res, case_id)
+    v, cid = _resolve_stub_contract(id_or_res, case_id)
     proj = _checks.extract_projection_map(v, 'then')
-    for k, exp in (v['cases'][resolved_id].get('then') or {}).items():
-        _checks.check_projected_leaf(v.get('id') or id_or_res, resolved_id, k, exp, payload, proj, None, True, 'no projection for')
+    for k, exp in (v['cases'][cid].get('then') or {}).items():
+        _checks.check_projected_leaf(v.get('id') or id_or_res, cid, k, exp, payload, proj, None, True, 'no projection for')
     return True
 
 
@@ -288,15 +286,14 @@ class DriftContext:
         if not cases:
             raise ValueError(f'@DriftCase for "{test_id}" requires at least one case id')
         self.contract_id, self.test_id, self.cases, self.level = contract_id, test_id, list(dict.fromkeys(cases)), level or 'unit'
-        eff_mut = mutation_override if mutation_override is not None else _active_mutation_for(contract_id, self.cases)
-        self.view, self.mutation_override = _load_view(contract_id), eff_mut
+        m = mutation_override if mutation_override is not None else _active_mutation_for(contract_id, self.cases)
+        self.view, self.mutation_override = _load_view(contract_id), m
         self.reads, self._when_reads, self.unobserved_cases, self._input_files, self._obs, self._self_stub, self._mut_hit, self._then_hit = {}, {}, set(), {}, {}, False, False, False
         vc = self.view.get('cases') or {}
         for c in self.cases:
             if c not in vc:
                 raise ValueError(f'contract "{contract_id}" has no case "{c}"')
             self.reads[c], self._when_reads[c] = set(), set()
-        m = eff_mut
         mp = m.get('path') if isinstance(m, Mapping) and isinstance(m.get('path'), str) else ''
         mc = _escape_ptr(str(m.get('case', ''))) if isinstance(m, Mapping) else ''
         is_w = bool(m is not None and m.get('contract') == contract_id and (m.get('is_when') is True or mp.startswith(f'/cases/{mc}/when/')))
@@ -309,13 +306,15 @@ class DriftContext:
             raise ValueError(f'test "{self.test_id}" is not tagged with case "{c}"')
 
     def _when_table(self, c):
-        if self._mutated_when is not None and self.mutation_override is not None and self.mutation_override['case'] == c:
+        m = self.mutation_override
+        if self._mutated_when is not None and m is not None and m['case'] == c:
             self._mut_hit = True
             return self._converted_table('when', self._mutated_when)
         return self._converted_table('when', self.view['cases'][c].get('when') or {})
 
     def _then_table(self, c):
-        if self.mutation_override is not None and self.mutation_override.get('case') == c:
+        m = self.mutation_override
+        if m is not None and m.get('case') == c:
             self._then_hit = True
             if self._mutated_then is not None:
                 self._mut_hit = True
@@ -388,8 +387,8 @@ class DriftContext:
     def bind_ui_environment(self, p: str | Path, o: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return _checks._ui.bind_ui_environment(self, p, o)
 
-    def _record_obs(self, case_id, pay):
-        self._obs.pop(case_id, None)
+    def _record_obs(self, cid, pay):
+        self._obs.pop(cid, None)
         if self.view.get('drift') != '0.3' or self.mutation_override is not None or self._self_stub: return
         def _e(v, d=0):
             if d > 6 or (isinstance(v, str) and len(v) > 1024) or (isinstance(v, (list, tuple, Mapping)) and len(v) > 64): raise ValueError
@@ -401,15 +400,21 @@ class DriftContext:
             raise ValueError
         try:
             ep = _e(pay)
-            if len(_dump_json(ep).encode('utf-8')) <= 4096: self._obs[case_id] = {'schema': 'drift.observation/1', 'outcome': 'returned', 'payload': ep}
-        except ValueError: pass
+            n = len(_dump_json(ep).encode('utf-8'))
+        except ValueError:
+            return
+        if n <= 4096:
+            self._obs[cid] = {'schema': 'drift.observation/1', 'outcome': 'returned', 'payload': ep}
+        else:
+            _warn_obs(cid, n)
 
-    def _record_projected_obs(self, case_id, payload, checks):
-        self._obs.pop(case_id, None)
-        has_cb = isinstance(checks, Mapping) and any(k not in ('frame', 'strictFrame') and callable(v) for k, v in checks.items())
-        is_ui = isinstance(payload, Mapping) and (payload.get('schema') == 'drift.ui-observation/1' or isinstance(payload.get('evidence'), Mapping))
-        if has_cb or is_ui or payload is None or self.view.get('drift') != '0.3' or self.mutation_override is not None or self._self_stub: return
-        tt, proj, inv = self._then_table(case_id), self._proj_map('then'), self.view.get('invariants')
+    def _project_obs(self, cid, pay, ch):
+        self._obs.pop(cid, None)
+        has_cb = isinstance(ch, Mapping) and any(k not in ('frame', 'strictFrame') and callable(v) for k, v in ch.items())
+        obj = isinstance(pay, Mapping)
+        is_ui = obj and (pay.get('schema') == 'drift.ui-observation/1' or isinstance(pay.get('evidence'), Mapping))
+        if has_cb or is_ui or pay is None or self.view.get('drift') != '0.3' or self.mutation_override is not None or self._self_stub: return
+        tt, proj, inv = self._then_table(cid), self._proj_map('then'), self.view.get('invariants')
         if not tt: return
         inv = inv if isinstance(inv, Mapping) else {}
         need = list(dict.fromkeys([*tt, *inv]))
@@ -425,16 +430,17 @@ class DriftContext:
                 b = _checks._ce._map(p, 'balance')
                 for x in (p.get('eq'), p.get('le'), p.get('ge'), p.get('sum'), b.get('add'), b.get('sub'), c.get('eq_field'), c.get('le_field'), c.get('ge_field'), c.get('sum_fields')): _add(x)
         out: Any = {}
+        put = _checks.write_pointer
         for k in need:
-            in_tt = k in tt
+            req = k in tt
             if k in proj:
-                ok, val = _checks.read_pointer(payload, proj[k])
-                if ok: out = _checks.write_pointer(out, proj[k], val)
-                elif in_tt and isinstance(payload, Mapping) and k in payload: out = _checks.write_pointer(out, proj[k], payload[k])
-                elif in_tt: return
-            elif isinstance(payload, Mapping) and k in payload: out = _checks.write_pointer(out, f'/{_escape_ptr(k)}', payload[k])
-            elif in_tt: return
-        self._record_obs(case_id, out)
+                ok, val = _checks.read_pointer(pay, proj[k])
+                if ok: out = put(out, proj[k], val)
+                elif req and obj and k in pay: out = put(out, proj[k], pay[k])
+                elif req: return
+            elif obj and k in pay: out = put(out, f'/{_escape_ptr(k)}', pay[k])
+            elif req: return
+        self._record_obs(cid, out)
 
     def check(self, case_id, checks, when=None):
         self._require_tagged(case_id)
@@ -469,7 +475,7 @@ class DriftContext:
     def check_projection(self, case_id, payload, checks=None, when=None):
         self._obs.pop(case_id, None)
         _checks.run_projection_checks(self, case_id, payload, checks, when)
-        self._record_projected_obs(case_id, payload, checks)
+        self._project_obs(case_id, payload, checks)
     def check_adverse(self, case_id, harness, checks=None): _checks.run_adverse_checks(self, case_id, harness, checks)
     def check_seam_bounds(self, case_id, id_or_res, prod_case, checks, base=None): _checks._up.run_seam_bounds_checks(self, case_id, id_or_res, prod_case, checks, base, _resolve_stub_contract, _checks.build_projected_variants)
     def check_frame(self, case_id, frame_obs): _checks._sec.verify_case_frame(self, case_id, frame_obs, _checks.values_mismatch, True)
@@ -508,47 +514,46 @@ def reset_drift_cache() -> None:
     _env_cache = _sel_cache = _fc_cache = _mut_cache = _ev_dir_cache = _shard_path = _shard_key = _mut_shard_path = _mut_shard_key = None
 
 
-def run_drift_case(contract: str, test: str, cases: list[str] | tuple[str, ...], fn: Callable[[DriftContext], Any], level: str = 'unit', *, strict_when: bool = False) -> str:
+def run_drift_case(contract: str, test: str, cases: list[str] | tuple[str, ...], fn: Callable[[DriftContext], Any], level: str = 'unit', *, strict_when: bool = False, allow_unread_when: bool = False) -> str:
+    if strict_when and allow_unread_when: raise ValueError('strict_when/allow_unread_when cannot both be true')
     if not should_run(contract, test, cases): return 'skipped-by-select'
     if sys.flags.optimize > 0:
         _write_event({'test': test, 'contract': contract, 'cases': list(cases), 'level': level, 'outcome': 'failed', 'read': []})
-        raise AssertionError('DRIFT proof runs require Python assertions to be enabled (do not run with -O or PYTHONOPTIMIZE)')
+        raise AssertionError('DRIFT proof runs require Python assertions (do not use -O/PYTHONOPTIMIZE)')
     try: ctx = DriftContext(contract, test, cases, level)
     except Exception:
         _write_event({'test': test, 'contract': contract, 'cases': list(cases), 'level': level, 'outcome': 'failed', 'read': []})
         raise
-    version, mut_cfg, start, passed, control_err = (ctx.view.get('ref') or ctx.view.get('digest') or ''), _load_mutants(), time.perf_counter(), False, None
-    enforce_when = bool(strict_when or os.environ.get('DRIFT_STRICT_WHEN') in ('1', 'true'))
+    ref, mut_cfg, start, passed, failure = (ctx.view.get('ref') or ctx.view.get('digest') or ''), _load_mutants(), time.perf_counter(), False, None
+    strict = False if allow_unread_when else bool(strict_when or os.environ.get('DRIFT_STRICT_WHEN') in ('1', 'true'))
     tok = _CTX_VAR.set(ctx)
     try:
         res = fn(ctx)
         if inspect.isawaitable(res) or inspect.isgenerator(res):
             if hasattr(res, 'close'): res.close()
-            raise TypeError(f"run_drift_case callback must be synchronous (got {'generator' if inspect.isgenerator(res) else 'awaitable'})")
-        if enforce_when:
+            raise TypeError(f"run_drift_case callback must be sync (got {'generator' if inspect.isgenerator(res) else 'awaitable'})")
+        if strict:
             for cid in ctx.cases:
                 u = ctx.unread_when(cid)
                 if u: raise AssertionError(f'{contract}.{cid}: unread ' + ', '.join(f'when.{k}' for k in u))
         _probes.verify_recorded_inputs(contract, test, ctx._input_files, _DIGESTS, _hash_bytes)
         passed = True
-    except BaseException as err: control_err = err
+    except BaseException as err: failure = err
     finally: _CTX_VAR.reset(tok)
     ev: dict[str, Any] = {'test': test, 'contract': contract, 'cases': ctx.cases, 'level': ctx.level, 'outcome': 'passed' if passed else 'failed', 'read': ctx.fully_read_cases()}
-    if version: ev['digest'] = version
+    if ref: ev['digest'] = ref
     if ctx.view.get('drift') == '0.3':
         for rc in (ctx.view.get('required_capabilities') or ()):
             if rc not in _checks.CAPS_03: raise AssertionError(f'bridge.capability_unsupported:{rc}')
         ev['schema'], ev['capabilities'] = '0.3', list(_checks.CAPS_03)
         if passed and not ctx._self_stub:
-            obs_frames = getattr(ctx, '_obs_frames', {})
-            obs_out = {}
-            for cid in ev['read']:
-                o = ctx._obs.get(cid)
-                if not o: continue
-                has_fr = cid in obs_frames
-                if _checks._sec.forbidden_writes_of(ctx.view, cid) and not has_fr: continue
-                obs_out[cid] = {**o, 'frame': {'writes': obs_frames[cid]}} if has_fr else o
-            if obs_out: ev['observations'] = obs_out
+            of = getattr(ctx, '_obs_frames', {})
+            oo = {
+                cid: ({**o, 'frame': {'writes': of[cid]}} if cid in of else o)
+                for cid in ev['read']
+                if (o := ctx._obs.get(cid)) and (cid in of or not _checks._sec.forbidden_writes_of(ctx.view, cid))
+            }
+            if oo: ev['observations'] = oo
     _write_event(ev)
     elapsed = max(0.001, time.perf_counter() - start)
     if mut_cfg is not None:
@@ -557,7 +562,7 @@ def run_drift_case(contract: str, test: str, cases: list[str] | tuple[str, ...],
             try: return fn(mc)
             finally: _CTX_VAR.reset(mt)
         _checks._up.run_case_mutants(mut_cfg, _resolve_mutation_file(mut_cfg['out_t']), ctx, contract, passed, elapsed, time, with_mutation, lambda t: DriftContext(contract, test, cases, level, t), _run_m, _dump_json)
-    if not passed and control_err is not None: raise control_err
+    if not passed and failure is not None: raise failure
     return 'passed'
 
 

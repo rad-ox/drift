@@ -2,7 +2,7 @@
 
 > **Tier:** Free (`mode: verifier`, `mode: cli`, `cross-verify`, `pr-comment`, SARIF, Zero-TOML JUnit ratchet) · Pro / Enterprise (Bring-Your-Own private-runner CLI via `byo-cli-path` + `byo-cli-sha256`)
 
-The public DRIFT composite GitHub Action (`action.yml`, licensed under [MIT](../../LICENSE)) runs entirely with pure `shell: bash` and `shell: pwsh` steps—zero external third-party `uses:` references inside the Action itself—and pins every Python invocation to isolated mode (`-I -B`) against the Action-bundled verifier (`${GITHUB_ACTION_PATH}/verifier/`).
+The public DRIFT composite GitHub Action (`action.yml`, licensed under [MIT](../../LICENSE)) uses `shell: bash` and `shell: pwsh` with no third-party `uses:` references. It runs Python with `-I -B` and loads the verifier from `${GITHUB_ACTION_PATH}/verifier/`. The BYO CLI, report normalization, PR comment, and shadow preflight helpers ship as separate files under `${GITHUB_ACTION_PATH}/action/`, not in the PR checkout.
 
 Always pin the Action in your workflows to a full 40-character release commit SHA (never a mutable branch name):
 
@@ -73,6 +73,8 @@ All Action inputs fail closed with exit code **`2`** on invalid values rather th
 | `byo-cli-sha256` | `''` | Exact 64-char hex SHA-256; mandatory when `byo-cli-path` is set, forbidden otherwise |
 | `sarif-file` | `''` | Optional SARIF 2.1.0 output path |
 | `junit-base` / `junit-head` | `''` | Optional Zero-TOML JUnit XML test-erosion ratchet inputs |
+| `test` | `''` | Test command (for example `pytest`); a non-empty value enables Zero-TOML Base-Tests Replay |
+| `require-baseline` | `false` | With replay enabled, `true` exits `1` on any `uncomparable` result |
 
 ---
 
@@ -101,9 +103,24 @@ Security and parity guarantees:
 
 ---
 
-## 3. Safe Sticky PR Comments (`pr-comment: true`)
+## 3. Correctness Receipt and Opt-In PR Comments
 
-When `pr-comment: true` is enabled, the Action posts or updates a single idempotent sticky comment marked with `<!-- drift-release-gate-summary -->`, using the Markdown-escaped output of `verifier/drift_sarif.py --summary` (preventing HTML/Markdown/table injection from untrusted contract IDs or diagnostic strings).
+The final receipt step runs even after a check fails. When at least one check produces a report or the gate reports an error, it writes one **Correctness Receipt** to `$GITHUB_STEP_SUMMARY`, combining the available JUnit Ratchet, Base-Tests Replay, and Contract Proof Gate results. It distinguishes `verified` from `bound` and shows four verdict states:
+
+- **A — Passed:** the active checks passed.
+- **B — Blocked (replay):** base tests failed against the PR code.
+- **C — Blocked (gate/ratchet):** the contract gate or JUnit ratchet failed, or there was a verification error.
+- **D — Not Comparable:** replay could not judge test erosion (for example, missing base, removed API, missing prerequisite, flaky base, or budget exhaustion). Set `require-baseline: true` to make any `uncomparable` replay result fail the Action.
+
+PR comments are disabled by default (`pr-comment: false`). With `pr-comment: true` and a token with `pull-requests: write`, the Action posts or updates a single sticky comment marked with `<!-- drift-release-gate-summary -->`, using the same Markdown-escaped receipt.
+
+### Standalone Verifier Companions
+
+These helpers are outside the 23-module verdict core; [`drift_verify.py`](../../verifier/drift_verify.py) still decides contract proof verdicts.
+
+- [`verifier/drift_base_replay.py`](../../verifier/drift_base_replay.py) runs changed or deleted base tests against the PR code to detect test erosion without TOML.
+- [`verifier/drift_base_authority.py`](../../verifier/drift_base_authority.py) stages protected base-commit policy, and optionally contracts, for separate verification. Supply trust roots from outside the untrusted PR checkout.
+- [`verifier/drift_blackbox_observer.py`](../../verifier/drift_blackbox_observer.py) captures HTTP or CLI observations from trusted CI for reconciliation by the gate; capture alone does not establish conformance.
 
 ### Security Guard: Never Use `pull_request_target`
 

@@ -18,4 +18,6 @@ public @interface DriftCase {
     String level();
 
     boolean strictWhen() default false;
+
+    boolean allowUnreadWhen() default false;
 }

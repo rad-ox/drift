@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+from verdict_hardening_parity import check_pact_trust_root_parity, first_divergence, run_verifier
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
@@ -31,7 +33,7 @@ def _compare(
     verifier = SCRIPTS_DIR / "drift_verify.py"
     args = [str(c_dir), "--config", str(cfg_p), "--events", str(ev_dir), "--json"]
     cli = _run([str(drift_bin), "gate", *args], env)
-    py = _run([sys.executable, "-B", str(verifier), *args], env)
+    py = run_verifier(_run, verifier, args, env)
     if cli.returncode != want_rc or py.returncode != want_rc:
         return {
             "vector": vector,
@@ -57,7 +59,7 @@ def check_wave1_parity(
     cfg_toml_fn: Any,
     approve_fn: Any,
 ) -> dict[str, Any] | None:
-    """Verify CLI <-> MIT parity for Wave 1A config/approval/UTF-8 vectors."""
+    """Verify CLI <-> MIT parity for Wave 1 regression vectors."""
     c_dir, p_dir, ev_dir = root / ".drift/contracts", root / ".drift/profiles", root / "events"
     for d in (c_dir, p_dir, ev_dir):
         d.mkdir(parents=True)
@@ -106,25 +108,37 @@ def check_wave1_parity(
         ("1a-cfg-appr-ref-and-digest", base_cfg + f'\n[approval]\nref = "{cfg_ref}"\ndigest = "{cfg_dig}"\nby = "fuzz-owner"\nat = 2026-11-21T00:00:00Z\n', 1, "config.approval.invalid"),
         ("1a-cfg-appr-full-digest-ok", base_cfg + f'\n[approval]\ndigest = "{cfg_dig}"\nby = "fuzz-owner"\nat = 2026-11-21T00:00:00Z\n', 0, ""),
     ]
-    for name, body, rc, rsn in cfg_vectors:
-        cfg_p.write_text(body, encoding="utf-8")
-        if div := _compare(drift_bin, dv, c_dir, cfg_p, ev_dir, env, name, rc, rsn):
-            return div
+    cfg_p.write_text(seal_cfg(base_cfg), encoding="utf-8")
+    trials = []
+    for idx, (name, body, rc, rsn) in enumerate(cfg_vectors):
+        ci = root / f".drift/cfg-{idx}.toml"
+        ci.write_text(body, encoding="utf-8")
+        trials.append(partial(_compare, drift_bin, dv, c_dir, ci, ev_dir, env, name, rc, rsn))
 
     # Bad UTF-8 byte in an event shard must yield events.invalid without crashing.
-    cfg_p.write_text(seal_cfg(base_cfg), encoding="utf-8")
-    (ev_dir / "w1.jsonl").write_bytes(ok_ev.encode("utf-8") + b"\n\xff\xfe\n")
-    if div := _compare(drift_bin, dv, c_dir, cfg_p, ev_dir, env, "1a-bad-utf8-shard", 1, "events.invalid"):
-        return div
+    ev_bad = root / "ev-bad"
+    ev_bad.mkdir()
+    (ev_bad / "w1.meta.json").write_text((ev_dir / "w1.meta.json").read_text("utf-8"), encoding="utf-8")
+    (ev_bad / "w1.jsonl").write_bytes(ok_ev.encode("utf-8") + b"\n\xff\xfe\n")
+    trials.append(partial(_compare, drift_bin, dv, c_dir, cfg_p, ev_bad, env, "1a-bad-utf8-shard", 1, "events.invalid"))
+    trials.append(partial(check_pact_trust_root_parity, drift_bin, root, dv, {**env, "DRIFT_EDITION": "enterprise"}, _run, _sign_env, _cmp_args))
 
     # Wave 1B: D327 numeric bounds, typed peer.eq/sum, and scope.out frame parity.
-    prof.write_text(profile_toml + 'a = { type = "any" }\nb = { type = "any" }\nc = { type = "any" }\n', encoding="utf-8")
-    cfg_p.write_text(seal_cfg(cfg_toml_fn("verified", True)), encoding="utf-8")
+    obs_prof = profile_toml + 'a = { type = "any" }\nb = { type = "any" }\nc = { type = "any" }\n'
+    obs_cfg = seal_cfg(cfg_toml_fn("verified", True))
     caps = ["rel-keys-guard/1", "rel-linear-balance/1", "rel-peer-sum/1", "rel-series/1", "rel-tol/1", "unit-conversion/1"]
+    meta_txt = (ev_dir / "w1.meta.json").read_text("utf-8")
 
-    def _obs_vec(name: str, body: str, payload: dict[str, Any], frame: dict[str, Any] | None, rc: int, rsn: str = "") -> dict[str, Any] | None:
-        sc, dg = approve_fn(body, prof)
-        (c_dir / "w1.toml").write_text(sc, encoding="utf-8")
+    def _obs_vec(sub: Path, name: str, body: str, payload: dict[str, Any], frame: dict[str, Any] | None, rc: int, rsn: str = "") -> dict[str, Any] | None:
+        oc, op, oe = sub / ".drift/contracts", sub / ".drift/profiles", sub / "events"
+        for d in (oc, op, oe):
+            d.mkdir(parents=True)
+        op_f = op / "fuzz@1.toml"
+        op_f.write_text(obs_prof, encoding="utf-8")
+        ocfg = sub / ".drift/config.toml"
+        ocfg.write_text(obs_cfg, encoding="utf-8")
+        sc, dg = approve_fn(body, op_f)
+        (oc / "w1.toml").write_text(sc, encoding="utf-8")
         obs_e: dict[str, Any] = {"schema": "drift.observation/1", "outcome": "returned", "payload": payload}
         if frame is not None:
             obs_e["frame"] = frame
@@ -132,8 +146,9 @@ def check_wave1_parity(
             "schema": "0.3", "digest": dg, "contract": "w1", "level": "unit", "test": "S#t1",
             "cases": ["c1"], "read": ["c1"], "outcome": "passed", "capabilities": caps, "observations": {"c1": obs_e},
         })
-        (ev_dir / "w1.jsonl").write_text(ev_line + "\n", encoding="utf-8")
-        return _compare(drift_bin, dv, c_dir, cfg_p, ev_dir, env, name, rc, rsn)
+        (oe / "w1.meta.json").write_text(meta_txt, encoding="utf-8")
+        (oe / "w1.jsonl").write_text(ev_line + "\n", encoding="utf-8")
+        return _compare(drift_bin, dv, oc, ocfg, oe, env, name, rc, rsn)
 
     base_obs_c = (
         'drift = "0.3"\nid = "w1"\nintent = "Wave 1B obs parity."\n\n'
@@ -152,7 +167,7 @@ def check_wave1_parity(
     )
     c_out_restrict = c_out.replace('at = ["unit"]\n', 'at = ["unit"]\nwrites = []\n')
 
-    for vec in (
+    for i, vec in enumerate((
         ("1b-raw-i64-max-ok", c_min0, {"a": (1 << 63) - 1}, None, 0, ""),
         ("1b-raw-i64-overflow", c_min0, {"a": 1 << 63}, None, 1, "events.invalid"),
         ("1b-tagged-u64-ok", c_min0, {"a": {"$t": "u64", "v": str((1 << 64) - 1)}}, None, 0, ""),
@@ -168,17 +183,13 @@ def check_wave1_parity(
         ("1b-frame-out-allowed", c_out, {"status": 200}, {"writes": ["OUT"]}, 0, ""),
         ("1b-frame-out-forbidden", c_out, {"status": 200}, {"writes": ["OTHER"]}, 1, "proof.not_green"),
         ("1b-frame-d467-missing", c_out_restrict, {"status": 200}, None, 1, "proof.not_green"),
-    ):
-        if div := _obs_vec(*vec):
-            return div
+    )):
+        trials.append(partial(_obs_vec, root / f"obs-{i}", *vec))
 
-    # Wave 1F: break-glass refuses waiver when --base security/guard posture was weakened,
-    # and rejects comment-spoofed valid-before in allowed_signers (CLI <-> MIT parity).
-    if div := _check_break_glass_1f_parity(drift_bin, root / "bg1f", dv, profile_toml, seal_cfg, cfg_toml_fn, approve_fn):
-        return div
-    if div := _check_grant_sig_1c_parity(drift_bin, root / "g1c", dv, profile_toml, seal_cfg, cfg_toml_fn, approve_fn):
-        return div
-    return None
+    # Wave 1F & 1C: break-glass guard posture + grant/signature parity.
+    trials.append(partial(_check_break_glass_1f_parity, drift_bin, root / "bg1f", dv, profile_toml, seal_cfg, cfg_toml_fn, approve_fn))
+    trials.append(partial(_check_grant_sig_1c_parity, drift_bin, root / "g1c", dv, profile_toml, seal_cfg, cfg_toml_fn, approve_fn))
+    return first_divergence(*trials)
 
 
 def _check_break_glass_1f_parity(
@@ -291,7 +302,7 @@ def _check_break_glass_1f_parity(
     for tag, tr_p in (("1f-bg-weakened-guard", tr_ok), ("1f-bg-comment-spoof-vb", tr_spoof)):
         args = [*common, "--trust-root", str(tr_p)]
         cli = _run([str(drift_bin), "gate", *args], env_ent)
-        py = _run([sys.executable, "-B", str(verifier), *args], env_ent)
+        py = run_verifier(_run, verifier, args, env_ent)
         if cli.returncode != 1 or py.returncode != 1:
             return {"vector": tag, "cli_rc": cli.returncode, "py_rc": py.returncode, "cli": cli.stdout + cli.stderr, "py": py.stdout + py.stderr}
         if diffs := dv.compare_gate_parity(json.loads(cli.stdout), json.loads(py.stdout)["contracts"], json.loads(py.stdout)["ok"]):
@@ -316,7 +327,7 @@ def _check_break_glass_1f_parity(
     }), encoding="utf-8")
     args_ok = [*common, "--trust-root", str(tr_ok)]
     cli = _run([str(drift_bin), "gate", *args_ok], env_ent)
-    py = _run([sys.executable, "-B", str(verifier), *args_ok], env_ent)
+    py = run_verifier(_run, verifier, args_ok, env_ent)
     if cli.returncode != 0 or py.returncode != 0:
         return {"vector": "1f-bg-intact-guard-ok", "cli_rc": cli.returncode, "py_rc": py.returncode, "cli": cli.stdout + cli.stderr, "py": py.stdout + py.stderr}
     if diffs := dv.compare_gate_parity(json.loads(cli.stdout), json.loads(py.stdout)["contracts"], json.loads(py.stdout)["ok"]):
@@ -337,13 +348,15 @@ def _sign_env(keygen: str, kp: Path, k_dir: Path, name: str, pl: dict[str, Any],
 def _cmp_args(drift_bin: Path, dv: Any, args: list[str], env: dict[str, str], vector: str, want_rc: int, want_rsn: str = "") -> dict[str, Any] | None:
     verifier = SCRIPTS_DIR / "drift_verify.py"
     cli = _run([str(drift_bin), "gate", *args], env)
-    py = _run([sys.executable, "-B", str(verifier), *args], env)
+    py = run_verifier(_run, verifier, args, env)
     if cli.returncode != want_rc or py.returncode != want_rc:
         return {"vector": vector, "cli_rc": cli.returncode, "py_rc": py.returncode, "cli": cli.stdout + cli.stderr, "py": py.stdout + py.stderr}
     if want_rc == 2:
         return None
     py_doc = json.loads(py.stdout)
     diffs = dv.compare_gate_parity(json.loads(cli.stdout), py_doc["contracts"], py_doc["ok"])
+    if py_doc["ok"] is not (want_rc == 0):
+        diffs.append(f"expected ok={want_rc == 0}, got {py_doc['ok']}")
     if want_rsn and want_rsn not in py_doc["contracts"][0]["reasons"]:
         diffs.append(f"expected {want_rsn}, got {py_doc['contracts'][0]['reasons']}")
     return {"vector": vector, "mismatches": diffs} if diffs else None

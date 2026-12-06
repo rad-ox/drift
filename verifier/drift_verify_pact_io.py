@@ -5,22 +5,17 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from drift_verify_base import ID_RE, SHA256_REF_RE, _has_temporal_bounds, _valid_verify_time, ssh_keygen_executable
+from drift_verify_base import DR2P_FULL_RE, DR2R_FULL_RE, ID_RE, SHA256_REF_RE, _DR2P_RE as DR2P_REF_RE, _check_trust_verify_time, _valid_ext_trust_root_py, ssh_keygen_executable
 from drift_verify_pact_cells import _canon_pretty_py, _extract_sshsig_fp_py, _is_int_c as _is_int, _parse_pact_ack_py, _when_meet_py
 
 PACT_LOCK_SCHEMA = "drift.pact-lock/1"
 PACT_LOCK_DOMAIN = b"drift.pact-lock/2\x00"
 SIG_NAMESPACE = "drift-signature@v1"
-
-DR2P_FULL_RE = re.compile(r"^dr2p:sha256:[0-9a-f]{64}$")
-DR2P_REF_RE = re.compile(r"^dr2p:(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$")
-DR2R_FULL_RE = re.compile(r"^dr2r:sha256:[0-9a-f]{64}$")
 
 
 def _parse_pact_lock_py(text: str, decode_fn: Callable[[str], Any], canon_fn: Callable[[Any], str], jcs_str_fn: Callable[[str], str], jcs_num_fn: Callable[[Any], str]) -> dict[str, Any]:
@@ -120,13 +115,11 @@ def _verify_pact_sigs_py(lock_path: Path, plock: dict[str, Any], trust_root: Pat
                 _add_rsn("pact.signature_invalid")
                 continue
             if trust_root is not None:
-                norm_r = trust_root.as_posix()
-                if trust_root.is_symlink() or not trust_root.is_file() or trust_root.name == "config.toml" or norm_r.startswith(".drift/") or "/.drift/" in norm_r:
+                if not _valid_ext_trust_root_py(trust_root):
                     _add_rsn("trust.root_required")
                     continue
-                has_temp, invalid_temp = _has_temporal_bounds(trust_root.read_text("utf-8"))
-                v_opt = _valid_verify_time(verify_time) if verify_time else ""
-                if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
+                v_opt, vt_ok = _check_trust_verify_time(trust_root.read_text("utf-8"), verify_time)
+                if not vt_ok:
                     _add_rsn("trust.verify_time_required")
                     continue
                 vf_cmd = [ssh_keygen, "-Y", "verify", "-q", "-f", str(trust_root), "-I", signer, "-n", SIG_NAMESPACE, "-s", tmp_sig, *(["-O", f"verify-time={v_opt}"] if v_opt else [])]

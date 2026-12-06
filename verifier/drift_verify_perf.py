@@ -2,6 +2,7 @@
 """DRIFT Independent Reference Performance Evidence Verifier (MIT License)."""
 
 from __future__ import annotations
+import hashlib
 import math
 from pathlib import Path
 from typing import Any, Callable
@@ -169,7 +170,9 @@ def load_measurement_bundle(manifest_path: Path | None, decode_fn: Callable[[str
     cb = (r_item["contract"], r_item["budget"])
     if cb in res_by_cb: raise ValueError("dup_cb_result")
     res_by_cb[cb] = r_item
-  return {"active": True, "invalid": False, "run_id": run_id, "subject_artifact": sub_art, "subject_tree": sub_tree, "expected_budgets": exp_b, "protocols": protocols, "environments": environments, "baselines": baselines, "results_by_cb": res_by_cb}
+  return {"active": True, "invalid": False, "run_id": run_id, "manifest_digest": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
+          "subject_artifact": sub_art, "subject_tree": sub_tree, "expected_budgets": exp_b, "protocols": protocols,
+          "environments": environments, "baselines": baselines, "results_by_cb": res_by_cb}
  except Exception as exc:
   return {"active": True, "invalid": True, "error": str(exc)}
 def _env_ok(keys: list[str], d_map: dict[str, str], o_map: dict[str, str]) -> bool:

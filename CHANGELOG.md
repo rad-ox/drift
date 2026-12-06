@@ -2,6 +2,37 @@
 
 User-visible changes and capabilities by release.
 
+## 0.14.1
+
+- Release `0.14.1`.
+- Fix test double-free in `bridge_oracle_parity_test.v` (`(&array(&args)).free()`) and racy-git mtime flake in `46-snapshot-fast-proof`.
+
+## 0.14.0
+
+- Release `0.14.0`.
+- Fix Free-edition `-gc none` use-after-free in `finalize_gate_enterprise_runs` when appending `trust.root_required` to heap-allocated gate reasons.
+- Fix V 0.5.3 macOS Zig cross-compilation in `Makefile`, `release_packaging.py`, and `lsp_s0_bench.py` by stubbing `<mach/mach_vm.h>` and linking V C runtime sources.
+- Free `drift lsp` adds contextual completion, safe quick fixes for DR-E004 and missing scope fields, and live profile overlays. Edits never touch approval.
+- Add explicit per-case `allow_unread_when`/`allowUnreadWhen` opt-out (rejecting conflict with `strict_when`/`strictWhen`) across Python, JS/TS, Rust, and JVM bridges.
+- Standardize bridge `<= 4096` B cap on projected UTF-8 `payload` (`4095/4096/4097` B, `1024/1025` runes), align case `155` to `50 ms`, and wire `sweep simplify --level epistemic` advisories.
+- Make contributor test runs more reliable: preserve flaky failures, invalidate cached results when build inputs change, isolate proof runs, and reduce timed CI noise.
+- Integrate `drift_base_replay` skip/Go/ack/pin hardening, `drift run` optional-plan caching, and `drift record` POSIX `poll()` + extended token redaction on V 0.5.3.
+- Show what `killed` does and doesn't prove with new red-team cases, check configuration before approval, and surface hints for `policy.ignore`, `scope.reads`, and weak test oracles.
+- Fix `drift mutants` allow/forbid sort, standalone profile `DR-E004` parity, pact fleet retry-budget squeeze, and `drift_v` shard locking, projected 4 KiB observations, and `each_case` filtering.
+- Ship machine-checked `verifier/manifest.json` and opt-in `--strict-hex` 64-hex pin parity across V `gate` and MIT `drift_verify.py` (`70-cli-help-gate` golden).
+- Add experimental Free read-only `drift mcp [--stdio] [--root DIR...]` newline JSON-RPC server (4 confined tools, prompt-injection framing, zero approval authority, LSan exit 0).
+- Add MIT HTTP/CLI black-box process-boundary observer (`verifier/drift_blackbox_observer.py`) closing A10/A11 with `drift.observation/1` shards and bridge-session reconciliation.
+- Add Free local-only `drift record -- <cmd>` observation trace producer with pre-write secret redaction, `--runs` stability demotion, and `CI=true` refusal (0 TCB).
+- Default `drift approve --by` for single-approver configs and add content-addressed view/plan caching plus `--junit` ingestion on `drift run --gate` (0 TCB).
+- Separate `authority_root` from `subject_root` (`--subject-root`, `--base-profiles`, `70-cli-help-gate` golden) across V `gate` and MIT `drift_verify.py`.
+- Add `verifier/drift_base_authority.py` 3-tier sub-second `base_sha` acquisition (cat-file, depth-1 blobless fetch, OID-verified REST), honest posture, and policy-change guard.
+- Add Free `drift start <owner> [dir] [--pin TEST] [--profile REF]` 1-command onboarding and bundled starter profile auto-resolution in `drift new --profile` (0 TCB).
+- Add Zero-TOML Base-Tests Replay (`drift_base_replay.py`, `action.yml` `test:`/`require-baseline:`) with single-batch overlay, 3-comparison anti-spam, and typed `uncomparable`.
+- Unify `action.yml` PR comments and Step Summaries into one `always()` Correctness Receipt (`drift_sarif.py --compose`) with collapsed greens and `verified`/`bound` split.
+- Rename conformance case `278` Lean 4 golden keys to `lean4_expected_declarations_found` and `lean4_source_scan_found_no_hole_tokens` to reflect structural source scanning.
+- Harden pact `trust_root` resolution, align mutation `killed` parity, hash perf manifests for attestations, and pin README/release Action SHAs.
+- Enable `<autoPublish>true</autoPublish>` on `central-publishing-maven-plugin` so validated Maven Central deployments publish automatically after GitHub `release` approval.
+
 ## 0.13.4
 
 - Release `0.13.4`.

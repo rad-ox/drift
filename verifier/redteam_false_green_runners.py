@@ -15,6 +15,39 @@ from typing import Any
 from drift_verify import compare_gate_parity
 from drift_verify_base import canonical_json
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _SCRIPTS_DIR.parent
+
+
+def _find_bridge_py() -> Path:
+    for cand in (_ROOT_DIR / "integrations/py", _ROOT_DIR / "bridges"):
+        if (cand / "drift.py").is_file():
+            return cand
+    raise FileNotFoundError("cannot locate drift.py bridge")
+
+
+def _find_verifier_py() -> Path:
+    for cand in (_SCRIPTS_DIR / "drift_verify.py", _ROOT_DIR / "verifier/drift_verify.py"):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("cannot locate drift_verify.py")
+
+
+def detect_edition(drift_bin: Path) -> str:
+    """Detect effective DRIFT edition ('free', 'pro', or 'enterprise') from `drift version --json`."""
+    try:
+        res = subprocess.run([str(drift_bin), "version", "--json"], capture_output=True, text=True, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            doc = json.loads(res.stdout)
+            eff = str(doc.get("effective_edition", "")).strip().lower()
+            if eff in ("free", "pro", "enterprise"):
+                return eff
+            if "mutation_attest" in (doc.get("capabilities") or []):
+                return "enterprise"
+    except Exception:
+        pass
+    return "free"
+
 _BRIDGE_ASSERTION_EXIT = 86
 _BRIDGE_ASSERTION_REMAP = 87
 

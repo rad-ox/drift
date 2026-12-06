@@ -58,6 +58,14 @@ inputs:
     description: 'Optional head JUnit XML path/directory for Zero-TOML ratcheting'
     required: false
     default: ''
+  test:
+    description: 'Optional test command for Zero-TOML Base-Tests Replay against base commit tests'
+    required: false
+    default: ''
+  require-baseline:
+    description: 'Fail closed (exit 1) when Base-Tests Replay is uncomparable ("true"|"false")'
+    required: false
+    default: 'false'
   trust-root:
     description: 'Optional external OpenSSH allowed_signers path (outside .drift/) for cryptographic verification in verifier mode'
     required: false
@@ -80,6 +88,8 @@ runs:
         INPUT_EVENTS: ${{ inputs.events }}
         INPUT_JUNIT_BASE: ${{ inputs.junit-base }}
         INPUT_JUNIT_HEAD: ${{ inputs.junit-head }}
+        INPUT_TEST: ${{ inputs.test }}
+        INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_CROSS_VERIFY: ${{ inputs.cross-verify }}
         INPUT_PR_COMMENT: ${{ inputs.pr-comment }}
@@ -104,6 +114,10 @@ runs:
         case "${INPUT_PR_COMMENT-}" in
           true|false) ;;
           *) fail "invalid pr-comment '${INPUT_PR_COMMENT-}' (expected 'true' or 'false')" ;;
+        esac
+        case "${INPUT_REQUIRE_BASELINE:-false}" in
+          true|false) ;;
+          *) fail "invalid require-baseline '${INPUT_REQUIRE_BASELINE-}' (expected 'true' or 'false')" ;;
         esac
         if [ -n "${INPUT_PR_NUMBER-}" ] && ! [[ "${INPUT_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
           fail "invalid pr-number '${INPUT_PR_NUMBER}' (expected positive integer)"
@@ -130,11 +144,12 @@ runs:
         if { [ -n "${INPUT_JUNIT_BASE-}" ] && [ -z "${INPUT_JUNIT_HEAD-}" ]; } || { [ -z "${INPUT_JUNIT_BASE-}" ] && [ -n "${INPUT_JUNIT_HEAD-}" ]; }; then
           fail "both 'junit-base' and 'junit-head' must be set together"
         fi
-        if [ -z "${INPUT_EVENTS-}" ] && [ -z "${INPUT_JUNIT_BASE-}" ] && [ -z "${INPUT_JUNIT_HEAD-}" ]; then
-          fail "nothing configured; provide 'events' for DRIFT proof gate and/or both 'junit-base' and 'junit-head' for JUnit ratcheting"
+        if [ -z "${INPUT_EVENTS-}" ] && [ -z "${INPUT_JUNIT_BASE-}" ] && [ -z "${INPUT_JUNIT_HEAD-}" ] && [ -z "${INPUT_TEST-}" ]; then
+          fail "nothing configured; provide 'events', 'test', and/or both 'junit-base' and 'junit-head'"
         fi
 
     - name: Run Zero-TOML JUnit Test-Erosion Ratchet (Optional)
+      id: junit
       if: ${{ inputs.junit-base != '' && inputs.junit-head != '' }}
       shell: bash
       env:
@@ -283,13 +298,200 @@ runs:
         py_bin="$(resolve_tool python)" || { echo "drift-action: Python 3.11+ required" >&2; exit 2; }
         abs_jbase="$(_abs_path "$INPUT_JUNIT_BASE")"
         abs_jhead="$(_abs_path "$INPUT_JUNIT_HEAD")"
+        gh_out=""
+        [ -n "${GITHUB_OUTPUT:-}" ] && gh_out="$(_abs_path "$GITHUB_OUTPUT")"
         summary_arg=()
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        if [ -z "$gh_out" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           summary_arg=(--summary "$(_abs_path "$GITHUB_STEP_SUMMARY")")
         fi
         act_path="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
         _enter_action_cwd
+        if [ -n "$gh_out" ]; then
+          saved_junit="$(mktemp "${RUNNER_TEMP:-/tmp}/drift-receipt-junit.XXXXXX.json")"
+          set +e
+          "$py_bin" -I -B "${act_path}/verifier/drift_junit_ratchet.py" --base "$abs_jbase" --head "$abs_jhead" --json > "$saved_junit"
+          j_rc=$?
+          set -e
+          if [ -s "$saved_junit" ]; then
+            printf 'report=%s\n' "$saved_junit" >> "$gh_out"
+          else
+            rm -f "$saved_junit"
+          fi
+          exit "$j_rc"
+        fi
         "$py_bin" -I -B "${act_path}/verifier/drift_junit_ratchet.py" --base "$abs_jbase" --head "$abs_jhead" "${summary_arg[@]+"${summary_arg[@]}"}"
+
+    - name: Run DRIFT Base-Tests Replay (Optional)
+      id: replay
+      if: ${{ inputs.test != '' }}
+      shell: bash
+      env:
+        INPUT_TEST: ${{ inputs.test }}
+        INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
+      run: |
+        set -euo pipefail
+        unset GITHUB_TOKEN GH_TOKEN INPUT_GITHUB_TOKEN DRIFT_ACTIONS_TOKEN
+        _to_posix() {
+          local p="$1" drv rest
+          [ -n "$p" ] || return 0
+          case "$p" in
+            [A-Za-z]:\\*|[A-Za-z]:/*)
+              if [ -x /usr/bin/cygpath ]; then
+                /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
+              fi
+              drv="${p:0:1}"
+              drv="${drv,,}"
+              rest="${p:2}"
+              rest="${rest//\\//}"
+              printf '/%s%s' "$drv" "$rest"
+              ;;
+            *)
+              printf '%s' "${p//\\//}"
+              ;;
+          esac
+        }
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _abs_path() {
+          local p="$1"
+          [ -n "$p" ] || return 0
+          case "$p" in
+            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
+            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
+          esac
+        }
+        _sanitize_path() {
+          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
+          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
+          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
+            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
+          fi
+          _ad_to() {
+            local target="$1" x="$2" rp cur
+            [ -n "$x" ] || return 0
+            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
+            [ -d "$x" ] && [ -x "$x" ] || return 0
+            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
+            [ -n "$rp" ] || return 0
+            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
+            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
+            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
+            if [ "$target" = "py" ]; then
+              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
+              py_sp="${py_sp:+$py_sp:}$rp"
+            else
+              case ":$sp:" in *":$rp:"*) return 0 ;; esac
+              sp="${sp:+$sp:}$rp"
+            fi
+          }
+          pl_p="$(_to_posix "${pythonLocation:-}")"
+          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
+          if [ -n "$pl_p" ]; then
+            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
+              _ad_to py "$d"
+            done
+          fi
+          if [ -n "$tc_p" ]; then
+            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
+              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
+              _ad_to py "$d"
+            done
+          fi
+          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
+            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
+            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
+            /c/hostedtoolcache/windows/Python/*/x64; do
+            _ad_to main "$d"
+          done
+          if [ -n "$tc_p" ]; then
+            for d in "${tc_p%/}"/PowerShell/*/x64; do
+              _ad_to main "$d"
+            done
+          fi
+          if [ -n "$py_sp" ]; then
+            IFS=':' read -ra _py_arr <<< "$py_sp"
+            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
+              _ad_to main "$d"
+            done
+          fi
+          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
+        }
+        _sanitize_path
+        resolve_tool() {
+          local kind="$1" c d n t tp names search_dirs
+          if [ "$kind" = "python" ]; then
+            names=(python3 python python.exe)
+            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
+          else
+            names=(pwsh pwsh.exe)
+            search_dirs="${PATH:-}"
+          fi
+          [ -n "$search_dirs" ] || return 1
+          IFS=':' read -ra _pd <<< "$search_dirs"
+          for d in "${_pd[@]+"${_pd[@]}"}"; do
+            [ -n "$d" ] || continue
+            for n in "${names[@]}"; do
+              c="${d%/}/${n}"
+              [ -f "$c" ] && [ -x "$c" ] || continue
+              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
+              tp="${t%/*}"
+              [ -n "$tp" ] || tp="/"
+              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
+              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
+              if [ "$kind" = "python" ]; then
+                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
+              fi
+              printf '%s' "$c"
+              return 0
+            done
+          done
+          return 1
+        }
+        _enter_action_cwd() {
+          local act_p act_r
+          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
+          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
+            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
+            if [ -n "$act_r" ]; then
+              case "$act_r" in
+                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
+                *)
+                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
+                    cd -- "$act_r"
+                    return 0
+                  fi
+                  ;;
+              esac
+            fi
+          fi
+          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
+          cd -- "$_action_tmp_cwd"
+        }
+        _action_tmp_cwd=""
+        trap '[ -n "${_action_tmp_cwd:-}" ] && [ -d "$_action_tmp_cwd" ] && rm -rf "$_action_tmp_cwd" || true' EXIT
+        py_bin="$(resolve_tool python)" || { echo "drift-action: Python 3.11+ required" >&2; exit 2; }
+        gh_out=""
+        [ -n "${GITHUB_OUTPUT:-}" ] && gh_out="$(_abs_path "$GITHUB_OUTPUT")"
+        ev_path=""
+        [ -n "${GITHUB_EVENT_PATH:-}" ] && ev_path="$(_abs_path "$GITHUB_EVENT_PATH")"
+        act_path="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
+        _enter_action_cwd
+        r_args=(--repo-root "$_ORIG_PWD" --test-cmd "$INPUT_TEST" --fetch-remote origin)
+        [ -n "$ev_path" ] && r_args+=(--github-event "$ev_path")
+        [ "${INPUT_REQUIRE_BASELINE:-false}" = "true" ] && r_args+=(--require-baseline)
+        if [ -n "$gh_out" ]; then
+          saved_r="$(mktemp "${RUNNER_TEMP:-/tmp}/drift-receipt-replay.XXXXXX.json")"
+          set +e
+          "$py_bin" -I -B "${act_path}/verifier/drift_base_replay.py" "${r_args[@]}" --json-out "$saved_r"
+          r_rc=$?
+          set -e
+          if [ -s "$saved_r" ]; then
+            printf 'report=%s\n' "$saved_r" >> "$gh_out"
+          else
+            rm -f "$saved_r"
+          fi
+          exit "$r_rc"
+        fi
+        "$py_bin" -I -B "${act_path}/verifier/drift_base_replay.py" "${r_args[@]}"
 
     - name: Install DRIFT Free CLI on Windows (Isolated Prefix)
       id: win-cli
@@ -366,6 +568,7 @@ runs:
         }
 
     - name: Run DRIFT Contract Proof Gate
+      id: gate
       if: ${{ inputs.events != '' }}
       shell: bash
       env:
@@ -376,8 +579,6 @@ runs:
         INPUT_CROSS_VERIFY: ${{ inputs.cross-verify }}
         INPUT_PR_COMMENT: ${{ inputs.pr-comment }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
-        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
-        DRIFT_ACTIONS_TOKEN: ${{ github.token }}
         INPUT_BYO_CLI_PATH: ${{ inputs.byo-cli-path }}
         INPUT_BYO_CLI_SHA256: ${{ inputs.byo-cli-sha256 }}
         INPUT_SARIF: ${{ inputs.sarif-file }}
@@ -523,6 +724,13 @@ runs:
           _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
           cd -- "$_action_tmp_cwd"
         }
+        _check_action_helper() {
+          local p="$act_path/action" ws="${_SAFE_WS:-$_SAFE_CWD}" dir
+          case "$act_path" in /*|[A-Za-z]:/*) ;; *) fail "invalid Action path" ;; esac
+          [ ! -L "$p" ] && [ ! -L "$p/$1" ] && [ -f "$p/$1" ] || fail "unsafe Action helper: $1"
+          dir="$(cd -P -- "$p" && pwd)" || fail "invalid Action helper path"
+          case "$dir" in "$_SAFE_CWD"|"$_SAFE_CWD"/*|"$ws"|"$ws"/*) fail "Action helper inside checkout" ;; esac
+        }
         report_json="" cross_json="" norm_json="" pnorm_json="" summary_md="" drift_prefix="" _action_tmp_cwd=""
         cleanup() {
           rm -f "${report_json:-}" "${cross_json:-}" "${norm_json:-}" "${pnorm_json:-}" "${summary_md:-}"
@@ -534,15 +742,7 @@ runs:
           fi
         }
         trap cleanup EXIT
-        _ti="${INPUT_GITHUB_TOKEN:-}"
-        _te="${GITHUB_TOKEN:-}"
-        _tb="${DRIFT_ACTIONS_TOKEN:-}"
-        _post_tok="${_ti:-$_te}"
-        _post_builtin="0"
-        if [ -n "$_tb" ] && [ -n "$_post_tok" ] && [ "$_post_tok" = "$_tb" ]; then
-          _post_builtin="1"
-        fi
-        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN _ti _te _tb
+        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN
         fail() { echo "drift-action: $1" >&2; exit 2; }
         case "${INPUT_MODE-}" in
           verifier|cli) ;;
@@ -555,6 +755,10 @@ runs:
         case "${INPUT_PR_COMMENT-}" in
           true|false) ;;
           *) fail "invalid pr-comment '${INPUT_PR_COMMENT-}' (expected 'true' or 'false')" ;;
+        esac
+        case "${INPUT_REQUIRE_BASELINE:-false}" in
+          true|false) ;;
+          *) fail "invalid require-baseline '${INPUT_REQUIRE_BASELINE-}' (expected 'true' or 'false')" ;;
         esac
         if [ -n "${INPUT_PR_NUMBER-}" ] && ! [[ "${INPUT_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
           fail "invalid pr-number '${INPUT_PR_NUMBER}' (expected positive integer)"
@@ -593,162 +797,24 @@ runs:
           GITHUB_STEP_SUMMARY="$(_abs_path "$GITHUB_STEP_SUMMARY")"
           export GITHUB_STEP_SUMMARY
         fi
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          GITHUB_OUTPUT="$(_abs_path "$GITHUB_OUTPUT")"
+          export GITHUB_OUTPUT
+        fi
         if [ -n "${GITHUB_EVENT_PATH:-}" ]; then
           GITHUB_EVENT_PATH="$(_abs_path "$GITHUB_EVENT_PATH")"
           export GITHUB_EVENT_PATH
         fi
         act_path="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
+        _check_action_helper norm_report.py
         shadow_state_dir=""
         if [ -n "${DRIFT_STATE_DIR:-}" ] || [ ! -e "$abs_contracts" ]; then
+          _check_action_helper shadow_check.py
           set +e
-          shadow_out="$("$py_bin" -I -B - "${act_path}/verifier" \
+          shadow_out="$("$py_bin" -I -B "${act_path}/action/shadow_check.py" "${act_path}/verifier" \
             "$INPUT_CONTRACTS" "$abs_contracts" \
             "$INPUT_CONFIG" "$abs_config" \
-            "$INPUT_EVENTS" "$abs_events" <<'PY'
-        import os, pathlib, sys
-
-        sys.path.insert(0, sys.argv[1])
-        from drift_verify_subject import lookup_registered_shadow_py, resolve_shadow_roots_impl
-
-        raw_c, cur_c, raw_cfg, cur_cfg, raw_ev, cur_ev = sys.argv[2:8]
-        env_sd = os.environ.get("DRIFT_STATE_DIR", "").strip()
-        no_reg = str(pathlib.Path(sys.argv[1]) / "__no_reg__")
-
-
-        def _is_rel_raw(raw: str) -> bool:
-            if not raw or raw.startswith(("/", "\\")):
-                return False
-            if len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in ("/", "\\"):
-                return False
-            return True
-
-
-        def _exists_local(raw: str, cur: str) -> bool:
-            if cur and (pathlib.Path(cur).exists() or pathlib.Path(cur).is_symlink()):
-                return True
-            if _is_rel_raw(raw):
-                rel = pathlib.Path.cwd() / raw
-                if rel.exists() or rel.is_symlink():
-                    return True
-            return False
-
-
-        def _eff_path(raw: str, cur: str, sd_root: pathlib.Path | None) -> str:
-            if sd_root is not None and _is_rel_raw(raw) and not _exists_local(raw, cur):
-                cand = sd_root / raw
-                if cand.exists() or cand.is_symlink():
-                    return str(cand)
-            return cur
-
-
-        def _chk_targets(roots: dict, label: str, eff_c: str, eff_cfg: str, eff_e: str) -> None:
-            os.environ.pop("DRIFT_STATE_DIR", None)
-            os.environ["DRIFT_SHADOW_REGISTRY"] = no_reg
-
-            def _one(cand: pathlib.Path) -> None:
-                t_roots = resolve_shadow_roots_impl(cand.resolve())
-                if t_roots.get("is_shadow") and (
-                    not roots.get("is_shadow") or t_roots["area_root"] != roots["area_root"]
-                ):
-                    raise ValueError(
-                        f"target shadow root {t_roots['area_root']} disagrees with {label} {roots['area_root']}"
-                    )
-
-            if eff_c:
-                p = pathlib.Path(eff_c)
-                if p.exists() or p.is_symlink():
-                    _one(p)
-                    if p.is_dir():
-                        for cf in sorted(p.glob("*.toml")):
-                            if cf.exists() or cf.is_symlink():
-                                _one(cf)
-
-            if eff_cfg:
-                p = pathlib.Path(eff_cfg)
-                if p.exists() or p.is_symlink():
-                    _one(p)
-
-            _RECEIPT_SUFFIXES = (
-                ".model.json",
-                ".security.json",
-                ".formal.json",
-                ".parity.json",
-                ".migration.json",
-                ".deployment.json",
-                ".signal.json",
-                ".study.json",
-                ".evaluation.json",
-                ".sim.json",
-                ".composition.json",
-                ".bundle.json",
-                ".sig.json",
-                ".snapshot.json",
-            )
-
-            if eff_e:
-                p = pathlib.Path(eff_e)
-                if p.exists() or p.is_symlink():
-                    _one(p)
-                    if p.is_dir():
-                        for sf in sorted(p.glob("*.jsonl")):
-                            if sf.exists() or sf.is_symlink():
-                                _one(sf)
-                            mp = sf.with_suffix(".meta.json")
-                            if mp.exists() or mp.is_symlink():
-                                _one(mp)
-                        for ef in sorted(p.iterdir()):
-                            if (
-                                ef.name.endswith(_RECEIPT_SUFFIXES)
-                                and not ef.is_dir()
-                                and (ef.exists() or ef.is_symlink())
-                            ):
-                                _one(ef)
-                    elif p.name.endswith(".jsonl"):
-                        mp = p.with_suffix(".meta.json")
-                        if mp.exists() or mp.is_symlink():
-                            _one(mp)
-
-
-        try:
-            roots = None
-            label = ""
-            if env_sd:
-                sd_p = pathlib.Path(env_sd)
-                if not sd_p.is_dir():
-                    raise ValueError(f"no such shadow state directory: {env_sd}")
-                roots = resolve_shadow_roots_impl(sd_p)
-                label = "DRIFT_STATE_DIR"
-            elif not _exists_local(raw_c, cur_c):
-                reg = lookup_registered_shadow_py(pathlib.Path.cwd())
-                if reg:
-                    reg_p = pathlib.Path(reg)
-                    roots = resolve_shadow_roots_impl(reg_p, reg)
-                    r_cwd = pathlib.Path.cwd().resolve()
-                    if roots.get("is_shadow") and not (
-                        r_cwd.is_relative_to(roots["source_root"]) or r_cwd.is_relative_to(roots["area_root"])
-                    ):
-                        raise ValueError(
-                            f"registered shadow area ({reg_p}) is bound to {roots['source_root']}, not {r_cwd}"
-                        )
-                    label = "registered shadow area"
-
-            sd_root = roots["area_root"] if (roots and roots.get("is_shadow")) else None
-            eff_c = _eff_path(raw_c, cur_c, sd_root)
-            eff_cfg = _eff_path(raw_cfg, cur_cfg, sd_root)
-            eff_ev = _eff_path(raw_ev, cur_ev, sd_root)
-            if roots is not None:
-                _chk_targets(roots, label, eff_c, eff_cfg, eff_ev)
-
-            vals = (str(sd_root) if sd_root is not None else "", eff_c, eff_cfg, eff_ev)
-            for v in vals:
-                if "\n" in v or "\r" in v or "\x00" in v:
-                    raise ValueError("control character in resolved shadow path")
-            sys.stdout.buffer.write(("\n".join((*vals, "END")) + "\n").encode("utf-8"))
-        except Exception as exc:
-            sys.stderr.write(f"drift-action: {exc}\n")
-            raise SystemExit(2)
-        PY
-          )"
+            "$INPUT_EVENTS" "$abs_events")"
           shadow_rc=$?
           set -e
           [ "$shadow_rc" -eq 0 ] || exit 2
@@ -777,138 +843,10 @@ runs:
 
         if [ "$INPUT_MODE" = "cli" ]; then
           if [ -n "${INPUT_BYO_CLI_PATH:-}" ]; then
+            _check_action_helper byo_exec.py
             set +e
-            "$py_bin" -I -B - "$INPUT_BYO_CLI_PATH" "$INPUT_BYO_CLI_SHA256" \
-              "$abs_contracts" "$abs_config" "$abs_events" "$shadow_state_dir" <<'PY' > "$report_json"
-        import hashlib, hmac, os, re, stat, subprocess, sys
-
-        op = os.path
-        path, exp, contracts, cfg, events = sys.argv[1:6]
-        state_dir = sys.argv[6] if len(sys.argv) > 6 else ""
-
-
-        def die(msg):
-            sys.stderr.write(f"drift-action: byo-cli-path {msg}\n")
-            raise SystemExit(2)
-
-
-        if not op.isabs(path):
-            die("must be an absolute path")
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", exp):
-            die("sha256 must be 64 hex chars")
-        try:
-            lst = os.lstat(path)
-        except OSError as exc:
-            die(f"stat failed: {exc}")
-        if stat.S_ISLNK(lst.st_mode):
-            die("refusing symlink")
-        if not stat.S_ISREG(lst.st_mode):
-            die("must be a regular file")
-        if os.name != "nt" and not os.access(path, os.X_OK):
-            die("is not executable")
-
-        argv = [path, "gate", contracts, "--config", cfg, "--events", events, "--json"]
-        if state_dir:
-            argv.extend(["--state-dir", state_dir])
-        if os.name == "nt":
-            import ctypes
-            from ctypes import wintypes as wt
-
-            k, vp = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.c_void_p
-            for fn, at, rt in (
-                ("GetFileAttributesW", [wt.LPCWSTR], wt.DWORD),
-                ("CreateFileW", [wt.LPCWSTR, wt.DWORD, wt.DWORD, vp, wt.DWORD, wt.DWORD, vp], vp),
-                ("GetFileType", [vp], wt.DWORD),
-                ("ReadFile", [vp, vp, wt.DWORD, ctypes.POINTER(wt.DWORD), vp], wt.BOOL),
-                ("GetFinalPathNameByHandleW", [vp, wt.LPWSTR, wt.DWORD, wt.DWORD], wt.DWORD),
-                ("CloseHandle", [vp], wt.BOOL),
-            ):
-                getattr(k, fn).argtypes, getattr(k, fn).restype = at, rt
-            norm = cur = op.normpath(path)
-            while True:
-                attrs = k.GetFileAttributesW(cur)
-                if attrs == 0xFFFFFFFF or (attrs & 0x400):
-                    die(f"reparse-point or unreadable path: {cur}")
-                par = op.dirname(cur)
-                if par == cur:
-                    break
-                cur = par
-            hnd = k.CreateFileW(norm, 0x80000000, 0x00000001, None, 3, 0x00200080, None)
-            if not hnd or hnd == vp(-1).value:
-                die("cannot lock for verified execution")
-            try:
-                if k.GetFileType(hnd) != 1:
-                    die("not a disk file")
-                buf = ctypes.create_unicode_buffer(32768)
-                nlen = k.GetFinalPathNameByHandleW(hnd, buf, 32768, 0)
-                if not nlen or nlen >= 32768:
-                    die("cannot resolve final path")
-                fp = buf.value[4:] if buf.value.startswith("\\\\?\\") else buf.value
-                if op.normcase(op.normpath(fp)) != op.normcase(norm):
-                    die("final target mismatch")
-                h = hashlib.sha256()
-                rbuf = ctypes.create_string_buffer(65536)
-                nread = wt.DWORD(0)
-                while True:
-                    if not k.ReadFile(hnd, rbuf, 65536, ctypes.byref(nread), None):
-                        die("read failed")
-                    if nread.value == 0:
-                        break
-                    h.update(rbuf.raw[:nread.value])
-                if not hmac.compare_digest(h.hexdigest().lower(), exp.lower()):
-                    die("sha256 mismatch")
-                raise SystemExit(subprocess.run([fp, *argv[1:]], check=False).returncode)
-            finally:
-                k.CloseHandle(hnd)
-
-        if os.execve not in os.supports_fd:
-            if path != op.normpath(path) or path != op.realpath(path):
-                die("non-fdexec requires canonical symlink-free path")
-            if os.geteuid() == 0:
-                die("non-fdexec immutable check unavailable as root")
-            cur = path
-            while True:
-                cst = os.lstat(cur)
-                if stat.S_ISLNK(cst.st_mode) or cst.st_uid != 0 or (cst.st_mode & 0o022) or os.access(cur, os.W_OK):
-                    die(f"mutable or symlinked non-fdexec path: {cur}")
-                par = op.dirname(cur)
-                if par == cur:
-                    break
-                cur = par
-
-        try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        except OSError as exc:
-            die(f"open failed: {exc}")
-        try:
-            fst = os.fstat(fd)
-            if not stat.S_ISREG(fst.st_mode) or fst.st_ino != lst.st_ino or fst.st_dev != lst.st_dev:
-                die("changed or not regular")
-            h = hashlib.sha256()
-            while True:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-            if not hmac.compare_digest(h.hexdigest().lower(), exp.lower()):
-                die("sha256 mismatch")
-            if os.execve in os.supports_fd:
-                os.lseek(fd, 0, os.SEEK_SET)
-                os.set_inheritable(fd, True)
-                try:
-                    os.execve(fd, argv, os.environ)
-                except OSError as exc:
-                    die(f"exec failed: {exc}")
-            lst2 = os.lstat(path)
-            if stat.S_ISLNK(lst2.st_mode) or lst2.st_ino != fst.st_ino or lst2.st_dev != fst.st_dev:
-                die("identity changed")
-            raise SystemExit(subprocess.run(argv, check=False).returncode)
-        finally:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        PY
+            "$py_bin" -I -B "${act_path}/action/byo_exec.py" "$INPUT_BYO_CLI_PATH" "$INPUT_BYO_CLI_SHA256" \
+              "$abs_contracts" "$abs_config" "$abs_events" "$shadow_state_dir" </dev/null > "$report_json"
             gate_rc=$?
             set -e
           else
@@ -1000,30 +938,7 @@ runs:
 
         orig_gate_rc="$gate_rc"
         norm_report() {
-          "$py_bin" -I -B - "$1" "$2" "$3" <<'PY'
-        import json, pathlib, sys
-
-        src, dst, rc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3])
-        raw = src.read_text(encoding="utf-8") if src.is_file() else ""
-        if not raw.strip():
-            raise SystemExit(2)
-        doc = json.loads(raw)
-        if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
-            raise SystemExit(2)
-        if (rc == 0 and not doc["ok"]) or (rc == 1 and doc["ok"]):
-            raise SystemExit(2)
-        if isinstance(doc.get("contracts"), list):
-            if not all(isinstance(c, dict) for c in doc["contracts"]):
-                raise SystemExit(2)
-            out = doc
-        elif "contract" in doc or "id" in doc:
-            out = {"ok": doc["ok"], "contracts": [doc]}
-            if "drift" in doc:
-                out["drift"] = doc["drift"]
-        else:
-            raise SystemExit(2)
-        dst.write_text(json.dumps(out), encoding="utf-8")
-        PY
+          "$py_bin" -I -B "${act_path}/action/norm_report.py" "$1" "$2" "$3"
         }
         set +e
         norm_report "$report_json" "$pnorm_json" "$orig_gate_rc"
@@ -1051,6 +966,7 @@ runs:
           [ "$norm_rc" -eq 0 ] && cp "$pnorm_json" "$norm_json"
         fi
 
+        gate_err=""
         if [ "$norm_rc" -eq 0 ]; then
           sarif_args=(--input "$norm_json" --summary "$summary_md")
           [ -n "$abs_sarif" ] && sarif_args+=(--sarif "$abs_sarif")
@@ -1060,227 +976,250 @@ runs:
           set -e
           if [ "$sarif_rc" -ne 0 ]; then
             gate_rc=2
+            gate_err="Malformed gate JSON report."
             printf '## DRIFT Release Gate — Error (exit 2)\n\nMalformed gate JSON report.\n' > "$summary_md"
           fi
         else
           gate_rc=2
+          gate_err="No valid gate verdict JSON was produced."
           printf '## DRIFT Release Gate — Error (exit 2)\n\nNo valid gate verdict JSON was produced.\n' > "$summary_md"
         fi
 
         [ -n "$parity_note" ] && printf '\n%s\n' "$parity_note" >> "$summary_md"
-        [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_md" ] && cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
-
-        if [ "${INPUT_PR_COMMENT}" = "true" ]; then
-          set +e
-          DRIFT_POST_TOKEN="$_post_tok" DRIFT_POST_BUILTIN="$_post_builtin" \
-            "$py_bin" -I -B - "$summary_md" <<'PY'
-        import json, os, re, sys, urllib.error, urllib.parse, urllib.request
-
-        MARKER = "<!-- drift-release-gate-summary -->"
-        E = os.environ.get
-        ev_name = E("GITHUB_EVENT_NAME", "")
-        if ev_name == "pull_request_target":
-            sys.stderr.write("drift-action: security error: pr-comment=true forbidden under pull_request_target (docs/workflows/github-actions.md)\n")
-            raise SystemExit(2)
-
-
-        def warn(msg):
-            print(f"::warning::drift-action: {msg}")
-
-
-        def skip(msg):
-            warn(msg)
-            raise SystemExit(0)
-
-
-        def as_dict(val):
-            return val if isinstance(val, dict) else {}
-
-
-        def as_str(val):
-            return str(val or "")
-
-
-        def pos_int(val):
-            return isinstance(val, int) and not isinstance(val, bool) and val > 0
-
-
-        if ev_name not in ("pull_request", "workflow_run"):
-            skip(f"pr-comment unsupported on event '{ev_name or 'unknown'}'")
-        try:
-            summary = open(sys.argv[1], "r", encoding="utf-8").read().strip()
-        except OSError as exc:
-            skip(f"unable to read summary: {exc}")
-
-        repo = E("GITHUB_REPOSITORY", "").strip()
-        tok = E("DRIFT_POST_TOKEN", "").strip()
-        is_builtin = E("DRIFT_POST_BUILTIN", "") == "1"
-        api = (E("GITHUB_API_URL") or "https://api.github.com").strip().rstrip("/")
-        ev_p = E("GITHUB_EVENT_PATH", "")
-        if (
-            not summary
-            or not tok
-            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
-            or urllib.parse.urlsplit(api).scheme not in ("http", "https")
-            or not ev_p
-            or not os.path.isfile(ev_p)
-        ):
-            skip("missing summary, token, repo, API URL, or event payload")
-        try:
-            ev = json.loads(open(ev_p, "r", encoding="utf-8").read())
-        except Exception as exc:
-            skip(f"unreadable event payload: {exc}")
-        if not isinstance(ev, dict):
-            skip("invalid event payload")
-
-        hdrs = {
-            "Authorization": f"Bearer {tok}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "drift-release-gate-action",
-        }
-
-
-        def req(method, url, payload=None):
-            data = json.dumps(payload).encode("utf-8") if payload is not None else None
-            rh = dict(hdrs)
-            if data is not None:
-                rh["Content-Type"] = "application/json; charset=utf-8"
-            with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=rh, method=method), timeout=15) as r:
-                raw = r.read().decode("utf-8", errors="replace")
-                return json.loads(raw) if raw.strip() else {}
-
-
-        req_pr = E("INPUT_PR_NUMBER", "").strip()
-        body = f"{MARKER}\n{summary}\n"
-        notice = "\n\n_(truncated; see full report in workflow step summary)_\n"
-        if len(body) > 65000:
-            kept, used, budget = [], 0, 65000 - len(notice)
-            for ln in body.splitlines(keepends=True):
-                if used + len(ln) > budget:
-                    break
-                kept.append(ln)
-                used += len(ln)
-            body = "".join(kept).rstrip("\n") + notice
-
-        try:
-            pr_num = ""
-            if ev_name == "pull_request":
-                cand = as_dict(ev.get("pull_request")).get("number")
-                if pos_int(cand):
-                    if req_pr and req_pr != str(cand):
-                        skip("pr-number disagrees with pull_request event")
-                    pr_num = str(cand)
-            else:
-                wr = as_dict(ev.get("workflow_run"))
-                if wr.get("event") != "pull_request":
-                    skip("workflow_run did not originate from pull_request")
-                wr_sha = as_str(wr.get("head_sha"))
-                wr_br = as_str(wr.get("head_branch"))
-                wr_r = as_dict(wr.get("head_repository"))
-                wr_hrepo = as_str(wr_r.get("full_name"))
-                wr_hown = as_str(as_dict(wr_r.get("owner")).get("login") or (wr_hrepo.split("/", 1)[0] if "/" in wr_hrepo else ""))
-                bps = [
-                    str(p["number"])
-                    for p in (wr.get("pull_requests") or [])
-                    if isinstance(p, dict) and pos_int(p.get("number"))
-                ]
-                if bps:
-                    cand = req_pr if req_pr else (bps[0] if len(bps) == 1 else "")
-                    if not cand or cand not in bps:
-                        skip("pr-number unbound or ambiguous in workflow_run")
-                    po = as_dict(req("GET", f"{api}/repos/{repo}/pulls/{cand}"))
-                    ph = as_dict(po.get("head"))
-                    if (
-                        po.get("number") != int(cand)
-                        or (wr_sha and as_str(ph.get("sha")) != wr_sha)
-                        or (wr_hrepo and as_str(as_dict(ph.get("repo")).get("full_name")) != wr_hrepo)
-                    ):
-                        skip(f"PR #{cand} metadata mismatch")
-                    pr_num = cand
-                else:
-                    if not (wr_hown and wr_hrepo and wr_br and wr_sha):
-                        skip("workflow_run lacks pull_requests and head metadata")
-                    q = urllib.parse.urlencode({"state": "open", "head": f"{wr_hown}:{wr_br}", "per_page": "100"})
-                    matches, done_prs = [], False
-                    for pg in range(1, 11):
-                        pl = req("GET", f"{api}/repos/{repo}/pulls?{q}&page={pg}")
-                        if not isinstance(pl, list):
-                            break
-                        for p in pl:
-                            ph = as_dict(as_dict(p).get("head"))
-                            if (
-                                as_str(ph.get("sha")) == wr_sha
-                                and as_str(ph.get("ref")) == wr_br
-                                and as_str(as_dict(ph.get("repo")).get("full_name")) == wr_hrepo
-                                and pos_int(as_dict(p).get("number"))
-                            ):
-                                matches.append(str(p["number"]))
-                        if len(pl) < 100:
-                            done_prs = True
-                            break
-                    if not done_prs or len(matches) != 1 or (req_pr and req_pr != matches[0]):
-                        skip(f"workflow_run matched {len(matches)} open PRs")
-                    pr_num = matches[0]
-            if not re.fullmatch(r"[1-9][0-9]*", pr_num):
-                skip("could not bind unique PR")
-
-            poster = ""
-            try:
-                me = as_dict(req("GET", f"{api}/user"))
-                if isinstance(me.get("login"), str):
-                    poster = me["login"].strip()
-            except urllib.error.HTTPError as ue:
-                if ue.code == 403 and is_builtin:
-                    poster = "github-actions[bot]"
-                else:
-                    skip(f"cannot establish posting identity (HTTP {ue.code})")
-            if not poster:
-                skip("cannot establish posting identity")
-
-            tid, complete = None, False
-            for pg in range(1, 101):
-                items = req("GET", f"{api}/repos/{repo}/issues/{pr_num}/comments?per_page=100&page={pg}")
-                if not isinstance(items, list):
-                    break
-                for c in items:
-                    cd = as_dict(c)
-                    cid = cd.get("id")
-                    if (
-                        pos_int(cid)
-                        and as_str(as_dict(cd.get("user")).get("login")) == poster
-                        and as_str(cd.get("body")).splitlines()[:1] == [MARKER]
-                    ):
-                        tid = cid
-                if len(items) < 100:
-                    complete = True
-                    break
-            if tid is not None:
-                req("PATCH", f"{api}/repos/{repo}/issues/comments/{tid}", {"body": body})
-            elif complete:
-                req("POST", f"{api}/repos/{repo}/issues/{pr_num}/comments", {"body": body})
-            else:
-                warn("PR comment lookup incomplete")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 403:
-                warn("PR comment skipped (HTTP 403 — missing pull-requests: write; see GITHUB_STEP_SUMMARY)")
-                ss = E("GITHUB_STEP_SUMMARY", "")
-                if ss:
-                    try:
-                        with open(ss, "a", encoding="utf-8") as sf:
-                            sf.write("\n> **Note:** PR comment skipped (HTTP 403 — missing `pull-requests: write`; see `docs/workflows/github-actions.md`).\n")
-                    except OSError:
-                        pass
-            else:
-                warn(f"PR comment failed (HTTP {exc.code})")
-        except Exception as exc:
-            warn(f"PR comment failed ({exc})")
-        PY
-          comment_rc=$?
-          set -e
-          [ "$comment_rc" -eq 2 ] && exit 2
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          if [ -z "$gate_err" ] && [ "$norm_rc" -eq 0 ]; then
+            saved_gate="$(mktemp "${RUNNER_TEMP:-/tmp}/drift-receipt-gate.XXXXXX.json")"
+            cp "$norm_json" "$saved_gate"
+            printf 'report=%s\n' "$saved_gate" >> "$GITHUB_OUTPUT"
+          else
+            printf 'error=%s\n' "$gate_err" >> "$GITHUB_OUTPUT"
+          fi
+          [ -n "$parity_note" ] && printf 'note=%s\n' "$parity_note" >> "$GITHUB_OUTPUT"
+        elif [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_md" ]; then
+          cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
         fi
         exit "$gate_rc"
+
+    - name: Publish DRIFT Correctness Receipt
+      if: ${{ always() && (steps.junit.outputs.report != '' || steps.replay.outputs.report != '' || steps.gate.outputs.report != '' || steps.gate.outputs.error != '') }}
+      shell: bash
+      env:
+        INPUT_PR_COMMENT: ${{ inputs.pr-comment }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        DRIFT_ACTIONS_TOKEN: ${{ github.token }}
+        DRIFT_JUNIT_REPORT: ${{ steps.junit.outputs.report }}
+        DRIFT_REPLAY_REPORT: ${{ steps.replay.outputs.report }}
+        DRIFT_GATE_REPORT: ${{ steps.gate.outputs.report }}
+        DRIFT_GATE_ERROR: ${{ steps.gate.outputs.error }}
+        DRIFT_GATE_NOTE: ${{ steps.gate.outputs.note }}
+      run: |
+        set -euo pipefail
+        _to_posix() {
+          local p="$1" drv rest
+          [ -n "$p" ] || return 0
+          case "$p" in
+            [A-Za-z]:\\*|[A-Za-z]:/*)
+              if [ -x /usr/bin/cygpath ]; then
+                /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
+              fi
+              drv="${p:0:1}"
+              drv="${drv,,}"
+              rest="${p:2}"
+              rest="${rest//\\//}"
+              printf '/%s%s' "$drv" "$rest"
+              ;;
+            *)
+              printf '%s' "${p//\\//}"
+              ;;
+          esac
+        }
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _abs_path() {
+          local p="$1"
+          [ -n "$p" ] || return 0
+          case "$p" in
+            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
+            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
+          esac
+        }
+        _sanitize_path() {
+          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
+          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
+          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
+            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
+          fi
+          _ad_to() {
+            local target="$1" x="$2" rp cur
+            [ -n "$x" ] || return 0
+            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
+            [ -d "$x" ] && [ -x "$x" ] || return 0
+            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
+            [ -n "$rp" ] || return 0
+            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
+            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
+            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
+            if [ "$target" = "py" ]; then
+              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
+              py_sp="${py_sp:+$py_sp:}$rp"
+            else
+              case ":$sp:" in *":$rp:"*) return 0 ;; esac
+              sp="${sp:+$sp:}$rp"
+            fi
+          }
+          pl_p="$(_to_posix "${pythonLocation:-}")"
+          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
+          if [ -n "$pl_p" ]; then
+            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
+              _ad_to py "$d"
+            done
+          fi
+          if [ -n "$tc_p" ]; then
+            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
+              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
+              _ad_to py "$d"
+            done
+          fi
+          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
+            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
+            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
+            /c/hostedtoolcache/windows/Python/*/x64; do
+            _ad_to main "$d"
+          done
+          if [ -n "$tc_p" ]; then
+            for d in "${tc_p%/}"/PowerShell/*/x64; do
+              _ad_to main "$d"
+            done
+          fi
+          if [ -n "$py_sp" ]; then
+            IFS=':' read -ra _py_arr <<< "$py_sp"
+            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
+              _ad_to main "$d"
+            done
+          fi
+          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
+        }
+        _sanitize_path
+        resolve_tool() {
+          local kind="$1" c d n t tp names search_dirs
+          if [ "$kind" = "python" ]; then
+            names=(python3 python python.exe)
+            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
+          else
+            names=(pwsh pwsh.exe)
+            search_dirs="${PATH:-}"
+          fi
+          [ -n "$search_dirs" ] || return 1
+          IFS=':' read -ra _pd <<< "$search_dirs"
+          for d in "${_pd[@]+"${_pd[@]}"}"; do
+            [ -n "$d" ] || continue
+            for n in "${names[@]}"; do
+              c="${d%/}/${n}"
+              [ -f "$c" ] && [ -x "$c" ] || continue
+              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
+              tp="${t%/*}"
+              [ -n "$tp" ] || tp="/"
+              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
+              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
+              if [ "$kind" = "python" ]; then
+                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
+              fi
+              printf '%s' "$c"
+              return 0
+            done
+          done
+          return 1
+        }
+        _enter_action_cwd() {
+          local act_p act_r
+          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
+          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
+            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
+            if [ -n "$act_r" ]; then
+              case "$act_r" in
+                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
+                *)
+                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
+                    cd -- "$act_r"
+                    return 0
+                  fi
+                  ;;
+              esac
+            fi
+          fi
+          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
+          cd -- "$_action_tmp_cwd"
+        }
+        _check_action_helper() {
+          local p="$act_path/action" ws="${_SAFE_WS:-$_SAFE_CWD}" dir
+          case "$act_path" in /*|[A-Za-z]:/*) ;; *) fail "invalid Action path" ;; esac
+          [ ! -L "$p" ] && [ ! -L "$p/$1" ] && [ -f "$p/$1" ] || fail "unsafe Action helper: $1"
+          dir="$(cd -P -- "$p" && pwd)" || fail "invalid Action helper path"
+          case "$dir" in "$_SAFE_CWD"|"$_SAFE_CWD"/*|"$ws"|"$ws"/*) fail "Action helper inside checkout" ;; esac
+        }
+        receipt_md="" _action_tmp_cwd=""
+        cleanup() {
+          rm -f "${receipt_md:-}" || true
+          for rf in "${DRIFT_JUNIT_REPORT:-}" "${DRIFT_REPLAY_REPORT:-}" "${DRIFT_GATE_REPORT:-}"; do
+            if [ -n "$rf" ] && [ -f "$rf" ]; then
+              case "${rf##*/}" in drift-receipt-*) rm -f "$rf" || true ;; esac
+            fi
+          done
+          if [ -n "${_action_tmp_cwd:-}" ] && [ -d "$_action_tmp_cwd" ]; then
+            rm -rf "$_action_tmp_cwd" || true
+          fi
+        }
+        trap cleanup EXIT
+        fail() { echo "drift-action: $1" >&2; exit 2; }
+        if [ "${INPUT_PR_COMMENT:-false}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ]; then
+          fail "security error: pr-comment=true forbidden under pull_request_target (docs/workflows/github-actions.md)"
+        fi
+        _ti="${INPUT_GITHUB_TOKEN:-}"
+        _te="${GITHUB_TOKEN:-}"
+        _tb="${DRIFT_ACTIONS_TOKEN:-}"
+        _post_tok="${_ti:-$_te}"
+        _post_builtin="0"
+        if [ -n "$_tb" ] && [ -n "$_post_tok" ] && [ "$_post_tok" = "$_tb" ]; then
+          _post_builtin="1"
+        fi
+        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN _ti _te _tb
+        py_bin="$(resolve_tool python)" || fail "Python 3.11+ required"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          GITHUB_STEP_SUMMARY="$(_abs_path "$GITHUB_STEP_SUMMARY")"
+          export GITHUB_STEP_SUMMARY
+        fi
+        if [ -n "${GITHUB_EVENT_PATH:-}" ]; then
+          GITHUB_EVENT_PATH="$(_abs_path "$GITHUB_EVENT_PATH")"
+          export GITHUB_EVENT_PATH
+        fi
+        act_path="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
+        if [ "${INPUT_PR_COMMENT:-false}" = "true" ]; then
+          _check_action_helper pr_comment.py
+        fi
+        _enter_action_cwd
+        receipt_md="$(mktemp)"
+        compose_args=(--compose --summary "$receipt_md")
+        [ -n "${DRIFT_GATE_REPORT:-}" ] && [ -f "$DRIFT_GATE_REPORT" ] && compose_args+=(--gate-json "$DRIFT_GATE_REPORT") || true
+        [ -n "${DRIFT_GATE_ERROR:-}" ] && compose_args+=(--gate-error "$DRIFT_GATE_ERROR") || true
+        [ -n "${DRIFT_GATE_NOTE:-}" ] && compose_args+=(--parity-note "$DRIFT_GATE_NOTE") || true
+        [ -n "${DRIFT_JUNIT_REPORT:-}" ] && [ -f "$DRIFT_JUNIT_REPORT" ] && compose_args+=(--junit-json "$DRIFT_JUNIT_REPORT") || true
+        [ -n "${DRIFT_REPLAY_REPORT:-}" ] && [ -f "$DRIFT_REPLAY_REPORT" ] && compose_args+=(--replay-json "$DRIFT_REPLAY_REPORT") || true
+        [ -n "${GITHUB_SHA:-}" ] && compose_args+=(--commit-sha "$GITHUB_SHA") || true
+        "$py_bin" -I -B "${act_path}/verifier/drift_sarif.py" "${compose_args[@]}"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$receipt_md" ]; then
+          cat "$receipt_md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        if [ "${INPUT_PR_COMMENT:-false}" = "true" ]; then
+          set +e
+          DRIFT_POST_TOKEN="$_post_tok" DRIFT_POST_BUILTIN="$_post_builtin" \
+            "$py_bin" -I -B "${act_path}/action/pr_comment.py" "$receipt_md"
+          comment_rc=$?
+          set -e
+          if [ "$comment_rc" -eq 2 ]; then
+            exit 2
+          fi
+        fi
+        exit 0
 
     - name: Cleanup Windows Isolated CLI Prefix
       if: ${{ always() && steps.win-cli.outputs.cli-prefix != '' }}

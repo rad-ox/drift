@@ -26,7 +26,12 @@ drift version
 
 # Run the standalone reference verifier self-tests
 python3 verifier/drift_verify.py --self-test
+
+# Check the verifier's module inventory (not archive integrity)
+python3 -I -B verifier/verifier_manifest.py --check
 ```
+
+`verifier/manifest.json` describes the structure of the 23-module verdict core. For release archive integrity and authenticity, follow the [installation checks](INSTALL.md) for signed checksums, OpenSSH signatures, and TUF metadata. The [companion tools](docs/workflows/github-actions.md#standalone-verifier-companions) `drift_base_replay.py`, `drift_base_authority.py`, and `drift_blackbox_observer.py` are outside the verdict core.
 
 ## Getting Help
 

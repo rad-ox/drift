@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest released `0.13.x` line of DRIFT Free, DRIFT Pro, and DRIFT Enterprise, as well as the open reference verifier (`verifier/`) and polyglot test bridges (`bridges/`).
+Security fixes are provided for the latest released `0.14.x` line of DRIFT Free, DRIFT Pro, and DRIFT Enterprise, as well as the open reference verifier (`verifier/`) and polyglot test bridges (`bridges/`).
 
 | Version | Supported |
 |---|---|
-| `0.13.x` | Yes |
-| `< 0.13.0` | No (upgrade to `0.13.x`) |
+| `0.14.x` | Yes |
+| `< 0.14.0` | No (upgrade to `0.14.x`) |
 
 ## Reporting a Vulnerability
 

@@ -8,10 +8,12 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +22,9 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import drift_verify as dv  # noqa: E402
 import drift_verify_obs as dvo  # noqa: E402
 from redteam_false_green_fixtures import _config_toml as fixture_config_toml  # noqa: E402
-from verdict_receipt_parity import run_receipt_parity_matrix  # noqa: E402
-from verdict_sig_parity import check_d503_obs_default_parity  # noqa: E402
+from verdict_hardening_parity import first_divergence, run_verifier  # noqa: E402
+from verdict_receipt_parity import compare_event, run_receipt_parity_matrix  # noqa: E402
+from verdict_sig_parity import check_d503_obs_default_parity, run_event_validation_trials  # noqa: E402
 
 PROFILE_TOML = """drift = "0.3"
 profile = "fuzz@1"
@@ -259,62 +262,41 @@ peer_z = { type = "any" }
     event = {"schema": "0.3", "digest": digest, "contract": "probe", "level": "unit",
              "test": "Suite#run", "cases": ["c1"], "read": ["c1"], "outcome": "passed"}
     verifier = SCRIPTS_DIR / "drift_verify.py"
-    args = [str(c_dir), "--config", str(config), "--events", str(ev_dir), "--json"]
     env = {**os.environ, "DRIFT_EDITION": "free", "DRIFT_NO_OPS_LOG": "1"}
-    def compare(vector: str, record: dict[str, Any], expected: int, malformed: bool = False) -> dict[str, Any] | None:
-        (ev_dir / "probe.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-        cli = _run([str(drift_bin), "gate", *args], env)
-        py = _run([sys.executable, "-B", str(verifier), *args], env)
-        if cli.returncode != expected or py.returncode != expected:
-            return {"vector": vector, "event": record, "expected_exit": expected, "cli": cli.returncode,
-                    "verifier": py.returncode, "cli_output": cli.stdout + cli.stderr,
-                    "verifier_output": py.stdout + py.stderr}
-        cli_doc, py_doc = json.loads(cli.stdout), json.loads(py.stdout)
-        verdicts = py_doc["contracts"]
-        diffs = dv.compare_gate_parity(cli_doc, verdicts, py_doc["ok"])
-        if malformed and "events.invalid" not in verdicts[0]["reasons"]:
-            diffs.append("malformed event must report events.invalid")
-        return {"vector": vector, "event": record, "mismatches": diffs} if diffs else None
+    compare = partial(compare_event, area=root, drift_bin=drift_bin, verifier=verifier, dv=dv, run=_run, env=env)
 
-    for patch in ({}, {"contract": "probe\n"}, {"cases": ["c1\n"]}, {"level": "unit\n"},
-                  {"digest": ""}, {"schema": ""}, {"cases": ["c1", "c1"]}, {"read": ["c1", "c1"]}):
-        record = event | patch
-        if div := compare("validation", record, int(bool(patch)), bool(patch)):
-            return div
-        if ["c1", "c1"] in patch.values():
-            schema = record.pop("schema")
-            if div := compare("schema-last duplicates", record | {"schema": schema}, 1, True):
-                return div
-            # The raw parser accepts the line; the 0.3 gate ignores schema-less evidence.
-            if div := compare("schema-less duplicates", record, 1):
-                return div
-
-    # Missing proof digest is accepted by the parser, but never by gate.
-    if div := compare("digest absent", {k: v for k, v in event.items() if k != "digest"}, 1):
-        return div
-    # A foreign digest is ignored before handshake applicability.
-    if div := compare("foreign digest", event | {"digest": "dr2b:000000000000"}, 1):
+    if div := run_event_validation_trials(root, ev_dir, event, compare):
         return div
     handshake_raw, _, _ = _make_contract_and_obs("probe", "peer_balance")
     sealed, handshake_digest = _approve_in_memory(handshake_raw, profile)
     (c_dir / "probe.toml").write_text(sealed, encoding="utf-8")
     handshake_event = event | {"digest": handshake_digest}
-    if div := compare("handshake accepted", handshake_event | {"capabilities": CAPS_03}, 0):
-        return div
-    if div := compare("handshake rejected", handshake_event, 1, True):
+    ev_h1, ev_h2 = root / "ev-h1", root / "ev-h2"
+    for d in (ev_h1, ev_h2):
+        d.mkdir()
+        shutil.copyfile(ev_dir / "probe.meta.json", d / "probe.meta.json")
+    if div := first_divergence(
+        partial(compare, "handshake accepted", handshake_event | {"capabilities": CAPS_03}, 0, events=ev_h1),
+        partial(compare, "handshake rejected", handshake_event, 1, True, events=ev_h2),
+    ):
         return div
 
-    config.write_text(_sealed_fixture_config("verified", True), encoding="utf-8")
+    obs_config = _sealed_fixture_config("verified", True)
     raw = raw.split("then.status", 1)[0]
-    def compare_observation(clauses: str, payload: dict[str, Any], expected: int, presence: dict[str, str] | None = None, want: str | None = None) -> dict[str, Any] | None:
+    def compare_observation(area: Path, clauses: str, payload: dict[str, Any], expected: int, presence: dict[str, str] | None = None, want: str | None = None) -> dict[str, Any] | None:
+        p_path = area / ".drift/contracts/probe.toml"
+        for directory in (p_path.parent, area / ".drift/profiles", area / "events"):
+            directory.mkdir(parents=True)
+        shutil.copyfile(profile, area / ".drift/profiles" / profile.name)
+        shutil.copyfile(ev_dir / "probe.meta.json", area / "events/probe.meta.json")
+        (area / ".drift/config.toml").write_text(obs_config, encoding="utf-8")
         sealed, digest = _approve_in_memory(raw + clauses, profile)
-        p_path = c_dir / "probe.toml"
         p_path.write_text(sealed, encoding="utf-8")
         obs: dict[str, Any] = {"schema": "drift.observation/1", "outcome": "returned", "payload": payload, **({"presence": presence} if presence else {})}
-        if div := compare(clauses, event | {"digest": digest, "capabilities": CAPS_03, "observations": {"c1": obs}}, expected):
+        if div := compare(clauses, event | {"digest": digest, "capabilities": CAPS_03, "observations": {"c1": obs}}, expected, area=area):
             return div
         if want:
-            o_file = root / "obs-eval.json"
+            o_file = area / "obs-eval.json"
             o_file.write_text(json.dumps(obs), encoding="utf-8")
             ev_r = _run([str(drift_bin), "eval", f"{p_path}#c1", "--observation", str(o_file), "--profiles", str(p_dir), "--json"], env)
             if ev_r.returncode not in (0, 1):
@@ -324,14 +306,18 @@ peer_z = { type = "any" }
                 return {"vector": f"eval:{clauses}", "presence": presence, "want": want, "v": v_out, "py": py_out}
         return None
 
+    obs_trials = []
+
+    def queue_observation(*args):
+        obs_trials.append(partial(compare_observation, root / "observations" / str(len(obs_trials)), *args))
+
     for key, clause, value, expected in (
         ("x", "eq = 1.0, tol = { abs = 0.1 }", 1.1, 1),
         ("meters", 'eq = 3, convert_from = "dm"', 0.3, 1),
         ("meters", 'max = 3, convert_from = "dm"', 0.30000000000000004, 0),
         ("units", 'max = 9007199254740.992, convert_from = "k"', {"$t": "i64", "v": "9007199254740993"}, 0),
     ):
-        if div := compare_observation(f"then.{key} = {{ {clause} }}\n", {key: value}, expected):
-            return div
+        queue_observation(f"then.{key} = {{ {clause} }}\n", {key: value}, expected)
 
     sum_clause = 'then.peer_y = { peer = { sum = ["then.peer_x", "then.peer_z"] }, tol = { abs = 0 } }\n'
     for clauses, operands, expected in (
@@ -349,8 +335,7 @@ peer_z = { type = "any" }
          (("dec", "9007199254740992.5"), ("i64", "9007199254740993")), 0),
     ):
         payload = {f"peer_{key}": {"$t": typ, "v": value} for key, (typ, value) in zip("xyz", operands)}
-        if div := compare_observation(clauses, payload, expected):
-            return div
+        queue_observation(clauses, payload, expected)
 
     # D493: collapsed presence parity on not_in and keys (gate + 3-valued eval parity).
     ms = {"e": "exact", "n": "null_collapsed", "a": "absent_collapsed", "u": "unobservable"}
@@ -365,8 +350,9 @@ peer_z = { type = "any" }
     ):
         for pr in spec.split():
             m, w = ms[pr[0]], os_[pr[1]]
-            if div := compare_observation(f"then.peer_x = {{ {expr} }}\n", {"peer_x": val}, int(w != "passed"), {"/peer_x": m}, w):
-                return div
+            queue_observation(f"then.peer_x = {{ {expr} }}\n", {"peer_x": val}, int(w != "passed"), {"/peer_x": m}, w)
+    if div := first_divergence(*obs_trials):
+        return div
     for nc, ov, spec in (({"not_in": [None, 5]}, None, "ev nv av ui"), ({"in": [None, 6], "not_in": [5]}, None, "ni ai"), ({"keys": {}}, mo, "ep np ap ui"), ({"keys": {}}, 1, "nv")):
         for pr in spec.split():
             m, w = ms[pr[0]], os_[pr[1]]
@@ -374,7 +360,7 @@ peer_z = { type = "any" }
             if got != w:
                 return {"vector": "direct-cl", "norm": nc, "mode": m, "want": w, "got": got}
 
-    # Verify CLI <-> MIT parity on precompiled mutant rel deltas in mutants.json (+ valid rel, - unknown key).
+    # CLI <-> MIT parity on precompiled mutant rel deltas and exact killed-proof digest join.
     config.write_text(_sealed_fixture_config("killed", False), encoding="utf-8")
     m_sealed, m_dig = _approve_in_memory(raw + "then.status = 200\n", profile)
     (c_dir / "probe.toml").write_text(m_sealed, encoding="utf-8")
@@ -388,9 +374,19 @@ peer_z = { type = "any" }
         and ver_r.stdout.strip() != ""
         and json.loads(ver_r.stdout).get("effective_edition") == "enterprise"
     )
+    rel = {"then.status": {"eq": 201}}
+    if has_ent_mutants:
+        generated = _run([str(drift_bin), "mutants", str(c_dir), "--out", "-", "--profiles", str(p_dir)], env_ent)
+        if generated.returncode:
+            return {"vector": "mut-rel-generated", "stderr": generated.stderr}
+        [mutants] = json.loads(generated.stdout)["contracts"]
+        compiled = [m.get("rel") for m in mutants["mutants"] if m["case"] == "c1"]
+        if rel not in compiled:
+            return {"vector": "mut-rel-generated", "want": rel, "got": compiled}
+        rel = next(r for r in compiled if r == rel)
     for tag, extra_m, m_out, want_rc in (
-        ("mut-rel-ok", {"rel": {"then.status": {"eq": 201}}}, "killed", 0),
-        ("mut-rel-survived", {"rel": {"then.status": {"eq": 201}}}, "survived", 1),
+        ("mut-rel-ok", {"rel": rel}, "killed", 0),
+        ("mut-rel-survived", {"rel": rel}, "survived", 1),
         ("mut-rel-bad", {"rel_bad": 1}, "killed", -1),
     ):
         m_doc = {"version": 1, "contracts": [{"id": "probe", "digest": m_dig, "mutants": [{"id": "c1:/cases/c1/then/status", "case": "c1", "path": "/cases/c1/then/status", "operator": "add-one", "before": 200, "after": 201, **extra_m}]}]}
@@ -401,7 +397,7 @@ peer_z = { type = "any" }
         (mut_dir / "r.jsonl").write_text(json.dumps({"manifest": m_sha, "contract": "probe", "digest": m_dig, "mutant": "c1:/cases/c1/then/status", "case": "c1", "outcome": m_out, "control": "passed"}) + "\n", encoding="utf-8")
         m_args = ["gate", str(c_dir), "--config", str(config), "--events", str(ev_dir), "--mutants", str(m_file), "--mutation-events", str(mut_dir), "--json"]
         c_r = _run([str(drift_bin), *m_args], env_ent)
-        p_r = _run([sys.executable, "-B", str(verifier), *m_args[1:]], env_ent)
+        p_r = run_verifier(_run, verifier, m_args[1:], env_ent)
         if not has_ent_mutants:
             if c_r.returncode != 2 or "DRIFT Enterprise" not in c_r.stderr:
                 return {"vector": tag, "cli": c_r.returncode, "stderr": c_r.stderr, "expected": "exit 2 (DRIFT Enterprise)"}
@@ -421,7 +417,8 @@ peer_z = { type = "any" }
         c_j, p_j = json.loads(c_r.stdout), json.loads(p_r.stdout)
         if m_diffs := dv.compare_gate_parity(c_j, p_j["contracts"], p_j["ok"]):
             return {"vector": tag, "mismatches": m_diffs}
-    return None
+    from verdict_hardening_parity import check_reuse_mut
+    return check_reuse_mut(drift_bin, verifier, dv, root, c_dir, config, ev_dir, mut_dir, m_dig, env_ent, has_ent_mutants, _run)
 
 
 def run_fuzz(drift_bin: Path, cases: int, seed: int) -> dict[str, Any]:
@@ -498,16 +495,17 @@ def main() -> int:
 
     drift_bin = Path(args.drift)
     rep = run_fuzz(drift_bin, args.cases, args.seed)
-    # Keep fixed regression vectors separate from the seeded fuzz timing budget.
+    # Fixed probes are timed separately.
     if rep["ok"]:
         with tempfile.TemporaryDirectory(prefix="drift-event-parity-") as td:
             tp = Path(td)
-            if divergence := _event_validation_parity(drift_bin, tp / "events"):
+            helpers = (dv, PROFILE_TOML, _seal_config, _config_toml, _approve_in_memory)
+            if divergence := first_divergence(
+                partial(_event_validation_parity, drift_bin, tp / "events"),
+                partial(check_d503_obs_default_parity, drift_bin, tp / "d503", *helpers),
+                partial(run_receipt_parity_matrix, drift_bin, tp / "receipts", *helpers),
+            ):
                 rep.update(ok=False, divergence=divergence)
-            elif d503_div := check_d503_obs_default_parity(drift_bin, tp / "d503", dv, PROFILE_TOML, _seal_config, _config_toml, _approve_in_memory):
-                rep.update(ok=False, divergence=d503_div)
-            elif receipt_div := run_receipt_parity_matrix(drift_bin, tp / "receipts", dv, PROFILE_TOML, _seal_config, _config_toml, _approve_in_memory):
-                rep.update(ok=False, divergence=receipt_div)
     if args.json:
         print(json.dumps(rep, sort_keys=True))
     elif rep["ok"]:

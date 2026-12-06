@@ -10,13 +10,15 @@ For the full CLI reference see [docs/cli.md](cli.md); for every diagnostic code 
 
 | Capability | LSP Method | Behavior |
 |---|---|---|
-| Live push diagnostics | `textDocument/publishDiagnostics` | Versioned diagnostics with `source = "drift"`, covering all `DR-E*` findings plus grant and pact reasons. All `drift check` findings report as `Error` (including `DR-E601`, `DR-E602`, `DR-E603`). Unsaved profile buffers emit an `Information` notice that contract checks reflect the on-disk profile. |
+| Live push diagnostics | `textDocument/publishDiagnostics` | Versioned diagnostics with `source = "drift"`, covering all `DR-E*` findings plus grant and pact reasons. All `drift check` findings report as `Error` (including `DR-E601`, `DR-E602`, `DR-E603`). Open contracts are rechecked with unsaved profile changes in memory (with an `Information` notice), and use disk state again after the profile is saved or closed. |
 | Synchronous pull diagnostics | `textDocument/diagnostic` | Computes diagnostics on demand for the current buffer (or a workspace-confined file on disk) and returns a `full` report. Worker failures return a JSON-RPC error instead of an empty list. |
 | Contract outline | `textDocument/documentSymbol` | Hierarchical symbols for top-level blocks (`use`, `scope`, `bind`, `invariants`, `cases.*`, `decisions.*`, `open.*`, `assurance.*`, `approval`) with UTF-16 ranges. |
 | Compact-capsule hover | `textDocument/hover` | Concise markdown summaries for `[use].profile`, predicates, operators, and `[approval]` status. Never exposes expected `dr2b:` or `dr2a:` hashes. |
 | Go-to-definition | `textDocument/definition` | Jumps from `[use].profile` / `extends` to `.drift/profiles/<id>.toml`, from case references to `[cases.<id>]`, and from `bind.code#<symbol>` / `bind.sources` to workspace-confined targets (failing closed on symlinks or paths outside the workspace root). |
 | Workspace & reverse lookup | `workspace/symbol` | Searches contract IDs, case IDs, and profiles; also accepts a relative source path (or `path#symbol`) to find all contracts governing that source file. |
-| Explicit formatting | `textDocument/formatting` | Runs `drift fmt` over stdin, verifies both `dr2b:` and `dr2a:` digests plus `[approval]` bytes remain unchanged, and refuses to format files with `DR-E001` or `DR-E004`. Never forces format-on-save. |
+| Explicit formatting | `textDocument/formatting` | Runs `drift fmt` over stdin, verifies both `dr2b:` and `dr2a:` digests, leaves `[approval]` outside all edits, and refuses to format files with `DR-E001` or `DR-E004`. Never forces format-on-save. |
+| Contextual completion | `textDocument/completion` | Suggests area and bundled profiles, typed predicates (including unsaved profile edits), constraint operators, and safe keys even in incomplete contracts. |
+| Safe code actions | `textDocument/codeAction` | Removes comments outside `[approval]`, scaffolds missing `[scope]` fields, and offers whole-document formatting for valid drafts without an approval block. Never runs commands. |
 
 Only `file:` URIs confined to the workspace root under `.drift/config.toml`, `.drift/profiles/*.toml`, and `.drift/contracts/**/*.toml` are analyzed. Non-`file:` schemes (`git:`, `untitled:`) and unrelated TOML files (`Cargo.toml`, `pyproject.toml`) are ignored.
 
@@ -39,7 +41,7 @@ You can also install `drift-lsp.vsix` via **Extensions: Install from VSIX...** i
 
 - **`drift.path`** (default `"drift"`) is declared with **`"scope": "machine"`**. Untrusted repositories cannot override it through `.vscode/settings.json` to execute arbitrary binaries. Set it in your User / Machine settings if `drift` is not on your `PATH`.
 - **Workspace Trust:** the extension declares `untrustedWorkspaces.supported = "limited"` and refuses to spawn `drift lsp` while a workspace is untrusted.
-- **Version check:** before launching `drift lsp`, the client runs `drift version --json` and verifies DRIFT CLI `>= 0.13.4` (falling back to `drift help lsp`). Older CLI installations display a single warning instead of crash-looping.
+- **Version check:** before launching `drift lsp`, the client runs `drift version --json` and verifies DRIFT CLI `>= 0.13.0` (falling back to `drift help lsp`). Older CLI installations display a single warning instead of crash-looping.
 - **Formatting opt-in:** `drift.enableFormatting` defaults to `false` so Taplo formatting is never silently overridden.
 
 ## Neovim and Helix

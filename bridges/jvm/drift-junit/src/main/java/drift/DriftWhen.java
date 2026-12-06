@@ -3,7 +3,7 @@ package drift;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** Thread-local tracking for {@code when.*} reads, strict-when enforcement, and standalone {@code runCase} (D463). */
+/** Thread-local tracking for {@code when.*} reads and strict-when enforcement (D463). */
 final class DriftWhen {
     private static final ThreadLocal<Map<String, Set<String>>> READS = ThreadLocal.withInitial(HashMap::new);
     private static final ThreadLocal<Map<String, Map<String, Object>>> TABLES = ThreadLocal.withInitial(LinkedHashMap::new);
@@ -29,7 +29,14 @@ final class DriftWhen {
     private static boolean isTrue(String v) { return v != null && ("1".equals(v.trim()) || "true".equals(v.trim())); }
 
     static boolean isStrict(DriftCase tag) {
-        return (tag != null && tag.strictWhen()) || isTrue(System.getProperty("drift.strictWhen")) || isTrue(System.getenv("DRIFT_STRICT_WHEN"));
+        if (tag != null) {
+            if (tag.allowUnreadWhen()) {
+                if (tag.strictWhen()) throw new IllegalArgumentException("strictWhen/allowUnreadWhen conflict");
+                return false;
+            }
+            if (tag.strictWhen()) return true;
+        }
+        return isTrue(System.getProperty("drift.strictWhen")) || isTrue(System.getenv("DRIFT_STRICT_WHEN"));
     }
 
     static void requireCase(Drift.Case c) {
@@ -65,22 +72,22 @@ final class DriftWhen {
         if (DriftVerify.isStandalone() && !inRunCase() && !DriftVerify.inAdverse() && isStrict(null)) c.requireWhenRead();
     }
 
-    static void runStandaloneCase(String contract, String caseId, String level, Consumer<Drift.Case> action) {
-        if (action == null) throw DriftViewChecks.badArg("action must not be null");
-        if (Boolean.TRUE.equals(Drift.inTest()) || Drift.mutationRun()) { action.accept(Drift.expect(contract, caseId, level)); return; }
+    static void runStandaloneCase(String contract, String caseId, String level, Consumer<Drift.Case> fn) {
+        if (fn == null) throw DriftViewChecks.badArg("action must not be null");
+        if (Boolean.TRUE.equals(Drift.inTest()) || Drift.mutationRun()) { fn.accept(Drift.expect(contract, caseId, level)); return; }
         Drift.resetStandalone();
         IN_RUN.set(Boolean.TRUE);
         Drift.Case c = null;
-        String testId = null;
+        String tid = null;
         try {
             c = Drift.expect(contract, caseId, level);
-            testId = DriftVerify.activeStandaloneId(caseId);
-            action.accept(c);
+            tid = DriftVerify.activeStandaloneId(caseId);
+            fn.accept(c);
             if (isStrict(null)) c.requireWhenRead();
         } catch (Throwable err) {
-            if (c != null) { DriftObservations.clearCase(c.contract(), c.id()); DriftVerify.emitStandalone(testId, c, false, false); }
+            if (c != null) { DriftObservations.clearCase(c.contract(), c.id()); DriftVerify.emitStandalone(tid, c, false, false); }
             throw err;
         } finally { IN_RUN.remove(); }
-        DriftVerify.emitStandalone(testId, c, true, false);
+        DriftVerify.emitStandalone(tid, c, true, false);
     }
 }

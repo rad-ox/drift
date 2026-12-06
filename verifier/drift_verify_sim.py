@@ -130,13 +130,9 @@ def _sim_identity_key(r: dict[str, Any]) -> str:
     ))
 
 
-def collect_sim_receipt_files(events_paths: list[Path]) -> list[Path]:
-    return collect_receipt_files(events_paths, ".sim.json")
-
-
 def load_simulation_receipts_core(events_paths: list[Path], decode_fn: Any, valid_rel_scope_fn: Any = _valid_rel_scope) -> tuple[list[dict[str, Any]], list[str]]:
     out, errs = [], []
-    for sf in collect_sim_receipt_files(events_paths):
+    for sf in collect_receipt_files(events_paths, ".sim.json"):
         try:
             doc = decode_fn(sf.read_text(encoding="utf-8"))
             if _check_utf8(doc) or not isinstance(doc, dict) or not SIM_KEYS.issubset(doc) or any(k not in SIM_KEYS and k not in SIM_OPT_KEYS for k in doc) or doc.get("schema") != "drift.sim-receipt/1":

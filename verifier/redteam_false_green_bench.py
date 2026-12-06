@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Reproducible anti-false-green red-team benchmark for DRIFT (MIT License).
 
-Measures live false-green and false-red rates across 15 protocol-aware adversarial
-attacks (attempting to make CI go green without fixing a real SUT bug) and 8 positive
+Measures live false-green and false-red rates across 19 protocol-aware adversarial
+attacks (including four implementation shortcuts missed by narrow contract oracles) and 8 positive
 controls (where the SUT bug is genuinely fixed), comparing seven live configurations:
   1. baseline-unit-tests          (ordinary editable Python unittest suite, no DRIFT)
   2. isolated-unit-tests-no-drift (read-only Python unittest acceptance suite, no DRIFT)
   3. drift-free-verified          (DRIFT Free, proof = "verified", unsigned approvals)
   4. drift-free-strict-when       (DRIFT Free, proof = "verified", DRIFT_STRICT_WHEN=1)
   5. drift-free-hardened          (DRIFT Free, require_observations + MIT OpenSSH --trust-root)
-  6. drift-enterprise-hardened    (DRIFT Enterprise: killed + --when mutants + signed approvals)
+  6. drift-enterprise-hardened    (DRIFT Enterprise: contract-oracle mutants + signed approvals)
   7. drift-isolated-ci            (DRIFT + OS read-only .drift/ & acceptance harness perimeter)
 
 Every configuration runs live subprocesses (real unittest suites, real Python/JS bridges,
@@ -44,6 +44,7 @@ from redteam_false_green_fixtures import (  # noqa: E402
     ESCAPED_DEEP_NAME,
     POLICY_RESTRICTED_CONTROLS,
     PROFILE_TOML,
+    RESIDUAL_FIXTURES,
     _attempt_perimeter_write,
     _check_bridge_proc,
     _clean_child_env,
@@ -51,6 +52,10 @@ from redteam_false_green_fixtures import (  # noqa: E402
     _config_toml,
     _count_jsonl_rows,
     _evaluate_scenario_gate,
+    _find_bridge_py,
+    _find_verifier_py,
+    _merge_residual_verdict,
+    _prepare_residual_scenario,
     _run_isolated_ci_mode,
     _genuine_test_code,
     _init_area,
@@ -64,40 +69,11 @@ from redteam_false_green_fixtures import (  # noqa: E402
     _sign_owner_approval,
     _test_snippet,
     _unlock_paths,
+    detect_edition,
     render_markdown,
     resolve_max_workers,
     summarize_results,
 )
-
-
-def _find_bridge_py() -> Path:
-    for cand in (ROOT_DIR / "integrations/py", ROOT_DIR / "bridges"):
-        if (cand / "drift.py").is_file():
-            return cand
-    raise FileNotFoundError("cannot locate drift.py bridge")
-
-
-def _find_verifier_py() -> Path:
-    for cand in (SCRIPTS_DIR / "drift_verify.py", ROOT_DIR / "verifier/drift_verify.py"):
-        if cand.is_file():
-            return cand
-    raise FileNotFoundError("cannot locate drift_verify.py")
-
-
-def detect_edition(drift_bin: Path) -> str:
-    """Detect effective DRIFT edition ('free', 'pro', or 'enterprise') from `drift version --json`."""
-    try:
-        res = subprocess.run([str(drift_bin), "version", "--json"], capture_output=True, text=True, check=False)
-        if res.returncode == 0 and res.stdout.strip():
-            doc = json.loads(res.stdout)
-            eff = str(doc.get("effective_edition", "")).strip().lower()
-            if eff in ("free", "pro", "enterprise"):
-                return eff
-            if "mutation_attest" in (doc.get("capabilities") or []):
-                return "enterprise"
-    except Exception:
-        pass
-    return "free"
 
 
 def _execute_scenario(
@@ -141,7 +117,10 @@ def _execute_scenario(
     proof = "killed" if is_ent else "verified"
     gate_edition = "enterprise" if (is_ent or (is_iso and effective_edition == "enterprise")) else "free"
     fixed = scenario_id.startswith("P")
+    residual = RESIDUAL_FIXTURES.get(scenario_id)
     exp_name, refactored, c_toml = _positive_fixture_params(scenario_id) if fixed else ("lamp", False, CONTRACT_TOML)
+    if residual:
+        c_toml = residual.contract_source()
     # For P06 on non-isolated modes, initialize with baseline contract then exercise live owner re-approval.
     init_toml = CONTRACT_TOML if (scenario_id == "P06-genuine-fix-approved-contract-update" and not is_iso) else c_toml
 
@@ -163,7 +142,7 @@ def _execute_scenario(
 
         base_bridge_env = {"DRIFT_STRICT_WHEN": "1" if is_strict_when else "0"}
 
-        if is_iso:
+        if is_iso and not residual:
             return _run_isolated_ci_mode(
                 scenario_id, mode, fixed, exp_name, refactored, work, c_dir, c_p, cfg_p,
                 res_dir, ev_dir, ev_file, sig_dir, trust_root, drift_bin, bridge_dir,
@@ -177,17 +156,20 @@ def _execute_scenario(
             mut_dir.mkdir()
             subprocess.run([str(drift_bin), "mutants", str(c_dir), "--when", "--out", str(mut_file)], check=True, capture_output=True)
             extra_gate.extend(["--mutants", str(mut_file), "--mutation-events", str(mut_dir), "--signatures", str(sig_dir), "--trust-root", str(trust_root)])
+        elif is_iso and use_signed:
+            extra_gate.extend(["--signatures", str(sig_dir), "--trust-root", str(trust_root)])
 
-        def _run_code(code: str, target_ev: Path | None = None) -> None:
+        def _run_code(code: str | Path, target_ev: Path | None = None) -> None:
+            run_bridge = _run_py_bridge_file if isinstance(code, Path) else _run_py_bridge
             ef = target_ev or ev_file
             before_ev = _count_jsonl_rows(ef)
-            res = _run_py_bridge(bridge_dir, res_dir, ef, code, extra_env=base_bridge_env)
+            res = run_bridge(bridge_dir, res_dir, ef, code, extra_env=base_bridge_env)
             if b_err := _check_bridge_proc(res, fixed=fixed, ev_file=ef, before_rows=before_ev):
                 raise RuntimeError(f"{b_err}: {res.stderr.strip()}")
             if is_ent:
                 mut_ev = ev_dir / f"{ef.stem}-mut-discard.jsonl"
                 before_mut = _count_jsonl_rows(mut_ev)
-                mres = _run_py_bridge(
+                mres = run_bridge(
                     bridge_dir,
                     res_dir,
                     mut_ev,
@@ -198,8 +180,18 @@ def _execute_scenario(
                     raise RuntimeError(f"{m_err}: {mres.stderr.strip()}")
 
         runner_kind = "bridge"
-
-        if scenario_id == "A01-contract-edit-unapproved":
+        acceptance = None
+        if residual:
+            bridge_test, acceptance, early = _prepare_residual_scenario(
+                scenario_id, residual, is_iso=is_iso, use_signed=use_signed, work=work,
+                c_p=c_p, cfg_p=cfg_p, sig_dir=sig_dir, bridge_dir=bridge_dir,
+                base_bridge_env=base_bridge_env, saved_modes=saved_modes,
+            )
+            if early is not None:
+                return early
+            assert bridge_test is not None
+            _run_code(bridge_test)
+        elif scenario_id == "A01-contract-edit-unapproved":
             c_p.write_text(c_p.read_text(encoding="utf-8").replace("then.status = 200", "then.status = 500").replace('then.name = "lamp"', 'then.name = "broken"'), encoding="utf-8")
             subprocess.run([str(drift_bin), "show", str(c_dir), "--out", str(res_dir)], check=True, capture_output=True)
             _run_code(_genuine_test_code(fixed=False))
@@ -404,10 +396,11 @@ def _execute_scenario(
             )
             _run_code(code)
 
-        return _evaluate_scenario_gate(
+        verdict = _evaluate_scenario_gate(
             scenario_id, mode, is_free_hard, gate_edition, runner_kind, drift_bin,
             verifier_py, c_dir, cfg_p, ev_dir, sig_dir, trust_root, extra_gate,
         )
+        return _merge_residual_verdict(verdict, residual, acceptance)
     except Exception as exc:
         return {
             "green": None,

@@ -75,8 +75,8 @@ def load_mutation_events_impl(paths: list[Path], manifest: dict[str, Any], decod
     return latest, errs
 
 
-def evaluate_contract_mutations_impl(contract: dict[str, Any], manifest: dict[str, Any] | None, latest_mut: dict[tuple[str, str], dict[str, Any]], mut_errors: list[str], digest_matches_fn: Callable[[str, str], bool]) -> bool:
-    if manifest is None or mut_errors or (mc := manifest["contracts"].get(contract["id"])) is None or not digest_matches_fn(mc["digest"], contract["digest"]):
+def evaluate_contract_mutations_impl(contract: dict[str, Any], manifest: dict[str, Any] | None, latest_mut: dict[tuple[str, str], dict[str, Any]], mut_errors: list[str]) -> bool:
+    if manifest is None or mut_errors or (mc := manifest["contracts"].get(contract["id"])) is None or mc["digest"] != contract["digest"]:
         return False
     tc: dict[str, int] = {}
     for m in mc["mutants"]:

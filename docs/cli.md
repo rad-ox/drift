@@ -25,17 +25,20 @@
 | [`drift review`](#drift-review) | **Free** | `drift review <file\|dir>... [--brief] [--base <file\|dir\|ref> [--delta]] [--upstream FILE\|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE\|DIR...] [--as json\|md\|summary]` |
 | [`drift new`](#drift-new) | **Free** | `drift new <file> [--profile REF] [--from FILE \| --openapi FILE \| --from-upstream FILE\|DIR [--resource RES] \| --from-recall ID] [--code PATH...] [--intent TEXT] [--profiles DIR]` |
 | [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--bound] [--taplo]` |
+| [`drift start`](#drift-start) | **Free** | `drift start <owner> [dir] [--pin TEST] [--profile REF]` |
 | [`drift case`](#drift-case) | **Free** | `drift case add <file> [<id>] [--case ID --ask TEXT [--blocks PHASE] \| --from-intent] [--profiles DIR]` |
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
 | [`drift run`](#drift-run) | **Free** | `drift run [--events DIR] [--gate] [--state-dir DIR] [--profiles DIR] [--config FILE] -- <cmd> [args...]` |
 | [`drift bridge`](#drift-bridge) | **Free** | `drift bridge certify --capabilities FILE [--with-verifier] [--timeout-ms N] [--as text\|json \| --json] -- <adapter-cmd> [args...]` |
 | [`drift eval`](#drift-eval) | **Free** | `drift eval <file\|id>#<case> --observation FILE\|- [--profiles DIR] [--as text\|json \| --json]` |
+| [`drift record`](#drift-record) | **Free** | `drift record [--out FILE] [--runs N] [--profile REF] [--redact RE...] -- <cmd> [args...]` |
 | [`drift map`](#drift-map) | **Free** | `drift map [<file\|dir>] [--view cases\|flow\|state] [--focus REF...] [--depth N] [--max-nodes N] [--skip N] [--flow] [--what-if FILE]... [--as text\|json\|mermaid \| --json] [--profiles DIR]` |
 | [`drift doctor`](#drift-doctor) | **Free** | `drift doctor [<dir>] [--json]` |
 | [`drift hook`](#drift-hook) | **Free** | `drift hook <session\|prompt\|stop\|notify>` |
 | [`drift completion`](#drift-completion) | **Free** | `drift completion <bash\|zsh\|fish\|pwsh>` |
 | [`drift lsp`](#drift-lsp) | **Free** | `drift lsp [--stdio] [--worker OP --root DIR... --path FILE --line N --char N --query TEXT]` |
+| [`drift mcp`](#drift-mcp) | **Free** | `drift mcp [--stdio] [--root DIR...]` |
 | [`drift select`](#drift-select) | **Pro** | `drift select [<base>] <file\|dir> --events FILE\|DIR... [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE] [--changed-root DIR] [--upstream-base FILE\|DIR [--upstream FILE\|DIR...]] [--area DIR] [--profiles DIR] [--files] [--explain] [--json]` |
 | [`drift impact`](#drift-impact) | **Pro** | `drift impact [<file\|dir\|code>...] [--resource RES...] [--writes RES...] [--reads RES...] [--code PATH...] [--source TEXT...] [--surface TEXT...] [--profile REF...] [--owner OWNER...] [--query TEXT...] [--top N] [--toc] [--transitive] [--depth N] [--upstream FILE\|DIR...] [--profiles DIR] [--json]` |
 | [`drift plan`](#drift-plan) | **Pro** | `drift plan [<file\|dir>...] [--events FILE\|DIR...] [--pack GROUP\|ready\|all\|speculative] [--overlaps compact\|pairs] [--staffing FILE] [--upstream FILE\|DIR...] [--verify-slice FILE --base REF [--head REF] [--frozen GLOB...]] [--profiles DIR] [--json]` |
@@ -339,6 +342,24 @@ Exit status:
   2  usage or input error
 ```
 
+### `drift start`
+
+**Tier:** Free
+
+```text
+drift start <owner> [dir] [--pin TEST] [--profile REF] [--help | -h]
+
+Options:
+  --pin TEST       test name or node to record in the starter contract intent
+  --profile REF    starter profile to materialize (default: library-api@1)
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
 ### `drift case`
 
 **Tier:** Free
@@ -429,6 +450,9 @@ Options:
   --subject-artifact REF    artifact reference of the measured subject
   --subject-tree DIR        source tree of the measured subject
   --run-id ID               identifier of the measured run
+  --subject-root DIR        head workspace for profiles, grants and pacts
+  --base-profiles DIR       profile directory of the baseline
+  --strict-hex              require full 64-hex sha256 refs on contract approvals and policy lock pins
   --state-dir DIR           keep area state in DIR outside the repository (shadow mode)
   --base FILE|DIR|REF       baseline to compare with (a path or a git ref) [Pro]
   --changed [FILE]...       changed file; repeat it, or give no value for git changes [Pro]
@@ -464,6 +488,7 @@ drift run [--events DIR] [--gate] [--state-dir DIR] [--profiles DIR] [--config F
 Options:
   --events DIR     proof events directory for DRIFT_EVENTS
   --gate           run drift gate against DRIFT_EVENTS when the command exits 0
+  --junit PATH     ingest a fresh JUnit XML file or directory after the command exits 0
   --profiles DIR   profile directory (default: nearest .drift/profiles)
   --config FILE    area config (default: nearest .drift/config.toml)
   --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
@@ -507,6 +532,26 @@ Options:
   --json                print JSON instead of text
   --state-dir DIR       keep area state in DIR outside the repository (shadow mode)
   --as FORMAT           output: text or json
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift record`
+
+**Tier:** Free
+
+```text
+drift record [--out FILE] [--runs N] [--profile REF] [--redact RE...] -- <cmd> [args...] [--help | -h]
+
+Options:
+  --out FILE       write a local observation JSONL trace to FILE
+  --runs N         repeat the command 1–20 times and summarize stability
+  --profile REF    pass the observation profile boundary as DRIFT_PROFILE
+  --redact RE...   redact strings or scalar values matching RE
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
 
 Exit status:
   0  success
@@ -610,6 +655,24 @@ Options:
   --line N         0-based line for worker
   --char N         0-based UTF-16 char for worker
   --query TEXT     workspace symbol query
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift mcp`
+
+**Tier:** Free
+
+```text
+drift mcp [--stdio] [--root DIR...] [--help | -h]
+
+Options:
+  --stdio          serve newline-delimited MCP JSON-RPC 2.0 over stdio
+  --root DIR...    confined workspace root directory (repeatable)
   --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
 
 Exit status:

@@ -11,7 +11,7 @@ use RuntimeException;
  */
 final class Drift
 {
-    public const VERSION = 'drift.php@0.13.4';
+    public const VERSION = 'drift.php@0.14.1';
     public const BRIDGE_RUNTIME_BASELINE = 'php-8.2-cli';
     public const CAPABILITIES = ['predicates', 'projections', 'forbid_keys', 'not_in', 'case_frames', 'counterexample_replay', 'in_process_mutants'];
     public const SUPPORTED_REL_KEYS = ['eq', 'in', 'not_in', 'min', 'max', 'len', 'min_len', 'max_len', 'non_empty', 'prefix', 'suffix', 'contains', 'forbid_keys', 'allowed_keys', 'le_field', 'ge_field', 'eq_field', 'sum_fields', 'monotonic', 'step_max_delta', 'sum_total', 'approx', 'abs_tol', 'rel_tol', 'balance_fields'];
@@ -232,7 +232,10 @@ final class Drift
         if ($d > 6) return [false, null];
         if ($v === null || is_bool($v) || is_int($v)) return [true, $v];
         if (is_float($v)) return [is_finite($v), $v];
-        if (is_string($v)) return [(function_exists('mb_strlen') ? mb_strlen($v, 'UTF-8') : strlen($v)) <= 1024, $v];
+        if (is_string($v)) {
+            $n = preg_match('//u', $v) === 1 ? preg_match_all('/./us', $v) : false;
+            return [$n !== false && $n <= 1024, $v];
+        }
         if (!is_array($v)) return [false, null];
         $o = [];
         if (array_is_list($v)) { foreach ($v as $x) { [$ok, $y] = self::sO($x, $d + 1); if (!$ok) return [false, null]; $o[] = $y; } return [true, $o]; }
@@ -264,7 +267,7 @@ final class Drift
             foreach ($fr as $fk => $fo) if ((is_int($fo) && $fo > 0) || (is_array($fo) && ((isset($fo['writes']) && ((is_int($fo['writes']) && $fo['writes'] > 0) || (is_array($fo['writes']) && $fo['writes']))) || (self::h($fo, 'before') && self::h($fo, 'after') && !self::eq($fo['before'], $fo['after']))))) $fw[] = (string)$fk;
             $env['frame'] = ['writes' => $fw];
         }
-        $enc = json_encode($env, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $enc = json_encode($pay, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         return (is_string($enc) && strlen($enc) <= 4096) ? $env : null;
     }
 
@@ -331,7 +334,7 @@ final class Drift
             $lines[] = json_encode($ev, JSON_UNESCAPED_SLASHES);
         }
         file_put_contents($eventsPath, implode("\n", $lines) . "\n");
-        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.13.4', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
+        $meta = ['version' => 1, 'classes' => $classes, 'tests' => $tests, 'inputs' => $inputsMap, 'env' => array_merge(['toolchain' => self::BRIDGE_RUNTIME_BASELINE, 'deps' => 'composer-lock-0', 'config' => 'phpunit-1', 'runner' => 'phpunit', 'drift' => '0.14.1', 'adapter' => self::VERSION, 'policy' => 'core@1'], $envMeta)];
         file_put_contents((string)preg_replace('/\.jsonl$/', '.meta.json', $eventsPath), json_encode($meta, JSON_UNESCAPED_SLASHES) . "\n");
     }
 }

@@ -17,6 +17,7 @@ export { bindUiEnvironment, captureSurfaceView, checkViewTable, collectPlaywrigh
 const VIEWS = new Map(), METRICS = new Map(), DIGESTS = new Map(), TOML_DIRS = new Map(), WARMED = new Set(), BATCH = new Map(), INVENTORIES = new Map(), DERIVED = new Map(), DISCOVERED_CLASSES = new Set(), DISCOVERED_TESTS = new Set(), CTX_ALS = new AsyncLocalStorage(), MUT_ALS = new AsyncLocalStorage();
 let envCache = null, selectionCache = null, fastContractCache = null, mutationCache = null, eventsDirCache = null, shardPath = null, mutationShardPath = null, shardSeq = 0, exitHook = false;
 const ENV_KEYS = ['adapter', 'config', 'deps', 'drift', 'policy', 'runner', 'toolchain'];
+const WARNED = new Set();
 const stripBom = (t) => (t.charCodeAt(0) === 0xfeff ? t.slice(1) : t);
 const parseJson = (s) => JSON.parse(stripBom(s));
 const readJson = (p) => parseJson(fs.readFileSync(p, 'utf8'));
@@ -33,7 +34,7 @@ function resolveEnv() {
  if (!raw && pk !== '1' && pk !== 'true') return null;
  const key = `${pk}\u0000${raw}`;
  if (envCache && envCache.key === key) return envCache.value;
- return (envCache = { key, value: buildEnvObj('drift.mjs@0.13.4', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
+ return (envCache = { key, value: buildEnvObj('drift.mjs@0.14.1', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
 }
 function flushInventory(out, inv) {
  inv.scheduled = false;
@@ -244,8 +245,8 @@ export class DriftContext {
   return encoding ? stripBom(raw.toString(encoding)) : raw;
  }
  bindUiEnvironment(p, o) { return bindUiEnvironment(this, p, o); }
- _recordObs(caseId, pay) {
-  delete this.obs[caseId];
+ _recordObs(cid, pay) {
+  delete this.obs[cid];
   if (this.view.drift !== '0.3' || this.mutationOverride || this.selfStub) return;
   const enc = (v, d = 0) => {
    if (d > 6) throw 0;
@@ -263,15 +264,21 @@ export class DriftContext {
   };
   try {
    const ep = enc(pay), s = JSON.stringify(ep);
-   if (s && Buffer.byteLength(s, 'utf8') <= 4096) this.obs[caseId] = { schema: 'drift.observation/1', outcome: 'returned', payload: ep };
+   if (!s) return;
+   const n = Buffer.byteLength(s);
+   if (n <= 4096) this.obs[cid] = { schema: 'drift.observation/1', outcome: 'returned', payload: ep };
+   else if (!WARNED.has(cid)) {
+    WARNED.add(cid);
+    console.warn(`drift: obs >4096B (${n}B) omitted (${cid})`);
+   }
   } catch {}
  }
- _recordProjectedObs(caseId, payload, checks) {
-  delete this.obs[caseId];
-  const hasCb = isObj(checks) && Object.entries(checks).some(([k, v]) => k !== 'frame' && k !== 'strictFrame' && typeof v === 'function');
-  const isUi = isObj(payload) && (payload.schema === 'drift.ui-observation/1' || isObj(payload.evidence));
-  if (hasCb || isUi || payload == null || this.view.drift !== '0.3' || this.mutationOverride || this.selfStub) return;
-  const tt = this._tt(caseId), proj = this._projMap('then'), inv = isObj(this.view.invariants) ? this.view.invariants : {};
+ _recordProjectedObs(cid, pay, ch) {
+  delete this.obs[cid];
+  const hasCb = isObj(ch) && Object.entries(ch).some(([k, v]) => k !== 'frame' && k !== 'strictFrame' && typeof v === 'function');
+  const obj = isObj(pay), isUi = obj && (pay.schema === 'drift.ui-observation/1' || isObj(pay.evidence));
+  if (hasCb || isUi || pay == null || this.view.drift !== '0.3' || this.mutationOverride || this.selfStub) return;
+  const tt = this._tt(cid), proj = this._projMap('then'), inv = isObj(this.view.invariants) ? this.view.invariants : {};
   const need = new Set(Object.keys(tt));
   if (!need.size) return;
   for (const k of Object.keys(inv)) need.add(k);
@@ -285,14 +292,14 @@ export class DriftContext {
   for (const k of need) {
    const inTt = k in tt;
    if (k in proj) {
-    const rd = readPointer(payload, proj[k]);
+    const rd = readPointer(pay, proj[k]);
     if (rd.found) out = writePointer(out, proj[k], rd.value);
-    else if (inTt && isObj(payload) && k in payload) out = writePointer(out, proj[k], payload[k]);
+    else if (inTt && obj && k in pay) out = writePointer(out, proj[k], pay[k]);
     else if (inTt) return;
-   } else if (isObj(payload) && k in payload) out = writePointer(out, `/${escapePointer(k)}`, payload[k]);
+   } else if (obj && k in pay) out = writePointer(out, `/${escapePointer(k)}`, pay[k]);
    else if (inTt) return;
   }
-  this._recordObs(caseId, out);
+  this._recordObs(cid, out);
  }
  async check(caseId, checks, when = null) {
   this._tag(caseId);
@@ -434,7 +441,8 @@ function prefixTestId(id, project) {
  const p = raw.replace(/[\s#[\]/\\]+/gu, '_');
  return p && id.includes('#') && !id.startsWith(`${p}.`) ? `${p}.${id}` : id;
 }
-export async function runDriftCase({ contract, test, t, project, strictWhen, cases, level = 'unit' } = {}, fn) {
+export async function runDriftCase({ contract, test, t, project, strictWhen, allowUnreadWhen, cases, level = 'unit' } = {}, fn) {
+ if (strictWhen && allowUnreadWhen) throw new Error('strictWhen and allowUnreadWhen cannot both be true');
  let dk = '';
  if (!test) { test = derivedTestId(t, contract, project); dk = `${contract}\u0000${test}`; }
  else test = prefixTestId(test, project);
@@ -442,7 +450,7 @@ export async function runDriftCase({ contract, test, t, project, strictWhen, cas
  let ctx;
  try { ctx = new DriftContext(contract, test, cases, level); } catch (e) { if (dk) DERIVED.delete(dk); writeEvent({ test, contract, cases, level, outcome: 'failed', read: [] }); throw e; }
  const version = ctx.view.ref || ctx.view.digest || '', mutCfg = loadMutants(), start = performance.now();
- const enforceWhen = Boolean(strictWhen || process.env.DRIFT_STRICT_WHEN === '1' || process.env.DRIFT_STRICT_WHEN === 'true');
+ const enforceWhen = allowUnreadWhen ? false : Boolean(strictWhen || process.env.DRIFT_STRICT_WHEN === '1' || process.env.DRIFT_STRICT_WHEN === 'true');
  let passed = false, controlErr = null;
  try {
   await CTX_ALS.run(ctx, () => fn(ctx));

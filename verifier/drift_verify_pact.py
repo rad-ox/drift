@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
-from drift_verify_base import _merge_pred_03
+from drift_verify_base import _merge_schema_03
 from drift_verify_pact_cells import (
     _check_when_cell_coverage_py,
     _clause_then_subsumes_py,
@@ -64,13 +64,7 @@ def _extract_contract_seam_py(c: dict[str, Any], cf_path: Path, profiles_dir: Pa
         merged_w, merged_t = {}, {}
         for r in [*exts, prof_ref]:
             bp = pdoc if r == prof_ref else (tomllib.loads(pf.read_text("utf-8")) if (pf := profiles_dir / f"{r}.toml").is_file() else {})
-            sm = bp.get("schema") if isinstance(bp.get("schema"), dict) else {}
-            for k, pm in (sm.get("when") or {}).items():
-                if isinstance(pm, dict):
-                    merged_w[k] = _merge_pred_03(merged_w[k], pm) if k in merged_w else dict(pm)
-            for k, pm in (sm.get("then") or {}).items():
-                if isinstance(pm, dict):
-                    merged_t[k] = _merge_pred_03(merged_t[k], pm) if k in merged_t else dict(pm)
+            _merge_schema_03(bp.get("schema"), merged_w, merged_t)
         for m_src, pmap, umap in ((merged_w, w_ptr, w_unit), (merged_t, t_ptr, t_unit)):
             for k, pm in m_src.items():
                 ptr = _norm_ptr_py(str(pm.get("ptr", "")), k)
@@ -134,7 +128,8 @@ def evaluate_pact_verdicts_py(
     args: Any,
     cfg_path: Path,
     pol: dict[str, Any],
-    area_root: str | Path | None,
+    subject_dot_drift: Path,
+    subject_root: Path,
     decode_fn: Callable[[str], Any],
     canon_fn: Callable[[Any], str],
     jcs_str_fn: Callable[[str], str],
@@ -146,7 +141,9 @@ def evaluate_pact_verdicts_py(
     pol_on = pol.get("pack") == "core@1"
     pinned = [str(x) for x in pol.get("pact_locks", []) if isinstance(x, str)] if pol_on and isinstance(pol.get("pact_locks"), list) else []
     explicit_locks: list[Path] = list(getattr(args, "pact_lock", None) or [])
-    pacts_dir = cfg_path.parent / "pacts"
+    pacts_dir = subject_dot_drift / "pacts"
+    if not pacts_dir.is_dir():
+        pacts_dir = cfg_path.parent / "pacts"
     lock_paths = explicit_locks if explicit_locks else (sorted(pacts_dir.rglob("*.lock.json")) if pacts_dir.is_dir() else [])
     ack_paths = [] if explicit_locks else (sorted(pacts_dir.rglob("*.ack.json")) if pacts_dir.is_dir() else [])
     if not explicit_locks and not pinned and not lock_paths:
@@ -200,7 +197,7 @@ def evaluate_pact_verdicts_py(
 
     cfg_raw = tomllib.loads(cfg_path.read_text("utf-8")) if cfg_path.is_file() else {}
     area_tbl = cfg_raw.get("area") if isinstance(cfg_raw.get("area"), dict) else {}
-    area_id = next((str(area_tbl[k]).strip() for k in ("id", "name", "owner") if isinstance(area_tbl.get(k), str) and str(area_tbl[k]).strip()), Path(area_root).name if area_root else cfg_path.parent.parent.name)
+    area_id = next((str(area_tbl[k]).strip() for k in ("id", "name", "owner") if isinstance(area_tbl.get(k), str) and str(area_tbl[k]).strip()), subject_root.name)
 
     by_pact: dict[str, list[dict[str, Any]]] = {}
     for pl in locks:
@@ -227,7 +224,9 @@ def evaluate_pact_verdicts_py(
 
     all_pairs = list(zip(parsed_contracts, c_files))
     seen_res = {cf.resolve() for cf in c_files}
-    sib_dir = cfg_path.parent / "contracts"
+    sib_dir = subject_dot_drift / "contracts"
+    if not sib_dir.is_dir():
+        sib_dir = cfg_path.parent / "contracts"
     if verify_contract_fn is not None and sib_dir.is_dir():
         for sf in sorted(sib_dir.glob("*.toml")):
             if sf.resolve() not in seen_res:

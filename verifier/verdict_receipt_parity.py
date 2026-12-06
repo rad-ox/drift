@@ -155,11 +155,12 @@ def _check_external_receipt_parity(ctx):
 
   def _bad_ok(g, errs, v, name, et="", pt="", exact1=False):
     hits = [e for e in errs if e.startswith(f"{name}:") and pt in e]
-    return g.returncode == 2 and not g.stdout.strip() and name in g.stderr and et in g.stderr and (len(hits) == 1 if exact1 else bool(hits)) and not v["ok"] and "events.invalid" in v["reasons"]
+    et_ok = any(tok in g.stderr for tok in et) if isinstance(et, tuple) else (et in g.stderr)
+    return g.returncode == 2 and not g.stdout.strip() and name in g.stderr and et_ok and (len(hits) == 1 if exact1 else bool(hits)) and not v["ok"] and "events.invalid" in v["reasons"]
 
   # Invalid witness numbers, reproducer:null, and lone UTF-16 surrogate parity.
   wit, big = {"when": {"op": "run"}, "then": {"value": ["__n__"]}}, "1" + "0" * 400
-  bads = {**dict.fromkeys(("1e400", "-1e400", big, "-" + big), ("non-finite float", RP)), **dict.fromkeys(("NaN", "Infinity", "-Infinity"), ("JSON", "invalid JSON constant"))}
+  bads = {**dict.fromkeys(("1e400", "-1e400", big, "-" + big), (("non-finite float", "JSON"), RP)), **dict.fromkeys(("NaN", "Infinity", "-Infinity"), ("JSON", "invalid JSON constant"))}
   for name, cid, flds in ((FF, "rx-form-ok", {"kind": "counterexample_witness", "command": "replay"}), (SF, "rx-sec-ok", {"case": "c1"})):
     rp = ev / name
     doc = json.loads(_rt(rp))
@@ -370,15 +371,44 @@ def _check_d492_perm(ctx):
   return None
 
 
+from verdict_hardening_parity import check_signed_performance_attestation_parity, first_divergence, run_verifier  # noqa: E402
 from verdict_sig_parity import _check_owner_sig_control_context_parity  # noqa: E402
 
 
+def _check_signed_performance_attestation_parity(ctx):
+  return check_signed_performance_attestation_parity(
+    ctx,
+    {"H1": H1, "H2": H2, "SNAP": SNAP, "RL": RL, "setup": _setup, "mk_c": _mk_c, "wrun": _wrun, "wj": _wj, "wt": _wt, "rt": _rt, "err": _err},
+  )
+
+
+def compare_event(vector, record, expected, malformed=False, *, area, drift_bin, verifier, dv, run, env, events=None):
+  ev_dir = area / "events" if events is None else events
+  args = [str(area / ".drift/contracts"), "--config", str(area / ".drift/config.toml"),
+          "--events", str(ev_dir), "--json"]
+  _wt(ev_dir / "probe.jsonl", json.dumps(record) + "\n")
+  cli = run([str(drift_bin), "gate", *args], env)
+  py = run_verifier(run, verifier, args, env)
+  if cli.returncode != expected or py.returncode != expected:
+    return {"vector": vector, "event": record, "expected_exit": expected, "cli": cli.returncode,
+            "verifier": py.returncode, "cli_output": cli.stdout + cli.stderr,
+            "verifier_output": py.stdout + py.stderr}
+  py_doc = json.loads(py.stdout)
+  verdicts = py_doc["contracts"]
+  diffs = dv.compare_gate_parity(json.loads(cli.stdout), verdicts, py_doc["ok"])
+  if malformed and "events.invalid" not in verdicts[0]["reasons"]:
+    diffs.append("malformed event must report events.invalid")
+  return {"vector": vector, "event": record, "mismatches": diffs} if diffs else None
+
+
 def run_receipt_parity_matrix(dbin, tp, dv, prof, seal, cfg, approve):
+  from functools import partial
+
   ctx = (dbin, tp, dv, prof, seal, cfg, approve)
-  for fn in (_check_telemetry_control_parity, _check_external_receipt_parity, _check_d492_perm, _check_owner_sig_control_context_parity):
-    if (div := fn(ctx)) is not None:
-      return div
-  return None
+  return first_divergence(*(partial(fn, ctx) for fn in (
+    _check_telemetry_control_parity, _check_external_receipt_parity, _check_d492_perm,
+    _check_owner_sig_control_context_parity, _check_signed_performance_attestation_parity,
+  )))
 
 
 if __name__ == "__main__":

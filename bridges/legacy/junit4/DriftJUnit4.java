@@ -31,7 +31,7 @@ private static IllegalStateException err(String m) { return new IllegalStateExce
 public static void clearCache() { synchronized (CACHE) { CACHE.clear(); PLANS.clear(); } }
 public static Map<String, Object> bridgeCapabilities() {
  return mapOf("bridge", "drift-junit4-legacy", "capabilities", new ArrayList(CAPABILITIES),
-  "runtime_baseline", "java-8-legacy", "schema", "drift.bridge-capabilities/1", "version", "0.13.4");
+  "runtime_baseline", "java-8-legacy", "schema", "drift.bridge-capabilities/1", "version", "0.14.1");
 }
 public static void requireCapabilities(Collection<String> r) {
  if (r == null) throw err("bridge.capability_unsupported:null");
@@ -115,7 +115,7 @@ private static Map buildObs(Map pc, Map obs, Map fr, boolean ef) {
   }
   e.put("frame", mapOf("writes", w));
  }
- try { return toJson(e).getBytes("UTF-8").length <= 4096 ? e : null; } catch (Exception x) { return null; }
+ try { return toJson(pay).getBytes("UTF-8").length <= 4096 ? e : null; } catch (Exception x) { return null; }
 }
 private static String bR(String r) { int h = r.indexOf('#'); return h < 0 ? r : r.substring(0, h); }
 private static boolean wOk(String res, List al) {

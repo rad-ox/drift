@@ -14,7 +14,7 @@ from drift_verify_base import (
     _contains_todo,
     _has_approval_blocker,
     _is_unanchored_prose_source,
-    _merge_pred_03,
+    _merge_schema_03,
     _norm_num_03,
     tok_str_03 as _tok_str_03,
     unesc_lit_03 as _unesc_lit_03,
@@ -117,11 +117,7 @@ def _merged_profile_03(profiles_dir: Path, prof_ref: str, proof_rank_fn: Callabl
  units, w_sch, t_sch, m_inv, m_cases, m_decs, m_risks, m_ctrls, p_proof, p_sec, p_sim, p_buds, p_bmetrics, p_bm_bad, has_g, g_max, g_forb, g_forb_t, g_cont = {}, {}, {}, {}, {}, {}, {}, {}, "", [], False, False, [], False, False, 0, [], [], []
  for r, bp in chain_docs:
   units.update({str(uk): float(uv) for uk, uv in (bp.get("units") or {}).items() if isinstance(uv, (int, float)) and not isinstance(uv, bool)})
-  sm = bp.get("schema") if isinstance(bp.get("schema"), dict) else {}
-  for wk, wp in (sm.get("when") or {}).items():
-   if isinstance(wp, dict): w_sch[wk] = _merge_pred_03(w_sch[wk], wp) if wk in w_sch else dict(wp)
-  for tk, tp in (sm.get("then") or {}).items():
-   if isinstance(tp, dict): t_sch[tk] = _merge_pred_03(t_sch[tk], tp) if tk in t_sch else dict(tp)
+  _merge_schema_03(bp.get("schema"), w_sch, t_sch)
   for ik, iv in (bp.get("invariants") or {}).items():
    ne, _, _ = _norm_expr_03(iv, t_sch.get(ik), "then", units, {})
    m_inv[ik] = {**m_inv[ik], **ne} if ik in m_inv else ne

@@ -14,8 +14,10 @@ if sys.version_info < (3, 11):
 import argparse
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,7 +64,6 @@ from drift_verify_sec import (
     evaluate_contract_security_impl,
 )
 from drift_verify_selftest import (
-    run_sec_self_test_core,
     run_verifier_self_test as _run_verifier_self_test,
 )
 from drift_verify_sim import evaluate_contract_simulation_impl
@@ -79,11 +80,11 @@ from drift_verify_subject import (
 
 SWEEP_SOUNDNESS_WARNING = (
     'drift_verify: warning: policy.sweep = "soundness" is not evaluated by the '
-    "offline verifier; run DRIFT Pro for area soundness gating"
+    "offline verifier\x3b run DRIFT Pro for area soundness gating"
 )
 REDUNDANCY_EROSION_WARNING = (
     "drift_verify: warning: policy.block_redundancy_erosion = true is not evaluated by the "
-    "offline verifier; run DRIFT Pro/Enterprise for baseline redundancy erosion gating"
+    "offline verifier\x3b run DRIFT Pro/Enterprise for baseline redundancy erosion gating"
 )
 _CORE_POLICY_KEYS = frozenset((
     "approvers", "proof", "ignore", "uncovered", "sweep", "max_lines", "max_open",
@@ -143,10 +144,6 @@ def compare_gate_parity(cli_doc: dict[str, Any], verdicts: list[dict[str, Any]],
     return mismatches
 
 
-def run_sec_self_test(ck: dict[str, Any], digest_matches_fn: Any) -> None:
-    run_sec_self_test_core(ck, digest_matches_fn, evaluate_contract_security_impl, sys.modules[__name__])
-
-
 def run_verifier_self_test() -> int:
     return _run_verifier_self_test(sys.modules[__name__])
 
@@ -164,12 +161,7 @@ def resolve_shadow_roots(path: Path, state_dir: str = "") -> dict[str, Any]:
     return resolve_shadow_roots_impl(path, state_dir)
 
 
-def _load_merged_profile(prof_ref: str, profiles_dir: Path) -> dict[str, Any]:
-    p0 = profiles_dir / f"{prof_ref}.toml"
-    return tomllib.loads(p0.read_text("utf-8")) if (prof_ref and p0.is_file()) else {}
-
-
-def verify_contract_toml(path: Path, profiles_dir: Path) -> dict[str, Any]:
+def verify_contract_toml(path: Path, profiles_dir: Path, strict_hex: bool = False) -> dict[str, Any]:
     raw = tomllib.loads(path.read_text("utf-8"))
     if raw.get("drift") != "0.3":
         roots = resolve_shadow_roots(path)
@@ -200,8 +192,36 @@ def verify_contract_toml(path: Path, profiles_dir: Path) -> dict[str, Any]:
             "exec_blk": False,
             "rel_blk": False,
         }
-    return verify_contract_03_toml(
+    approval = raw.get("approval") if strict_hex else None
+    parsed = verify_contract_03_toml(
         raw, path, profiles_dir, canonical_json, dr1_ref, _proof_rank, resolve_shadow_roots
+    )
+    if isinstance(approval, dict):
+        parsed["strict_hex_violation"] = _non_full_pin(approval.get("behavior_ref"), "b") or _non_full_pin(
+            approval.get("assurance_ref"), "a"
+        )
+    return parsed
+
+
+def _non_full_pin(pin: Any, family: str) -> bool:
+    return pin not in (None, "") and (not isinstance(pin, str) or not re.fullmatch(f"dr2{family}:sha256:[0-9a-f]{{64}}", pin))
+
+
+def _strict_hex_config(config_path: Path) -> tuple[tuple[str, str, dict[str, Any]], bool]:
+    if not config_path.is_file():
+        return ("missing", "", {}), False
+    try:
+        text = config_path.read_text("utf-8")
+        policy = tomllib.loads(text).get("policy")
+    except (OSError, ValueError):
+        return ("invalid", "", {}), False
+    # Verify the exact bytes whose raw pins are checked, even if the config changes on disk.
+    config = verify_config_toml(SimpleNamespace(is_file=lambda: True, read_text=lambda _: text))
+    if not isinstance(policy, dict):
+        return config, False
+    pacts = policy.get("pact_locks")
+    return config, _non_full_pin(policy.get("grant_lock"), "g") or (
+        isinstance(pacts, list) and any(_non_full_pin(pin, "p") for pin in pacts)
     )
 
 
@@ -216,15 +236,7 @@ def load_mutation_events(paths: list[Path], manifest: dict[str, Any]) -> tuple[A
     return load_mutation_events_impl(paths, manifest, _decode_no_dup_keys)
 
 
-def evaluate_contract_mutations(
-    contract: dict[str, Any],
-    manifest: Any,
-    latest_mut: Any,
-    mut_errors: list[str],
-) -> bool:
-    return evaluate_contract_mutations_impl(contract, manifest, latest_mut, mut_errors, digest_matches)
-
-
+evaluate_contract_mutations = evaluate_contract_mutations_impl
 evaluate_contract = evaluate_contract_impl
 
 
@@ -235,6 +247,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--state-dir",
         "--config",
         "--profiles",
+        "--subject-root",
+        "--base-profiles",
         "--mutants",
         "--measurements",
         "--subject",
@@ -255,7 +269,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     for flag in ("--events", "--mutation-events", "--pact-lock"):
         parser.add_argument(flag, type=Path, action="append")
     parser.add_argument("--changed", action="append", default=[])
-    for flag in ("--changed-none", "--json", "--allow-break-glass"):
+    for flag in ("--changed-none", "--json", "--allow-break-glass", "--strict-hex"):
         parser.add_argument(flag, action="store_true")
     for flag in ("--subject-artifact", "--subject-tree", "--run-id", "--verify-time", "--phase"):
         parser.add_argument(flag, default="")
@@ -330,7 +344,7 @@ def _render_verdicts(
     if opaque_keys:
         print(
             f'drift_verify: warning: [policy] sets core@1 key(s) [{", ".join(opaque_keys)}] '
-            'without pack = "core@1"; area policy is inactive until pack = "core@1" is declared',
+            'without pack = "core@1"\x3b area policy is inactive until pack = "core@1" is declared',
             file=sys.stderr,
         )
     sweep_pol = pol.get("sweep") if pol.get("pack") == "core@1" else None
@@ -371,8 +385,21 @@ def main(argv: list[str]) -> int:
         print(f"drift_verify.py: {exc}", file=sys.stderr)
         return 2
 
-    cfg_state, cfg_digest, policy = verify_config_toml(config_path)
-    profiles_dir = args.profiles or (config_path.parent / "profiles")
+    (cfg_state, cfg_digest, policy), bad_policy = (
+        _strict_hex_config(config_path) if args.strict_hex else (verify_config_toml(config_path), False)
+    )
+    area_root = Path(roots["area_root"])
+    subject_root = args.subject_root.resolve() if args.subject_root else (
+        area_root if (area_root / ".drift").is_dir() else config_path.parent.parent
+    )
+    subject_dot_drift = subject_root / ".drift"
+    if not subject_dot_drift.is_dir():
+        subject_dot_drift = config_path.parent
+    subject_profiles = subject_dot_drift / "profiles"
+    profiles_dir = args.profiles or (
+        subject_profiles if subject_profiles.is_dir() else config_path.parent / "profiles"
+    )
+    base_profiles_dir = args.base_profiles or profiles_dir
     contract_files = [
         cf
         for t in targets
@@ -424,7 +451,7 @@ def main(argv: list[str]) -> int:
     for ev in events:
         events_by_contract.setdefault(ev["contract"], []).append(ev)
 
-    parsed = [{**verify_contract_toml(cf, profiles_dir), "file_stem": cf.stem} for cf in contract_files]
+    parsed = [{**verify_contract_toml(cf, profiles_dir, args.strict_hex), "file_stem": cf.stem} for cf in contract_files]
     base_files = (
         (sorted(args.base.glob("*.toml")) if args.base.is_dir() else [args.base])
         if args.base
@@ -433,7 +460,7 @@ def main(argv: list[str]) -> int:
     base_by_id = {
         bc["id"]: bc
         for bf in base_files
-        for bc in (verify_contract_toml(bf, profiles_dir),)
+        for bc in (verify_contract_toml(bf, base_profiles_dir),)
     }
 
     total_open = sum(c.get("open_cnt", 0) for c in parsed)
@@ -486,7 +513,8 @@ def main(argv: list[str]) -> int:
         args,
         config_path,
         policy,
-        roots["source_root"],
+        subject_dot_drift,
+        roots["source_root"] if roots["is_shadow"] and not args.subject_root else subject_root,
         _decode_no_dup_keys,
         canonical_json,
         digest_matches,
@@ -501,7 +529,8 @@ def main(argv: list[str]) -> int:
         args,
         config_path,
         policy,
-        roots["source_root"],
+        subject_dot_drift,
+        subject_root,
         _decode_no_dup_keys,
         canonical_json,
         jcs_string,
@@ -514,6 +543,11 @@ def main(argv: list[str]) -> int:
         raw_verdicts, events_paths, snap_list, _decode_no_dup_keys, canonical_json
     )
     raw_verdicts = evaluate_containment_py(raw_verdicts, parsed, events_by_contract, digest_matches)
+    if args.strict_hex:
+        for i, verdict in enumerate(raw_verdicts):
+            if bad_policy or (i < len(parsed) and parsed[i].get("strict_hex_violation")):
+                verdict["reasons"].append("trust.strict_hex_required")
+                verdict["ok"] = False
     aut_cfg = policy.get("autonomy") if isinstance(policy.get("autonomy"), dict) else {}
     agent_cnt = sum(1 for c in parsed if c.get("approval") == "current" and c.get("approver", "").startswith("agent:"))
     if agent_cnt > 0 and (not aut_cfg or agent_cnt > int(aut_cfg.get("max_targets", 0))):

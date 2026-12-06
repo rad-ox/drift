@@ -1,0 +1,296 @@
+{
+  "schema": "drift.verifier-manifest/1",
+  "trusted_core": [
+    {
+      "module": "drift_verify",
+      "role": "entrypoint",
+      "tier": 5,
+      "sibling_imports": [
+        "drift_verify_03",
+        "drift_verify_base",
+        "drift_verify_cert",
+        "drift_verify_dist",
+        "drift_verify_eval",
+        "drift_verify_events",
+        "drift_verify_grant",
+        "drift_verify_mutation",
+        "drift_verify_pact",
+        "drift_verify_parity",
+        "drift_verify_perf",
+        "drift_verify_ra",
+        "drift_verify_sec",
+        "drift_verify_selftest",
+        "drift_verify_sim",
+        "drift_verify_ssh",
+        "drift_verify_subject"
+      ]
+    },
+    {
+      "module": "drift_verify_03",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    },
+    {
+      "module": "drift_verify_base",
+      "role": "primitive",
+      "tier": 0,
+      "sibling_imports": []
+    },
+    {
+      "module": "drift_verify_cert",
+      "role": "verdict",
+      "tier": 0,
+      "sibling_imports": []
+    },
+    {
+      "module": "drift_verify_dist",
+      "role": "verdict",
+      "tier": 3,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_ssh"
+      ]
+    },
+    {
+      "module": "drift_verify_eval",
+      "role": "verdict",
+      "tier": 4,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_obs",
+        "drift_verify_parity",
+        "drift_verify_perf",
+        "drift_verify_ra",
+        "drift_verify_sec",
+        "drift_verify_sim"
+      ]
+    },
+    {
+      "module": "drift_verify_events",
+      "role": "verdict",
+      "tier": 4,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_obs",
+        "drift_verify_parity",
+        "drift_verify_sec",
+        "drift_verify_sim",
+        "drift_verify_subject"
+      ]
+    },
+    {
+      "module": "drift_verify_formal",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_sim"
+      ]
+    },
+    {
+      "module": "drift_verify_grant",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_obs",
+        "drift_verify_subject"
+      ]
+    },
+    {
+      "module": "drift_verify_mig",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_parity",
+        "drift_verify_sim"
+      ]
+    },
+    {
+      "module": "drift_verify_mutation",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    },
+    {
+      "module": "drift_verify_obs",
+      "role": "verdict",
+      "tier": 0,
+      "sibling_imports": []
+    },
+    {
+      "module": "drift_verify_pact",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_pact_cells",
+        "drift_verify_pact_io"
+      ]
+    },
+    {
+      "module": "drift_verify_pact_cells",
+      "role": "verdict",
+      "tier": 0,
+      "sibling_imports": []
+    },
+    {
+      "module": "drift_verify_pact_io",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_pact_cells"
+      ]
+    },
+    {
+      "module": "drift_verify_parity",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    },
+    {
+      "module": "drift_verify_perf",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_mutation",
+        "drift_verify_sim"
+      ]
+    },
+    {
+      "module": "drift_verify_ra",
+      "role": "verdict",
+      "tier": 3,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_ra_io",
+        "drift_verify_ssh"
+      ]
+    },
+    {
+      "module": "drift_verify_ra_io",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    },
+    {
+      "module": "drift_verify_sec",
+      "role": "verdict",
+      "tier": 3,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_formal",
+        "drift_verify_mig",
+        "drift_verify_sim",
+        "drift_verify_subject"
+      ]
+    },
+    {
+      "module": "drift_verify_sim",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    },
+    {
+      "module": "drift_verify_ssh",
+      "role": "verdict",
+      "tier": 2,
+      "sibling_imports": [
+        "drift_verify_base",
+        "drift_verify_parity",
+        "drift_verify_subject"
+      ]
+    },
+    {
+      "module": "drift_verify_subject",
+      "role": "verdict",
+      "tier": 1,
+      "sibling_imports": [
+        "drift_verify_base"
+      ]
+    }
+  ],
+  "selftest": {
+    "module": "drift_verify_selftest",
+    "role": "selftest",
+    "tier": 4,
+    "sibling_imports": [
+      "drift_verify_base",
+      "drift_verify_pact_cells",
+      "drift_verify_parity",
+      "drift_verify_ra",
+      "drift_verify_sec"
+    ]
+  },
+  "companions": [
+    {
+      "module": "drift_base_authority",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_base_replay",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_blackbox_observer",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_build_graph",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_demo",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_junit_ratchet",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_profile_lock",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_sarif",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_sarif_ingest",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_shadow_junit",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "proves_bindings",
+      "role": "companion",
+      "in_tcb": false
+    }
+  ]
+}

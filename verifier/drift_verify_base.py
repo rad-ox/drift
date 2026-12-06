@@ -223,6 +223,12 @@ def _has_temporal_bounds(text: str) -> tuple[bool, bool]:
     return has_bounds, False
 
 
+def _check_trust_verify_time(trust_text: str, verify_time: str) -> tuple[str, bool]:
+    has_temp, invalid_temp = _has_temporal_bounds(trust_text)
+    v_opt = valid_verify_time_py(verify_time) if verify_time else ""
+    return ("", False) if (invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt)) else (v_opt, True)
+
+
 def _valid_ext_trust_root_py(trust_root: Path | None) -> bool:
     if trust_root is None or trust_root.is_symlink() or not trust_root.is_file():
         return False
@@ -369,8 +375,8 @@ _CORE_POLICY_KEYS = frozenset((
     "signatures", "autonomy",
 ))
 _PW_KEYS = frozenset(("fragile_card", "symmetric_witness", "shared_test", "boundary_operator", "security_case"))
-_DR2G_RE = re.compile(r"^dr2g:(?:[0-9a-f]{12}|sha256:[0-9a-f]{64})$")
-_DR2P_RE = re.compile(r"^dr2p:(?:[0-9a-f]{12}|sha256:[0-9a-f]{64})$")
+_DR2G_RE, _DR2P_RE = (re.compile(rf"^dr2{t}:(?:sha256:[0-9a-f]{{64}}|[0-9a-f]{{12}})$") for t in "gp")
+DR2G_FULL_RE, DR2P_FULL_RE, DR2B_FULL_RE, DR2R_FULL_RE = (re.compile(rf"^dr2{t}:sha256:[0-9a-f]{{64}}$") for t in "gpbr")
 
 
 def validate_config_ext_py(raw: dict[str, Any], pol: dict[str, Any]) -> bool:
@@ -555,6 +561,14 @@ def _merge_pred_03(b: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
         if c.get(k):
             out[k] = c[k]
     return out
+
+
+def _merge_schema_03(sm: Any, w_dst: dict[str, Any], t_dst: dict[str, Any]) -> None:
+    if isinstance(sm, dict):
+        for side, dst in (("when", w_dst), ("then", t_dst)):
+            for k, pm in (sm.get(side) or {}).items():
+                if isinstance(pm, dict):
+                    dst[k] = _merge_pred_03(dst[k], pm) if k in dst else dict(pm)
 
 
 def _check_receipt_scope_cases(cov: Any, cs: Any) -> None:

@@ -39,12 +39,12 @@ fn check_ui_projection_guards(contract string, case_id string, doc json2.Any, pr
 	if !bool_field(dm, 'surface_found', true)
 		|| !bool_field(dm, 'surfaceFound', true)
 		|| (is_ui_obs && !bool_field(dm, 'surface_found', false)
-		&& !bool_field(dm, 'surfaceFound', false)) {
+			&& !bool_field(dm, 'surfaceFound', false)) {
 		return error('${contract}.${case_id}: surface.missing')
 	}
 	if bool_field(map_field(dm, 'collector'), 'settle_timed_out', false)
 		|| arr_field(map_field(dm, 'evidence'), 'unverifiable_reasons').any(it is string
-		&& it.str() == 'ui.settle_timeout') {
+			&& it.str() == 'ui.settle_timeout') {
 		return error('${contract}.${case_id}: ui.settle_timeout')
 	}
 	mut has_caps := false

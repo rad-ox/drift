@@ -15,19 +15,14 @@ use checks::{
 use context::*;
 use json::{hash_fixture_bytes, parse_json, sha256_hex, JsonValue};
 use mutants::*;
-use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
-use std::process::{self, Command};
-use std::sync::{Mutex, OnceLock};
+use std::{
+    any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, env,
+    fs::{self, OpenOptions}, io::Write, panic::{self, AssertUnwindSafe},
+    path::Path, process::{self, Command}, sync::{Mutex, OnceLock},
+};
 
-pub const ADAPTER_ID: &str = "drift_rust@0.13.4";
-pub const BRIDGE_VERSION: &str = "0.13.4";
+pub const ADAPTER_ID: &str = "drift_rust@0.14.1";
+pub const BRIDGE_VERSION: &str = "0.14.1";
 
 const ENV_KEYS: &[&str] = &[
     "adapter",
@@ -79,11 +74,13 @@ pub struct RunOptions {
     pub mutant_mode: MutantMode,
     pub cargo_test_filter: String,
     pub strict_when: bool,
+    pub allow_unread_when: bool,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        Self { contract: String::new(), test: String::new(), cases: Vec::new(), level: "unit".into(), resolved_dir: String::new(), events_dir: String::new(), mutation_events_dir: String::new(), mutant_mode: MutantMode::Auto, cargo_test_filter: String::new(), strict_when: false }
+        let e = String::new;
+        Self { contract: e(), test: e(), cases: Vec::new(), level: "unit".into(), resolved_dir: e(), events_dir: e(), mutation_events_dir: e(), mutant_mode: MutantMode::Auto, cargo_test_filter: e(), strict_when: false, allow_unread_when: false }
     }
 }
 
@@ -221,7 +218,7 @@ impl DriftContext {
                 .and_then(|v| v.as_object())
                 .cloned()
                 .ok_or_else(|| {
-                    TestError::assertion(format!("case '{}' has no then table", case_id))
+                    TestError::assertion(format!("case '{case_id}' has no then table"))
                 })?;
             (wm, tm)
         };
@@ -248,11 +245,11 @@ impl DriftContext {
         if let Some(obj) = doc.as_object() {
             let sf = obj.get("surface_found").or_else(|| obj.get("surfaceFound")).and_then(|v| v.as_bool());
             if sf == Some(false) || (is_ui_obs && sf != Some(true)) {
-                return Err(TestError::assertion(format!("{}.{}: surface.missing", self.contract_id, case_id)));
+                return Err(TestError::assertion(format!("{}.{case_id}: surface.missing", self.contract_id)));
             }
             let sto = obj.get("collector").and_then(|c| c.as_object()).and_then(|c| c.get("settle_timed_out")).and_then(|v| v.as_bool()) == Some(true)
                 || obj.get("evidence").and_then(|e| e.as_object()).and_then(|e| e.get("unverifiable_reasons")).and_then(|r| r.as_array()).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("ui.settle_timeout")));
-            if sto { return Err(TestError::assertion(format!("{}.{}: ui.settle_timeout", self.contract_id, case_id))); }
+            if sto { return Err(TestError::assertion(format!("{}.{case_id}: ui.settle_timeout", self.contract_id))); }
         }
         let adapter_caps: Option<Vec<String>> = doc.as_object().and_then(|o| o.get("adapter")).and_then(|a| a.as_object()).and_then(|a| a.get("capabilities")).and_then(|c| c.as_array())
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
@@ -278,7 +275,7 @@ impl DriftContext {
             if let Some(ref caps) = adapter_caps {
                 if let Some(rc) = required_ui_capability_for(pred, ptr) {
                     if !caps.iter().any(|c| c == rc) {
-                        return Err(TestError::assertion(format!("{}.{}: ui.capability_unverifiable:{} for then.{}", self.contract_id, case_id, rc, pred)));
+                        return Err(TestError::assertion(format!("{}.{case_id}: ui.capability_unverifiable:{rc} for then.{pred}", self.contract_id)));
                     }
                 }
             }
@@ -291,8 +288,8 @@ impl DriftContext {
             let actual = resolve_pointer(&doc, ptr).ok_or_else(|| TestError::assertion(format!("missing pointer '{}' for predicate '{}'", ptr, pred)))?;
             if is_ui_obs && !matches!(expected, JsonValue::Null) && matches!(actual, JsonValue::Null) {
                 return Err(TestError::assertion(format!(
-                    "{}.{}: unverifiable then.{}: unmeasured value at \"{}\"",
-                    self.contract_id, case_id, pred, ptr
+                    "{}.{case_id}: unverifiable then.{pred}: unmeasured value at \"{ptr}\"",
+                    self.contract_id
                 )));
             }
             if is_relational_table(expected) {
@@ -325,8 +322,12 @@ impl DriftContext {
         {
             let proj_doc = project_obs_doc(&doc, &then_map, &proj_then);
             if let Some(clean) = sanitize_obs_value(&proj_doc, 0, true) {
-                if clean.to_json_string().len() <= 4096 {
+                static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+                let n = clean.to_json_string().len();
+                if n <= 4096 {
                     self.observations.insert(case_id.to_string(), clean);
+                } else if WARNED.lock().is_ok_and(|mut seen| seen.insert(case_id.into())) {
+                    let _ = writeln!(std::io::stderr(), "drift: obs >4096B ({n}B) omitted ({case_id})");
                 }
             }
         }
@@ -379,41 +380,27 @@ where
         };
     }
 
-    let digest = base_view
-        .get("digest")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let ev_raw = if !opts.events_dir.trim().is_empty() {
-        opts.events_dir.trim().to_string()
-    } else {
-        env_trim("DRIFT_EVENTS")
-    };
+    let digest = base_view.get("digest").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let ev_raw = if !opts.events_dir.trim().is_empty() { opts.events_dir.trim().to_string() } else { env_trim("DRIFT_EVENTS") };
     let ev_dir = if !ev_raw.is_empty() {
         ev_raw
     } else if opts.resolved_dir.trim().is_empty() && env_trim("DRIFT_RESOLVED").is_empty() {
-        if let Ok(cwd) = env::current_dir() {
-            if let Some(sd) = probes::resolve_state_root(&cwd)? {
-                let d1 = sd.join(".drift").join("events");
-                if d1.is_dir() {
-                    d1.to_string_lossy().into_owned()
-                } else {
-                    sd.join(".drift-work").join("events").to_string_lossy().into_owned()
-                }
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
+        env::current_dir().ok()
+            .map(|cwd| probes::resolve_state_root(&cwd)).transpose()?.flatten()
+            .map(|sd| {
+                let d1 = sd.join(".drift/events");
+                if d1.is_dir() { d1 } else { sd.join(".drift-work/events") }.to_string_lossy().into_owned()
+            }).unwrap_or_default()
+    } else { String::new() };
 
+    if opts.strict_when && opts.allow_unread_when {
+        return Err(TestError::harness("strict_when and allow_unread_when cannot both be true"));
+    }
     let mut ctx = DriftContext::new(&opts, canon_test.clone(), base_view.clone(), false);
 
     let mut res = execute_callback_with_fixture(&mut ctx, &setup, &cb);
-    if res.is_ok() && (opts.strict_when || matches!(env::var("DRIFT_STRICT_WHEN").as_deref(), Ok("1" | "true"))) {
+    let enforce_when = !opts.allow_unread_when && (opts.strict_when || matches!(env::var("DRIFT_STRICT_WHEN").as_deref(), Ok("1" | "true")));
+    if res.is_ok() && enforce_when {
         for cid in &ctx.cases {
             if let Ok(u) = ctx.unread_when(cid) {
                 if !u.is_empty() {
@@ -429,16 +416,16 @@ where
     if res.is_ok() { run_mutants(&opts, &base_view, &cls, &canon_test, &mth, &setup, &cb)?; }
 
     if !ev_dir.is_empty() {
-        let mut ev = BTreeMap::new();
-        ev.insert("cases".into(), JsonValue::Array(opts.cases.iter().cloned().map(JsonValue::Str).collect()));
-        ev.insert("contract".into(), JsonValue::Str(opts.contract.clone()));
+        let jstr = |s: &str| JsonValue::Str(s.into());
+        let jarr = |xs: &[String]| JsonValue::Array(xs.iter().map(|s| jstr(s)).collect());
+        let mut ev = BTreeMap::from([
+            ("cases".into(), jarr(&opts.cases)), ("contract".into(), jstr(&opts.contract)),
+            ("level".into(), jstr(&ctx.level)), ("outcome".into(), jstr(outcome)),
+            ("test".into(), jstr(&opts.test)),
+        ]);
         if !digest.is_empty() { ev.insert("digest".into(), JsonValue::Str(digest)); }
-        ev.insert("level".into(), JsonValue::Str(ctx.level.clone()));
-        ev.insert("outcome".into(), JsonValue::Str(outcome.into()));
         let read_list = if outcome == "passed" { ctx.fully_read_cases() } else { Vec::new() };
-        if !read_list.is_empty() {
-            ev.insert("read".into(), JsonValue::Array(read_list.iter().cloned().map(JsonValue::Str).collect()));
-        }
+        if !read_list.is_empty() { ev.insert("read".into(), jarr(&read_list)); }
         if base_view.get("drift").and_then(|v| v.as_str()) == Some("0.3") {
             const S03: &[&str] = &["rel-keys-guard/1", "rel-linear-balance/1", "rel-peer-sum/1", "rel-series/1", "rel-tol/1", "unit-conversion/1"];
             if let Some(ra) = base_view.get("required_capabilities").and_then(|v| v.as_array()) {
@@ -446,36 +433,24 @@ where
                     if !S03.contains(&s) { return Err(TestError::harness(format!("bridge.capability_unsupported:{}", s))); }
                 }
             }
-            ev.insert("schema".into(), JsonValue::Str("0.3".into()));
-            ev.insert("capabilities".into(), JsonValue::Array(S03.iter().map(|s| JsonValue::Str((*s).into())).collect()));
+            ev.insert("schema".into(), jstr("0.3"));
+            ev.insert("capabilities".into(), JsonValue::Array(S03.iter().map(|s| jstr(s)).collect()));
             if outcome == "passed" && !ctx.self_stubbed && !read_list.is_empty() {
                 let mut obs_out = BTreeMap::new();
                 for cid in &read_list {
                     let Some(pay) = ctx.observations.get(cid) else { continue };
                     let fw = ctx.obs_frames.get(cid);
                     if !forbidden_writes_of(&base_view, cid).is_empty() && fw.is_none() { continue; }
-                    let mut eo = BTreeMap::new();
-                    eo.insert("schema".into(), JsonValue::Str("drift.observation/1".into()));
-                    eo.insert("outcome".into(), JsonValue::Str("returned".into()));
-                    eo.insert("payload".into(), pay.clone());
-                    if let Some(ws) = fw {
-                        let mut fm = BTreeMap::new();
-                        fm.insert("writes".into(), JsonValue::Array(ws.iter().cloned().map(JsonValue::Str).collect()));
-                        eo.insert("frame".into(), JsonValue::Object(fm));
-                    }
+                    let mut eo = BTreeMap::from([("schema".into(), jstr("drift.observation/1")), ("outcome".into(), jstr("returned")), ("payload".into(), pay.clone())]);
+                    if let Some(ws) = fw { eo.insert("frame".into(), JsonValue::Object(BTreeMap::from([("writes".into(), jarr(ws))]))); }
                     obs_out.insert(cid.clone(), JsonValue::Object(eo));
                 }
                 if !obs_out.is_empty() { ev.insert("observations".into(), JsonValue::Object(obs_out)); }
             }
         }
-        ev.insert("test".into(), JsonValue::Str(opts.test.clone()));
         update_shard_and_meta(&ev_dir, &JsonValue::Object(ev).to_json_string(), &cls, &canon_test, &ctx.inputs, ctx.self_stubbed)?;
     }
-
-    if let Err(err) = res {
-        return Err(err);
-    }
-
+    res?;
     Ok(outcome.to_string())
 }
 

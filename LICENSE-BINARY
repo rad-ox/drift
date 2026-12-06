@@ -8,9 +8,9 @@ DRIFT is distributed under a dual-surface license model:
    (`release/`, `release-component.sh`, `configure-pi.py`),
    JSON schemas (`schemas/`), starter profiles (`profiles/`), agent skill definitions (`skill/drift/`, `skills/drift/`), example areas (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`),
    CI and governance templates (`templates/`), Codespaces container
-   definitions (`.devcontainer/`), GitHub Action and
-   Python packaging manifests (`action.yml`, `pyproject.toml`), live showcase
-   wrappers (`drift-demo`), installers (`install.sh`, `install.ps1`,
+   definitions (`.devcontainer/`), GitHub Action manifest and helpers
+   (`action.yml`, `action/`), Python packaging (`pyproject.toml`), live
+   showcase wrappers (`drift-demo`), installers (`install.sh`, `install.ps1`,
    `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and
    documentation (`*.md`, `docs/`) are licensed under the **MIT License** in
    [`LICENSE`](LICENSE). You may freely copy, vendor, modify, and distribute

@@ -6,16 +6,18 @@ Thank you for your interest in contributing to DRIFT.
 
 DRIFT is distributed under a dual-surface license model (see [`LICENSE`](LICENSE) and [`LICENSE-BINARY`](LICENSE-BINARY)):
 
-1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier and CI companions (`verifier/`), agent and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), editor JSON Schemas (`schemas/`), starter profiles (`profiles/`), the Free agent skill (`skill/drift/`, `skills/drift/`), the synthetic example service (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`), CI and governance templates (`templates/`), Codespaces configuration (`.devcontainer/`), GitHub Action and Python packaging manifests (`action.yml`, `pyproject.toml`), live showcase wrapper (`drift-demo`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation (`*.md`, `docs/`).
+1. **Open Integration Surface (MIT License)** — All polyglot test bridges (`bridges/`), the independent reference proof verifier and CI companions (`verifier/`), agent and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots (`release/`, `release-component.sh`, `configure-pi.py`), editor JSON Schemas (`schemas/`), starter profiles (`profiles/`), the Free agent skill (`skill/drift/`, `skills/drift/`), the synthetic example service (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`), CI and governance templates (`templates/`), Codespaces configuration (`.devcontainer/`), GitHub Action and its helpers (`action.yml`, `action/`), Python packaging (`pyproject.toml`), live showcase wrapper (`drift-demo`), installers (`install.sh`, `install.ps1`, `install.cmd`, `uninstall.cmd`), visual assets (`assets/`), and documentation (`*.md`, `docs/`).
 2. **DRIFT CLI Engine (`drift` / `drift.exe`)** — The precompiled CLI binary is proprietary software governed by [`LICENSE-BINARY`](LICENSE-BINARY).
 
 ## Release Mirror & Contribution Workflow
+
+> **Pull requests welcome!** Submit PRs directly to [`rad-ox/drift`](https://github.com/rad-ox/drift/pulls) across the entire MIT Open Integration Surface, including `bridges/`, `verifier/`, `docs/`, `hooks/`, and `schemas/`. We port accepted changes upstream with full author attribution; you do not need to resubmit them.
 
 `rad-ox/drift` is a **generated public release mirror** of the DRIFT Free distribution and Open Integration Surface:
 
 - `main` and `v*` release tags are protected against deletion and force-pushes; each release is exported cleanly from the canonical upstream source repository.
 - Commits merged directly into `rad-ox/drift` without upstream integration would be overwritten on the next release export.
-- **How to contribute:** Open an [issue](https://github.com/rad-ox/drift/issues) or submit a patch / pull request against `rad-ox/drift` (which runs pre-merge CI checks on the verifier, TUF guard, and bridges). Accepted changes are integrated into the canonical upstream source and published in the next release export with full attribution.
+- Public pull requests run pre-merge CI checks on the verifier, TUF guard, and bridges. Accepted changes ship in the next release export after upstream integration.
 
 Community contributions are welcome across the entire **Open Integration Surface**, including:
 

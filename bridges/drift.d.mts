@@ -26,6 +26,7 @@ export interface RunDriftCaseOptions {
   t?: unknown;
   project?: string;
   strictWhen?: boolean;
+  allowUnreadWhen?: boolean;
   cases: readonly string[];
   level?: string;
 }

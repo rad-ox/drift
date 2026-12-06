@@ -9,7 +9,7 @@ namespace Drift
 {
     public static class DriftBridge
     {
-        public const string VERSION = "drift.csharp@0.13.4";
+        public const string VERSION = "drift.csharp@0.14.1";
         public const string BRIDGE_RUNTIME_BASELINE = "dotnet-8.0";
 
         public static readonly IReadOnlyList<string> CAPABILITIES = new[]

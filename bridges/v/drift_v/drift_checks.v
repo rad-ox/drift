@@ -1,13 +1,15 @@
-// Zero-dependency native V bridge plan interpreter, relational checks, and pointers.
 module drift_v
 
 import math
-import x.json2
+import x.json2 { Any, Null }
 
 const rel_keys = ['min', 'max', 'min_len', 'max_len', 'non_empty', 'le_field', 'ge_field', 'eq_field',
 	'in', 'not_in', 'contains', 'prefix', 'suffix', 'sum_fields', 'allowed_keys', 'forbid_keys',
 	'monotonic', 'sum_total', 'step_max_delta', 'approx', 'abs_tol', 'rel_tol', 'balance_fields',
 	'unit', 'unit_conversion', 'eq', 'len', 'keys', 'peer', 'series', 'tol', 'convert_from']!
+
+const no_obj = map[string]Any{}
+const write_metrics = ['writes', 'operations', 'events']!
 
 fn j_map(v json2.Any) ?map[string]json2.Any {
 	return if v is map[string]json2.Any { v } else { none }
@@ -25,29 +27,31 @@ fn j_bool(v json2.Any) ?bool {
 	return if v is bool { v } else { none }
 }
 
-fn map_field(m map[string]json2.Any, k string) map[string]json2.Any {
-	return j_map(m[k] or { return map[string]json2.Any{} }) or {
-		map[string]json2.Any{}
-	}
+fn at(m map[string]Any, k string) Any {
+	return m[k] or { Null{} }
 }
 
-fn arr_field(m map[string]json2.Any, k string) []json2.Any {
-	return j_arr(m[k] or { return []json2.Any{} }) or { []json2.Any{} }
+fn map_field(m map[string]Any, k string) map[string]Any {
+	return j_map(at(m, k)) or { no_obj }
 }
 
-fn str_field(m map[string]json2.Any, k string) string {
-	return (m[k] or { json2.Any('') }).str()
+fn arr_field(m map[string]Any, k string) []Any {
+	return j_arr(at(m, k)) or { []Any{} }
 }
 
-fn bool_field(m map[string]json2.Any, k string, def bool) bool {
-	return j_bool(m[k] or { json2.Any(def) }) or { def }
+fn str_field(m map[string]Any, k string) string {
+	return (m[k] or { Any('') }).str()
 }
 
-fn any_of(m map[string]json2.Any, a string, b string) json2.Any {
-	return m[a] or { m[b] or { json2.Null{} } }
+fn bool_field(m map[string]Any, k string, def bool) bool {
+	return j_bool(at(m, k)) or { def }
 }
 
-fn num_or(v json2.Any, msg string) !f64 {
+fn any_of(m map[string]Any, a string, b string) Any {
+	return m[a] or { at(m, b) }
+}
+
+fn num_or(v Any, msg string) !f64 {
 	return as_finite_f64(v) or { return error(msg) }
 }
 
@@ -60,8 +64,8 @@ fn qualify_peer_03(s string) string {
 	}
 }
 
-fn desugar_03_rel(raw map[string]json2.Any) map[string]json2.Any {
-	mut out := map[string]json2.Any{}
+fn desugar_03_rel(raw map[string]Any) map[string]Any {
+	mut out := map[string]Any{}
 	for k, v in raw {
 		if k in ['tol', 'len', 'keys'] {
 			if m := j_map(v) {
@@ -81,28 +85,28 @@ fn desugar_03_rel(raw map[string]json2.Any) map[string]json2.Any {
 		} else if k == 'peer' {
 			if m := j_map(v) {
 				for pk in ['le', 'ge', 'eq'] {
-					if ps := j_str(m[pk] or { json2.Null{} }) {
-						out['${pk}_field'] = json2.Any(qualify_peer_03(ps))
+					if ps := j_str(at(m, pk)) {
+						out['${pk}_field'] = qualify_peer_03(ps)
 					}
 				}
-				if sf := j_arr(m['sum'] or { json2.Null{} }) {
-					out['sum_fields'] = json2.Any(sf.map(json2.Any(qualify_peer_03(it.str()))))
+				if sf := j_arr(at(m, 'sum')) {
+					out['sum_fields'] = sf.map(Any(qualify_peer_03(it.str())))
 				}
-				if bm := j_map(m['balance'] or { json2.Null{} }) {
-					mut nb := map[string]json2.Any{}
+				if bm := j_map(at(m, 'balance')) {
+					mut nb := map[string]Any{}
 					for side in ['add', 'sub'] {
-						if arr := j_arr(bm[side] or { json2.Null{} }) {
-							nb[side] = json2.Any(arr.map(json2.Any(qualify_peer_03(it.str()))))
+						if arr := j_arr(at(bm, side)) {
+							nb[side] = arr.map(Any(qualify_peer_03(it.str())))
 						}
 					}
-					out['balance_fields'] = json2.Any(nb)
+					out['balance_fields'] = nb
 				}
 			}
 		} else if k == 'series' {
 			if m := j_map(v) {
 				for sk, sv in m {
 					out[sk] = if sk == 'monotonic' && sv.str() in ['increasing', 'decreasing'] {
-						json2.Any('strictly_${sv.str()}')
+						Any('strictly_${sv.str()}')
 					} else {
 						sv
 					}
@@ -123,23 +127,13 @@ fn desugar_03_rel(raw map[string]json2.Any) map[string]json2.Any {
 	return out
 }
 
-fn normalize_constraint_03(raw map[string]json2.Any, contract map[string]json2.Any, pred string) !map[string]json2.Any {
+fn normalize_rel(raw map[string]Any, contract map[string]Any, pred string) !map[string]Any {
 	mut out := desugar_03_rel(raw)
 	cf := raw['convert_from'] or { return out }
 	from := cf.str()
-	units := j_map(contract['units'] or { raw['unit_conversion'] or { json2.Null{} } }) or {
-		map[string]json2.Any{}
-	}
-	mut target := (raw['unit'] or { json2.Any('') }).str()
-	if sch := j_map(contract['schema'] or { json2.Null{} }) {
-		if tsch := j_map(sch['then'] or { json2.Null{} }) {
-			if ps := j_map(tsch[pred] or { json2.Null{} }) {
-				if u := ps['unit'] {
-					target = u.str()
-				}
-			}
-		}
-	}
+	units := j_map(contract['units'] or { at(raw, 'unit_conversion') }) or { no_obj }
+	schema := map_field(map_field(map_field(contract, 'schema'), 'then'), pred)
+	target := (schema['unit'] or { raw['unit'] or { Any('') } }).str()
 	mut ratio := 0.0
 	if target == from {
 		ratio = 1.0
@@ -159,17 +153,17 @@ fn normalize_constraint_03(raw map[string]json2.Any, contract map[string]json2.A
 			ratio = 0.0
 		}
 	}
-	if ratio <= 0 || math.is_inf(ratio, 0) || math.is_nan(ratio) {
+	if ratio <= 0 || !math.is_finite(ratio) {
 		return error('${pred}: missing unit conversion from ${from}')
 	}
 	return apply_conv_scale(mut out, ratio)
 }
 
-fn scale_num_03(v json2.Any, r f64) json2.Any {
-	return if n := as_finite_f64(v) { json2.Any(n * r) } else { v }
+fn scale_num_03(v Any, r f64) Any {
+	return if n := as_finite_f64(v) { Any(n * r) } else { v }
 }
 
-fn apply_conv_scale(mut out map[string]json2.Any, ratio f64) map[string]json2.Any {
+fn apply_conv_scale(mut out map[string]Any, ratio f64) map[string]Any {
 	if ratio == 1.0 {
 		return out
 	}
@@ -179,17 +173,17 @@ fn apply_conv_scale(mut out map[string]json2.Any, ratio f64) map[string]json2.An
 		}
 	}
 	for k in ['in', 'not_in'] {
-		if arr := j_arr(out[k] or { json2.Null{} }) {
-			out[k] = json2.Any(arr.map(scale_num_03(it, ratio)))
+		if arr := j_arr(at(out, k)) {
+			out[k] = arr.map(scale_num_03(it, ratio))
 		}
 	}
 	if st := out['sum_total'] {
 		if stm := j_map(st) {
-			mut sc := map[string]json2.Any{}
+			mut sc := map[string]Any{}
 			for k, v in stm {
 				sc[k] = scale_num_03(v, ratio)
 			}
-			out['sum_total'] = json2.Any(sc)
+			out['sum_total'] = sc
 		} else {
 			out['sum_total'] = scale_num_03(st, ratio)
 		}
@@ -197,27 +191,23 @@ fn apply_conv_scale(mut out map[string]json2.Any, ratio f64) map[string]json2.An
 	return out
 }
 
-fn plan_side_pointers(plan map[string]json2.Any, view map[string]json2.Any, case_id string, side string) map[string]string {
-	if plan.len > 0 {
-		pc := map_field(map_field(plan, 'cases'), case_id)
-		if pm := j_map(pc['${side}_pointers'] or { json2.Null{} }) {
-			if pm.len > 0 {
-				mut out := map[string]string{}
-				for k, v in pm {
-					if v is string {
-						out[k] = v
-					}
-				}
-				return out
+fn plan_side_pointers(plan map[string]Any, view map[string]Any, case_id string, side string) map[string]string {
+	pm := map_field(map_field(map_field(plan, 'cases'), case_id), '${side}_pointers')
+	if pm.len > 0 {
+		mut out := map[string]string{}
+		for k, v in pm {
+			if v is string {
+				out[k] = v
 			}
 		}
+		return out
 	}
 	return extract_side_projections(view, side)
 }
 
-fn extract_side_projections(view map[string]json2.Any, side string) map[string]string {
+fn extract_side_projections(view map[string]Any, side string) map[string]string {
 	mut out := map[string]string{}
-	proj := j_map(view['projections'] or { json2.Null{} }) or { return out }
+	proj := map_field(view, 'projections')
 	for k, v in proj {
 		if k !in ['when', 'then'] && v is string {
 			out[k] = v
@@ -229,6 +219,10 @@ fn extract_side_projections(view map[string]json2.Any, side string) map[string]s
 		}
 	}
 	return out
+}
+
+fn pred_pointer(proj map[string]string, pred string) string {
+	return proj[pred] or { '/' + escape_pointer(pred) }
 }
 
 pub fn escape_pointer(seg string) string {
@@ -250,12 +244,11 @@ pub fn normalize_pointer(raw string) string {
 	return if raw.starts_with('/') { raw } else { '/' + escape_pointer(raw) }
 }
 
-pub fn resolve_pointer(root json2.Any, ptr string) ?json2.Any {
+pub fn resolve_pointer(root Any, ptr string) ?Any {
 	norm := normalize_pointer(ptr)
 	if norm == '' {
 		return root
 	}
-	// normalize_pointer always returns an empty string or an absolute pointer.
 	mut cur := root
 	for raw_seg in norm[1..].split('/') {
 		seg := unescape_pointer(raw_seg)
@@ -274,24 +267,20 @@ pub fn resolve_pointer(root json2.Any, ptr string) ?json2.Any {
 	return cur
 }
 
-pub fn is_finite_num(v json2.Any) bool {
+pub fn is_finite_num(v Any) bool {
 	return as_finite_f64(v) != none
 }
 
-pub fn as_finite_f64(v json2.Any) ?f64 {
+pub fn as_finite_f64(v Any) ?f64 {
 	n := match v {
-		i64 { f64(v) }
-		int { f64(v) }
-		u64 { f64(v) }
-		f64 { v }
-		f32 { f64(v) }
+		i64, int, u64, f64, f32 { v.f64() }
 		else { return none }
 	}
 
 	return if math.is_finite(n) { n } else { none }
 }
 
-pub fn values_equal(a json2.Any, b json2.Any) bool {
+pub fn values_equal(a Any, b Any) bool {
 	if a is bool || b is bool {
 		return a is bool && b is bool && a == b
 	}
@@ -300,8 +289,8 @@ pub fn values_equal(a json2.Any, b json2.Any) bool {
 		fb := as_finite_f64(b) or { return false }
 		return math.abs(fa - fb) <= 1e-9
 	}
-	if a is json2.Null || b is json2.Null {
-		return a is json2.Null && b is json2.Null
+	if a is json2.Null {
+		return b is json2.Null
 	}
 	if a is string && b is string {
 		return a == b
@@ -333,12 +322,12 @@ pub fn values_equal(a json2.Any, b json2.Any) bool {
 	return false
 }
 
-pub fn is_relational_table(v json2.Any) bool {
+pub fn is_relational_table(v Any) bool {
 	m := j_map(v) or { return false }
 	return m.len > 0 && m.keys().all(it in rel_keys)
 }
 
-fn resolve_peer_target(doc json2.Any, proj_then map[string]string, ref string) ?json2.Any {
+fn resolve_peer_target(doc Any, proj_then map[string]string, ref string) ?Any {
 	if ref.starts_with('when.') {
 		wk := ref[5..]
 		dm := j_map(doc) or { return none }
@@ -346,23 +335,27 @@ fn resolve_peer_target(doc json2.Any, proj_then map[string]string, ref string) ?
 			return v
 		}
 		for sk in ['when', 'before', '_when_env'] {
-			if sm := j_map(dm[sk] or { json2.Null{} }) {
-				if v := sm[wk] {
-					return v
-				}
+			if v := map_field(dm, sk)[wk] {
+				return v
 			}
 		}
 		return none
 	}
-	eff := if ref.starts_with('then.') { ref[5..] } else { ref }
-	if eff == '' {
-		return none
-	}
-	ptr := if eff.starts_with('/') { eff } else { proj_then[eff] or { '/' + escape_pointer(eff) } }
-	return resolve_pointer(doc, ptr)
+	return resolve_pointer(doc, peer_pointer(proj_then, ref)?)
 }
 
-fn len_of_actual(actual json2.Any) ?int {
+fn peer_pointer(proj map[string]string, ref string) ?string {
+	key := ref.trim_string_left('then.')
+	return if key == '' {
+		none
+	} else if key.starts_with('/') {
+		key
+	} else {
+		pred_pointer(proj, key)
+	}
+}
+
+fn len_of_actual(actual Any) ?int {
 	return match actual {
 		string { actual.runes().len }
 		[]json2.Any { actual.len }
@@ -371,72 +364,66 @@ fn len_of_actual(actual json2.Any) ?int {
 	}
 }
 
-pub fn check_relational_leaf(doc json2.Any, actual json2.Any, raw_rel map[string]json2.Any, proj_then map[string]string, pred string) ! {
-	context := j_map(doc) or {
-		map[string]json2.Any{}
+pub fn check_relational_leaf(doc Any, actual Any, raw_rel map[string]Any, proj_then map[string]string, pred string) ! {
+	rel := normalize_rel(raw_rel, j_map(doc) or { no_obj }, pred)!
+	check_rel(doc, actual, rel, proj_then, pred)!
+}
+
+pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map[string]Any, doc Any) !(bool, []string) {
+	mut need := map[string]bool{}
+	return eval_compiled_plan_case_mut(contract_id, case_id, plan_case, doc, {}, mut need)
+}
+
+fn clause_peers(cl map[string]Any) map[string]string {
+	mut peers := map[string]string{}
+	for k, v in map_field(cl, 'peer_pointers') {
+		peers[k.trim_string_left('then.')] = v.str()
 	}
-	rel := normalize_constraint_03(raw_rel, context, pred)!
-	check_desugared_rel(doc, actual, rel, proj_then, pred)!
+	return peers
 }
 
-// eval_compiled_plan_case evaluates a precompiled drift.bridge-plan/2 case in memory
-// with zero unit-table or dialect desugaring overhead.
-pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map[string]json2.Any, doc json2.Any) !(bool, []string) {
-	return eval_compiled_plan_case_mut(contract_id, case_id, plan_case, doc, map[string]json2.Any{})
-}
-
-fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map[string]json2.Any, doc json2.Any, mut_rel map[string]json2.Any) !(bool, []string) {
-	clauses := j_arr(plan_case['clauses'] or { return false, []string{} }) or {
+fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map[string]Any, doc Any, mut_rel map[string]Any, mut need map[string]bool) !(bool, []string) {
+	clauses := j_arr(at(plan_case, 'clauses')) or {
 		return false, []string{}
 	}
-	mut read_preds := []string{}
+	mut read_preds := []string{cap: clauses.len}
 	for c_any in clauses {
 		cm := j_map(c_any) or { continue }
 		pred, cl_name := str_field(cm, 'pred'), str_field(cm, 'clause')
-		ptr := (cm['pointer'] or { json2.Any('/' + escape_pointer(pred)) }).str()
-		raw_rel := if cl_name in mut_rel {
-			mut_rel[cl_name] or { json2.Null{} }
-		} else {
+		ptr := (cm['pointer'] or { Any('/' + escape_pointer(pred)) }).str()
+		pfx := '${contract_id}.${case_id}'
+		raw_rel := mut_rel[cl_name] or {
 			cm['rel'] or {
-				return error('${contract_id}.${case_id}: missing precompiled rel in drift.bridge-plan/2 clause "${pred}"')
+				return error('${pfx}: missing precompiled rel in drift.bridge-plan/2 clause "${pred}"')
 			}
 		}
 		rel := j_map(raw_rel) or {
-			return error('${contract_id}.${case_id}: invalid precompiled rel in drift.bridge-plan/2 clause "${pred}"')
-		}
-		mut peer_ptrs := map[string]string{}
-		for k, v in map_field(cm, 'peer_pointers') {
-			peer_ptrs[k] = v.str()
-			if k.starts_with('then.') {
-				peer_ptrs[k[5..]] = v.str()
-			}
+			return error('${pfx}: invalid precompiled rel in drift.bridge-plan/2 clause "${pred}"')
 		}
 		mut eval_doc := doc
-		if wp := j_map(cm['when_peers'] or { json2.Null{} }) {
+		if wp := j_map(at(cm, 'when_peers')) {
 			if dm := j_map(doc) {
 				mut copy_m := dm.clone()
 				mut wenv := map_field(copy_m, '_when_env').clone()
 				for wk, wv in wp {
-					clean := if wk.starts_with('when.') { wk[5..] } else { wk }
+					clean := wk.trim_string_left('when.')
 					wenv[clean], copy_m['when.${clean}'] = wv, wv
 				}
-				copy_m['_when_env'] = json2.Any(wenv)
-				eval_doc = json2.Any(copy_m)
+				copy_m['_when_env'] = wenv
+				eval_doc = copy_m
 			}
 		}
-		mut actual := json2.Any(json2.Null{})
-		if ('allowed_keys' in rel || 'forbid_keys' in rel) && ptr == '/' + escape_pointer(pred) {
-			if dm := j_map(eval_doc) {
-				actual = dm[pred] or { eval_doc }
-			} else {
-				actual = eval_doc
-			}
+		root_keys := keys_guard(rel) && ptr == '/' + escape_pointer(pred)
+		actual := if root_keys {
+			key_target(eval_doc, pred)
 		} else {
-			actual = resolve_pointer(eval_doc, ptr) or {
-				return error('${contract_id}.${case_id}: missing pointer "${ptr}" for predicate "${pred}"')
+			resolve_pointer(eval_doc, ptr) or {
+				return error('${pfx}: missing pointer "${ptr}" for predicate "${pred}"')
 			}
 		}
-		check_desugared_rel(eval_doc, actual, rel, peer_ptrs, pred)!
+		peers := clause_peers(cm)
+		check_rel(eval_doc, actual, rel, peers, pred)!
+		obs_clause_paths(mut need, doc, peers, ptr, rel, root_keys)
 		if cl_name.starts_with('then.') && pred !in read_preds {
 			read_preds << pred
 		}
@@ -444,43 +431,51 @@ fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map
 	return true, read_preds
 }
 
-fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any, proj_then map[string]string, pred string) ! {
+fn keys_guard(rel map[string]Any) bool {
+	return 'allowed_keys' in rel || 'forbid_keys' in rel
+}
+
+fn key_target(doc Any, pred string) Any {
+	m := j_map(doc) or { return doc }
+	return m[pred] or { doc }
+}
+
+fn check_rel(doc Any, act Any, rel map[string]Any, proj map[string]string, pred string) ! {
 	if eq_v := rel['eq'] {
-		if !values_equal(actual, eq_v) {
-			return error('${pred}: mismatch on eq: got ${actual.json_str()}, expected ${eq_v.json_str()}')
+		if !values_equal(act, eq_v) {
+			return error('${pred}: mismatch on eq: got ${act.json_str()}, expected ${eq_v.json_str()}')
 		}
 		if rel.len == 1 {
 			return
 		}
 	}
-	if 'allowed_keys' in rel || 'forbid_keys' in rel {
-		act_map := j_map(actual) or {
+	if keys_guard(rel) {
+		act_map := j_map(act) or {
 			return error('${pred}: expected JSON object for allowed_keys/forbid_keys')
 		}
 		if ak_v := rel['allowed_keys'] {
 			ak_arr := j_arr(ak_v) or { return error('${pred}: invalid allowed_keys') }
-			allowed := ak_arr.filter(it is string).map(it.str())
 			for act_k, act_v in act_map {
 				if act_k in ['_frame', '_when_env'] && act_v is map[string]json2.Any {
 					continue
 				}
-				if act_k !in allowed {
+				if Any(act_k) !in ak_arr {
 					return error('${pred}: unexpected key "${act_k}" outside allowed_keys')
 				}
 			}
 		}
 		if fk_v := rel['forbid_keys'] {
-			is_root_t := actual.json_str() == doc.json_str()
+			is_root_t := act.json_str() == doc.json_str()
 			if fk_arr := j_arr(fk_v) {
 				for item in fk_arr {
 					if s := j_str(item) {
-						if scan_key(actual, s, is_root_t, 0)! {
+						if scan_key(act, s, is_root_t, 0)! {
 							return error('${pred}: forbidden key "${s}" present on ${pred}')
 						}
 					}
 				}
 			} else if fk_s := j_str(fk_v) {
-				if !scan_key(actual, fk_s, is_root_t, 0)! {
+				if !scan_key(act, fk_s, is_root_t, 0)! {
 					return error('${pred}: drop-forbid-key mutant on forbid_keys killed')
 				}
 			} else {
@@ -489,20 +484,20 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 	}
 	if ni_v := rel['not_in'] {
-		if actual is json2.Null {
+		if act is json2.Null {
 			return error('${pred}: expected non-null value for not_in')
 		}
 		if ni_arr := j_arr(ni_v) {
-			if ni_arr.any(values_equal(actual, it)) {
-				return error('${pred}: forbidden value ${actual.json_str()} in not_in')
+			if ni_arr.any(values_equal(act, it)) {
+				return error('${pred}: forbidden value ${act.json_str()} in not_in')
 			}
-		} else if !values_equal(actual, ni_v) {
+		} else if !values_equal(act, ni_v) {
 			return error('${pred}: pick-forbidden-value mutant on not_in killed')
 		}
 	}
 	is_seq_tuning := 'monotonic' in rel || 'step_max_delta' in rel || 'sum_total' in rel
 	mut tol := 1e-9
-	if at_f := as_finite_f64(rel['abs_tol'] or { json2.Null{} }) {
+	if at_f := as_finite_f64(at(rel, 'abs_tol')) {
 		if at_f >= 0.0 {
 			tol = at_f
 		}
@@ -510,7 +505,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	if !is_seq_tuning {
 		for bk in ['min', 'max'] {
 			if bv := rel[bk] {
-				af := num_or(actual, '${pred}: expected finite number for ${bk}')!
+				af := num_or(act, '${pred}: expected finite number for ${bk}')!
 				bf := num_or(bv, '${pred}: invalid ${bk} bound')!
 				if (bk == 'min' && af < bf - 1e-9) || (bk == 'max' && af > bf + 1e-9) {
 					return error('${pred}: ${af} ${if bk == 'min' { '<' } else { '>' }} ${bk} ${bf}')
@@ -519,32 +514,35 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 	}
 	if ap_v := rel['approx'] {
-		af := num_or(actual, '${pred}: expected finite number for approx')!
+		af := num_or(act, '${pred}: expected finite number for approx')!
 		apf := num_or(ap_v, '${pred}: invalid approx target')!
 		if 'abs_tol' !in rel && 'rel_tol' !in rel {
 			return error('${pred}: approx requires abs_tol or rel_tol')
 		}
-		at := if v := rel['abs_tol'] { num_or(v, '${pred}: invalid abs_tol')! } else { 0.0 }
+		ab := if v := rel['abs_tol'] { num_or(v, '${pred}: invalid abs_tol')! } else { 0.0 }
 		rt := if v := rel['rel_tol'] { num_or(v, '${pred}: invalid rel_tol')! } else { 0.0 }
-		if at < 0.0 || rt < 0.0 || math.abs(af - apf) > at + rt * math.abs(apf) {
+		if ab < 0.0 || rt < 0.0 || math.abs(af - apf) > ab + rt * math.abs(apf) {
 			return error('${pred}: ${af} outside approx ${apf}')
 		}
 	}
 	for op in ['balance_fields', 'sum_fields'] {
 		op_v := rel[op] or { continue }
-		af := num_or(actual, '${pred}: non-numeric ${op} target')!
+		af := num_or(act, '${pred}: non-numeric ${op} target')!
 		mut total := 0.0
 		mut mag := 0.0
-		adds := if op == 'sum_fields' { j_arr(op_v) or {
-				return error('${pred}: invalid sum_fields')} } else { arr_field(j_map(op_v) or {
-				return error('${pred}: invalid balance_fields')}, 'add') }
-		subs := if op == 'sum_fields' { []json2.Any{} } else { arr_field(j_map(op_v) or {
-				map[string]json2.Any{}}, 'sub') }
+		adds := if op == 'sum_fields' {
+			j_arr(op_v) or {
+				return error('${pred}: invalid sum_fields')
+			}
+		} else {
+			arr_field(j_map(op_v) or { return error('${pred}: invalid balance_fields') }, 'add')
+		}
+		subs := if op == 'sum_fields' { []Any{} } else { arr_field(map_field(rel, op), 'sub') }
 		for sgn_idx, items in [adds, subs] {
 			sgn := if sgn_idx == 0 { 1.0 } else { -1.0 }
 			for item in items {
 				if s := j_str(item) {
-					peer := resolve_peer_target(doc, proj_then, s) or {
+					peer := resolve_peer_target(doc, proj, s) or {
 						return error('${pred}: missing ${op} "${s}"')
 					}
 					pf := num_or(peer, '${pred}: non-numeric ${op} "${s}"')!
@@ -554,9 +552,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			}
 		}
 		ptol := if 'abs_tol' in rel || 'rel_tol' in rel {
-			(as_finite_f64(rel['abs_tol'] or { json2.Any(0.0) }) or { 0.0 }) + (as_finite_f64(rel['rel_tol'] or {
-				json2.Any(0.0)
-			}) or { 0.0 }) * mag
+			(as_finite_f64(at(rel, 'abs_tol')) or { 0.0 }) + (as_finite_f64(at(rel, 'rel_tol')) or { 0.0 }) * mag
 		} else {
 			1e-9
 		}
@@ -567,40 +563,39 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	for lk in ['min_len', 'max_len'] {
 		if lv := rel[lk] {
 			lim := int(num_or(lv, '${pred}: invalid ${lk}')!)
-			al := len_of_actual(actual) or { return error('${pred}: invalid type for ${lk}') }
+			al := len_of_actual(act) or { return error('${pred}: invalid type for ${lk}') }
 			if (lk == 'min_len' && al < lim) || (lk == 'max_len' && al > lim) {
 				return error('${pred}: length ${al} ${if lk == 'min_len' { '<' } else { '>' }} ${lk} ${lim}')
 			}
 		}
 	}
-	if ne := j_bool(rel['non_empty'] or { json2.Null{} }) {
-		al := len_of_actual(actual) or { return error('${pred}: invalid type for non_empty') }
+	if ne := j_bool(at(rel, 'non_empty')) {
+		al := len_of_actual(act) or { return error('${pred}: invalid type for non_empty') }
 		if (ne && al == 0) || (!ne && al > 0) {
 			return error('${pred}: non_empty=${ne} violated (len=${al})')
 		}
 	}
 	for sk in ['prefix', 'suffix'] {
-		if sub := j_str(rel[sk] or { json2.Null{} }) {
-			s := j_str(actual) or { return error('${pred}: expected string for ${sk}') }
-			ok := if sk == 'prefix' { s.starts_with(sub) } else { s.ends_with(sub) }
-			if !ok {
+		if sub := j_str(at(rel, sk)) {
+			s := j_str(act) or { return error('${pred}: expected string for ${sk}') }
+			if !(if sk == 'prefix' { s.starts_with(sub) } else { s.ends_with(sub) }) {
 				return error('${pred}: "${s}" does not match ${sk} "${sub}"')
 			}
 		}
 	}
-	if in_arr := j_arr(rel['in'] or { json2.Null{} }) {
-		if !in_arr.any(values_equal(actual, it)) {
+	if in_arr := j_arr(at(rel, 'in')) {
+		if !in_arr.any(values_equal(act, it)) {
 			return error('${pred}: value not in allowed set')
 		}
 	}
 	if ct_v := rel['contains'] {
 		reqs := j_arr(ct_v) or { [ct_v] }
 		for needle in reqs {
-			if arr := j_arr(actual) {
+			if arr := j_arr(act) {
 				if !arr.any(values_equal(it, needle)) {
 					return error('${pred}: array missing required element')
 				}
-			} else if s := j_str(actual) {
+			} else if s := j_str(act) {
 				ns := j_str(needle) or { return error('${pred}: invalid contains needle') }
 				if !s.contains(ns) {
 					return error('${pred}: string missing "${ns}"')
@@ -610,20 +605,20 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 			}
 		}
 	}
-	if eq_s := j_str(rel['eq_field'] or { json2.Null{} }) {
-		peer := resolve_peer_target(doc, proj_then, eq_s) or {
+	if eq_s := j_str(at(rel, 'eq_field')) {
+		peer := resolve_peer_target(doc, proj, eq_s) or {
 			return error('${pred}: missing eq_field "${eq_s}"')
 		}
-		if !values_equal(actual, peer) {
+		if !values_equal(act, peer) {
 			return error('${pred}: does not equal eq_field "${eq_s}"')
 		}
 	}
 	for fk in ['le_field', 'ge_field'] {
-		if ref_s := j_str(rel[fk] or { json2.Null{} }) {
-			peer := resolve_peer_target(doc, proj_then, ref_s) or {
+		if ref_s := j_str(at(rel, fk)) {
+			peer := resolve_peer_target(doc, proj, ref_s) or {
 				return error('${pred}: missing ${fk} "${ref_s}"')
 			}
-			af := num_or(actual, '${pred}: non-numeric ${fk} source')!
+			af := num_or(act, '${pred}: non-numeric ${fk} source')!
 			pf := num_or(peer, '${pred}: non-numeric ${fk} target')!
 			if (fk == 'le_field' && af > pf + 1e-9) || (fk == 'ge_field' && af < pf - 1e-9) {
 				return error('${pred}: ${af} violates ${fk} ${pf}')
@@ -632,7 +627,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	}
 
 	if is_seq_tuning {
-		if arr := j_arr(actual) {
+		if arr := j_arr(act) {
 			for bk in ['min', 'max'] {
 				if bv := rel[bk] {
 					bf := num_or(bv, '${pred}: invalid ${bk}')!
@@ -648,7 +643,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	}
 	if mono_v := rel['monotonic'] {
 		mode := j_str(mono_v) or { '' }
-		arr := j_arr(actual) or { return error('${pred}: expected array for monotonic') }
+		arr := j_arr(act) or { return error('${pred}: expected array for monotonic') }
 		if arr.len == 0 {
 			return error('${pred}: empty array for monotonic')
 		}
@@ -671,7 +666,7 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	}
 	if delta_v := rel['step_max_delta'] {
 		delta := num_or(delta_v, '${pred}: invalid step_max_delta')!
-		arr := j_arr(actual) or { return error('${pred}: expected array for step_max_delta') }
+		arr := j_arr(act) or { return error('${pred}: expected array for step_max_delta') }
 		if delta <= 0.0 || arr.len == 0 {
 			return error('${pred}: invalid step_max_delta sequence')
 		}
@@ -685,16 +680,12 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 		}
 	}
 	if st_v := rel['sum_total'] {
-		if is_relational_table(actual) {
+		if is_relational_table(act) {
 			return error('${pred}: literal relational table cannot satisfy sum_total')
 		}
-		mut vals := []json2.Any{}
-		if arr := j_arr(actual) {
-			vals = arr.clone()
-		} else if mp := j_map(actual) {
-			vals = mp.values()
-		} else {
-			return error('${pred}: expected array or map for sum_total')
+		vals := j_arr(act) or {
+			m := j_map(act) or { return error('${pred}: expected array or map for sum_total') }
+			m.values()
 		}
 		if vals.len == 0 {
 			return error('${pred}: empty container for sum_total')
@@ -725,9 +716,9 @@ fn check_desugared_rel(doc json2.Any, actual json2.Any, rel map[string]json2.Any
 	}
 }
 
-fn allowed_write_sets_of(view map[string]json2.Any, case_id string) (map[string]bool, map[string]bool, bool) {
+fn allowed_write_sets_of(view map[string]Any, case_id string) (map[string]bool, map[string]bool, bool) {
 	cm := map_field(map_field(view, 'cases'), case_id)
-	cw := j_arr(cm['writes'] or { json2.Null{} })
+	cw := j_arr(at(cm, 'writes'))
 	raw_allowed := cw or { arr_field(map_field(view, 'scope'), 'writes') }
 	mut allowed := map[string]bool{}
 	mut bases := map[string]bool{}
@@ -742,10 +733,10 @@ fn allowed_write_sets_of(view map[string]json2.Any, case_id string) (map[string]
 
 fn is_write_resource_allowed(res string, allowed map[string]bool, bases map[string]bool) bool {
 	base := res.all_before('#')
-	return res in allowed || base in allowed || (!res.contains('#') && res in bases)
+	return res in allowed || base in allowed || (res == base && res in bases)
 }
 
-fn forbidden_writes_of(view map[string]json2.Any, case_id string) []string {
+fn forbidden_writes_of(view map[string]Any, case_id string) []string {
 	allowed, bases, has_cw := allowed_write_sets_of(view, case_id)
 	if !has_cw {
 		return []string{}
@@ -761,7 +752,7 @@ fn forbidden_writes_of(view map[string]json2.Any, case_id string) []string {
 	return out
 }
 
-fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient bool) ! {
+fn verify_single_frame_obs(pfx string, res string, obs Any, is_ambient bool) ! {
 	write_lbl := if is_ambient {
 		'undeclared write on perimeter resource'
 	} else {
@@ -783,7 +774,7 @@ fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient boo
 	}
 	if m := j_map(obs) {
 		mut checked := false
-		for wk in ['writes', 'operations', 'events'] {
+		for wk in write_metrics {
 			if wv := m[wk] {
 				wn := if n := as_finite_f64(wv) {
 					n
@@ -797,7 +788,7 @@ fn verify_single_frame_obs(pfx string, res string, obs json2.Any, is_ambient boo
 				}
 				checked = true
 				if wn > 0 {
-					count := if wv is []json2.Any { wv.len.str() } else { wn.str() }
+					count := if a := j_arr(wv) { a.len.str() } else { wn.str() }
 					return error(write_msg + count)
 				}
 			}

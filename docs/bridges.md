@@ -10,13 +10,13 @@ DRIFT ships **12 zero-dependency, MIT-licensed test bridges** covering **13 runt
 
 | Runtime | Artifact | Baseline | CI Verification Status | Proof & Anti-Cheat Capabilities |
 |---|---|---|---|---|
-| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.13.4`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
-| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.13.4`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
+| **Java 17–25 (JUnit 5)** | `drift-junit` + `drift-maven-plugin` (`0.14.1`) | Java 25 LTS (Java 17 floor) | **Public CI E2E** (live HTTP + CLI/verifier parity) | `@DriftCase`, `Drift.expect`, `verify`, Maven `prepare`/`gate`, `-Ddrift.changed=auto` |
+| **Scala 2.13–3.9 (MUnit / sbt)** | `drift-junit` (`0.14.1`) | Scala 3.9 / sbt | **Shared JVM Artifact** (uses verified `drift-junit`; no sbt job in public CI) | Closure-based `Drift.expect(contract, case, level)` + `c.verify(...)` (`case class` `Product` verify requires 2.13+; 2.12 uses tuples/maps) |
 | **JavaScript / TypeScript** | `bridges/drift.mjs` | Node.js 24 LTS (18+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `runDriftCase`, `d.check`, `node --test`, Vitest, Jest, in-process mutants |
 | **Python 3** | `bridges/drift.py` | Python 3.14 (3.11+) | **Public CI E2E** (live HTTP, concurrency, adversarial, parity) | `run_drift_case`, `d.check`, `pytest`, `unittest`, in-process mutants |
 | **Go** | `bridges/go` (`drift`) | Go 1.22+ | **Public CI `go test`** | `RunDriftCase`, `d.When`, `d.Check`, `BuildOutput` self-stub guard, `drift.observation/1`, `.meta.json` sidecar |
 | **Rust** | `bridges/rust` (`drift_rust`) | Rust 1.80+ (Edition 2021) | **Public CI `cargo test`** + Private E2E parity | `#![forbid(unsafe_code)]`, `run_drift_case`, `check_projection`, subprocess mutants |
-| **V** | `bridges/v/drift_v` | V 0.5.2 | **Private CI E2E** (no V compiler installed on public runner) | `vlib`-only `run_drift_case`, `touched_symbols` L2 witness, PID-sharded mutants |
+| **V** | `bridges/v/drift_v` | V 0.5.3 | **Private CI E2E** (no V compiler installed on public runner) | `vlib`-only `run_drift_case`, `touched_symbols` L2 witness, PID-sharded mutants |
 | **C++20** | `bridges/drift_cpp.hpp` | C++20 | **Public CI Smoke (`g++ -std=c++20`)** + Private E2E | Single-header, `series` trajectory invariants, `tol`, `peer.balance`/`peer.sum`, canonical sidecar `emitProofBatch`, typed `ObsScalar` / `emitObservedProofBatch` (`drift.observation/1`), `replayCounterexamples`, `sim-receipt/1` |
 | **C# / .NET / Unity** | `bridges/Drift.cs` | .NET 8.0+ | **Public CI Smoke (`dotnet`)** when runtime present | Single-file, `series`, `tol`, `peer.balance`, `sim-receipt/1` |
 | **Godot 4 GDScript** | `bridges/drift.gd` | GDScript 4.3+ | **Experimental (static checks only; no Godot CI runtime)** | Single-file, `series`, `tol`, `peer.balance`, `sim-receipt/1`, `checkFrame` |
@@ -54,13 +54,13 @@ drift run -- pytest -q && drift gate .drift/contracts --events .drift-work/event
 
 ### Java (JUnit 5 & Maven Plugin)
 
-Add `drift-junit` and `drift-maven-plugin` (`0.13.4`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
+Add `drift-junit` and `drift-maven-plugin` (`0.14.1`) to `pom.xml`, annotate tests with `@DriftCase`, and run `mvn verify`:
 
 ```xml
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.13.4</version>
+  <version>0.14.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -87,7 +87,7 @@ For Java architecture testing with ArchUnit (`com.tngtech.archunit:archunit-juni
 
 ### Java (Gradle + JUnit 5)
 
-Resolve `drift-junit` (`0.13.4`) from your local Maven repository alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
+Resolve `drift-junit` (`0.14.1`) from your local Maven repository alongside your project's JUnit Jupiter engine and enable `useJUnitPlatform()` (JUnit Platform auto-discovers `DriftListener` and `DriftSelect` via `META-INF/services`):
 
 ```kotlin
 repositories {
@@ -98,7 +98,7 @@ repositories {
 }
 
 dependencies {
-    testImplementation("io.github.rad-ox:drift-junit:0.13.4")
+    testImplementation("io.github.rad-ox:drift-junit:0.14.1")
 }
 
 tasks.withType<Test>().configureEach {
@@ -128,11 +128,11 @@ Operational notes for Gradle / JUnit 5:
 - **Force execution when changing `DRIFT_EVENTS` (`--rerun`)**: Gradle does not treat `DRIFT_EVENTS` or `DRIFT_RESOLVED` as `:test` task inputs; without `--rerun` (or explicit task inputs / `outputs.upToDateWhen { false }` on a dedicated verification task), `:test UP-TO-DATE` skips execution and leaves the events directory empty.
 - **Use a clean directory for `DRIFT_EVENTS` under `maxParallelForks > 1`**: directory mode gives every worker JVM its own `<ts>-<pid>-<seq>.jsonl` + `.meta.json` shard with zero contention; clear the directory before full or release proofs.
 - **`@ParameterizedTest` binding (`@DriftCase` static vs dynamic)**: `@DriftCase(contract = "c", cases = {"a", "b"}, level = "unit")` emits all listed cases on every row (one failing row marks every listed case red). Omit `cases` (`@DriftCase(contract = "c", level = "unit")`) and call `Drift.expect("c", caseId)` per row to isolate per-invocation cases while keeping the method discovered in `.meta.json` and selectable via `DRIFT_CONTRACTS` / `DRIFT_SELECT`.
-- **Strict `when.*` enforcement (`strictWhen` / `DRIFT_STRICT_WHEN`)**: set `@DriftCase(..., strictWhen = true)`, `-Ddrift.strictWhen=true`, or `DRIFT_STRICT_WHEN=1` (evaluated as a logical OR) to fail tests that leave declared `when.*` keys unread, including `@ParameterizedTest` with `cases = {}` and `@TestFactory` `DynamicTest` children. Plain `@Test` methods without `@DriftCase` require `@ExtendWith(DriftWhenExtension.class)` or `-Djunit.jupiter.extensions.autodetection.enabled=true` (via `META-INF/services/org.junit.jupiter.api.extension.Extension`) so JUnit 5 fails natively alongside `.jsonl`; outside JUnit 5, wrap each case in `Drift.runCase(contract, caseId, level, c -> ...)` to enforce `strictWhen` and capture exceptions cleanly.
+- **Strict `when.*` enforcement (`strictWhen` / `DRIFT_STRICT_WHEN`)**: set `@DriftCase(..., strictWhen = true)`, `-Ddrift.strictWhen=true`, or `DRIFT_STRICT_WHEN=1` (evaluated as a logical OR) to fail tests that leave declared `when.*` keys unread, including `@ParameterizedTest` with `cases = {}` and `@TestFactory` `DynamicTest` children. Set `@DriftCase(..., allowUnreadWhen = true)` to opt a single case out of global `DRIFT_STRICT_WHEN=1` / `-Ddrift.strictWhen=true` (setting both `strictWhen = true` and `allowUnreadWhen = true` throws `IllegalArgumentException`). Plain `@Test` methods without `@DriftCase` require `@ExtendWith(DriftWhenExtension.class)` or `-Djunit.jupiter.extensions.autodetection.enabled=true` (via `META-INF/services/org.junit.jupiter.api.extension.Extension`) so JUnit 5 fails natively alongside `.jsonl`; outside JUnit 5, wrap each case in `Drift.runCase(contract, caseId, level, c -> ...)` to enforce `strictWhen` and capture exceptions cleanly.
 
 ### Scala 3 / sbt (MUnit)
 
-Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.13.4" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
+Resolve `drift-junit` from local Maven (`resolvers += Resolver.mavenLocal`, `"io.github.rad-ox" % "drift-junit" % "0.14.1" % Test`) and call `Drift.expect` + `c.verify(...)` inside plain `munit.FunSuite` tests:
 
 ```scala
 import drift.Drift
@@ -158,7 +158,7 @@ Operational notes for sbt / MUnit:
 
 ### JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs` + `bridges/drift.d.mts`)
 
-Compatible with `node --test`, **Vitest**, and **Jest** (pass `test: 'Suite#case'` when not using `node:test`'s `t`; install `./vendor/drift-bridge-0.13.4.tgz` via `npm install -D ./vendor/drift-bridge-0.13.4.tgz` so `drift.d.mts` types and all ESM modules resolve offline across clones). For multi-project runners (e.g., Vitest `zod` + `compile-mode`), pass `project: '<name>'` or set `DRIFT_TEST_PREFIX=<name>` so projects emit distinct test IDs (`superseded = 0`). Enable `strictWhen: true` or `DRIFT_STRICT_WHEN=1` to fail closed if declared `when.*` keys are never read.
+Compatible with `node --test`, **Vitest**, and **Jest** (pass `test: 'Suite#case'` when not using `node:test`'s `t`; install `./vendor/drift-bridge-0.14.1.tgz` via `npm install -D ./vendor/drift-bridge-0.14.1.tgz` so `drift.d.mts` types and all ESM modules resolve offline across clones). For multi-project runners (e.g., Vitest `zod` + `compile-mode`), pass `project: '<name>'` or set `DRIFT_TEST_PREFIX=<name>` so projects emit distinct test IDs (`superseded = 0`). Enable `strictWhen: true` or `DRIFT_STRICT_WHEN=1` to fail closed if declared `when.*` keys are never read; pass `allowUnreadWhen: true` to opt an individual case out of `DRIFT_STRICT_WHEN=1` (combining both throws an `Error`).
 
 ```js
 import { test } from 'node:test';
@@ -174,7 +174,7 @@ test('GET /items/1 returns existing item', async (t) => {
 
 ### Python 3 (`bridges/drift.py`)
 
-Compatible with **pytest** and `unittest`:
+Compatible with **pytest** and `unittest` (supports `strict_when=True` / `DRIFT_STRICT_WHEN=1` and per-case `allow_unread_when=True`; passing both `strict_when=True` and `allow_unread_when=True` raises `ValueError`):
 
 ```python
 import drift
@@ -194,6 +194,8 @@ def test_returns_existing_item():
 ```
 
 ### Rust (`bridges/rust` · `drift_rust`)
+
+Supports `RunOptions { strict_when: true, .. }` / `DRIFT_STRICT_WHEN=1` and per-case `allow_unread_when: true` (setting both returns a harness error):
 
 ```rust
 use drift_rust::{canonical_rust_test_id, run_drift_case, RunOptions};
@@ -305,7 +307,7 @@ The `--capabilities FILE` JSON file follows `drift.bridge-capabilities/1` (match
 
 - **Capability tiers & scorecard (`drift.bridge-certification/1`):**
   - **`L0` (always required):** valid `.jsonl` proof event shards (bounded regular files, non-symlink), valid `.meta.json` discovery sidecars (preserving raw parameterized event test IDs while canonicalizing sidecar entries), honest pass/fail separation (current digest, `unit` level, non-zero exit rejected on positive probes, explicit `failed` event required on violations), fail-closed rejection of exit-0 runs that emit no shard, and negative `drift.bridge-plan/1` crash safety (when `plan_only` is declared, legacy `/1` plans must be rejected without view fallback; clean non-zero refusals without emitted shards report `refused_no_evidence`).
-  - **`L1` (`observations`, `collapsed_not_in`, `obs_4k_cap`, `frame_writes`, or umbrella `"L1"`):** lossless `drift.observation/1` envelopes (`int64` precision above 2^53, `$`-escaped keys, UTF-8 codepoint lengths), exact vs collapsed-presence `not_in` (`null_collapsed` -> `inconclusive` when `null` is omitted, `violated` when `null` or a forbidden value is listed), aggregate 4 KiB projection cap suppression across multiple individually valid strings, and `frame.writes` enforcement (`empty_writes`, forbidden writes, and `obs.frame_missing`).
+  - **`L1` (`observations`, `collapsed_not_in`, `obs_4k_cap`, `frame_writes`, or umbrella `"L1"`):** lossless `drift.observation/1` envelopes (`int64` precision above 2^53, `$`-escaped keys, UTF-8 codepoint lengths), exact vs collapsed-presence `not_in` (`null_collapsed` -> `inconclusive` when `null` is omitted, `violated` when `null` or a forbidden value is listed), aggregate `<= 4096`-byte compact UTF-8 projected `payload` cap suppression across multiple individually admissible (`<= 1024` code-point) strings, and `frame.writes` enforcement (`empty_writes`, forbidden writes, and `obs.frame_missing`).
   - **`L2` (`touched_symbols`, or umbrella `"L2"` which implies `"L1"`):** non-init `bind.code` entrypoint witnesses over the same bound symbol (`touched_symbols` vs `init_only_symbols`), rejecting fabricated witnesses when the symbol is classified init-only.
   - **`strict_when` (independent):** requires the adapter's raw event to fail closed when `DRIFT_STRICT_WHEN=1` and declared `when.*` keys are unread, and passes when all declared `when.*` keys are read.
 - Declaring any capability whose probe fails exits `1` (usage/input errors exit `2`; full pass exits `0`). Minimal adapters can declare a subset (for example `["inventory_sidecar", "observations"]`) so undeclared capabilities report `skipped` / `unsupported` rather than failing. The scorecard records `corpus_digest`, `harness_digest` (hashing the adapter binary/script arguments, version, mode, and corpus), and the domain-separated `bridge_cert_ref` bound to that harness identity.

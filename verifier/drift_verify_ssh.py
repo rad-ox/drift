@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from drift_verify_base import (
     SHA256_REF_RE,
+    _check_trust_verify_time,
     _contains_todo,
     _has_approval_blocker,
     _has_temporal_bounds,
@@ -41,9 +42,8 @@ def verify_openssh_trust(payload_path: Path | None, sig_path: Path | None, names
     return fail("trust.root_required")
   trust_text = trust_root.read_text(encoding="utf-8")
   trust_ref = "sha256:" + hashlib.sha256(trust_text.strip().encode("utf-8")).hexdigest()
-  has_temp, invalid_temp = _has_temporal_bounds(trust_text)
-  v_opt = _valid_verify_time(verify_time) if verify_time else ""
-  if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
+  v_opt, vt_ok = _check_trust_verify_time(trust_text, verify_time)
+  if not vt_ok:
     return fail("trust.verify_time_required", trust_ref)
   eff_sig = sig_path or (Path(f"{payload_path}.sig") if payload_path else None)
   if payload_path is None or not payload_path.is_file() or eff_sig is None or not eff_sig.is_file():
@@ -130,11 +130,8 @@ def apply_openssh_trust_verdicts(verdicts: list[dict], args, cfg_state: str = ""
 def verify_ssh_sig_envelope_impl(payload: dict[str, Any], sig_text: str, trust_root: Path | None, verify_time: str, canonical_json_fn: Any) -> tuple[bool, str]:
  if not _valid_ext_trust_root_py(trust_root):
   return False, "trust.root_required"
- has_temp, invalid_temp = _has_temporal_bounds(trust_root.read_text("utf-8"))
- if invalid_temp or (has_temp and not verify_time):
-  return False, "trust.verify_time_required"
- v_opt = _valid_verify_time(verify_time) if verify_time else ""
- if verify_time and not v_opt:
+ v_opt, vt_ok = _check_trust_verify_time(trust_root.read_text("utf-8"), verify_time)
+ if not vt_ok:
   return False, "trust.verify_time_required"
  ns = "drift-signature@v2" if payload.get("schema") == "drift.signature-payload/2" else "drift-signature@v1"
  payload_bytes = canonical_json_fn(payload).encode("utf-8")

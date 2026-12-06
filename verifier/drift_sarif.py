@@ -35,7 +35,7 @@ def _rule_meta(reason: str) -> tuple[str, str, str]:
     return rule_id, desc, ERROR_DOC_BASE
 
 
-def build_sarif(report: dict[str, Any], version: str = "0.13.4") -> dict[str, Any]:
+def build_sarif(report: dict[str, Any], version: str = "0.14.1") -> dict[str, Any]:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
         raise ValueError("input JSON must contain a 'contracts' list")
@@ -204,7 +204,7 @@ def _validate_junit_ratchet_report(diff: dict[str, Any]) -> bool:
     return ok
 
 
-def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.13.4") -> dict[str, Any]:
+def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.14.1") -> dict[str, Any]:
     _validate_junit_ratchet_report(diff)
 
     rules_by_id: dict[str, dict[str, Any]] = {}
@@ -305,6 +305,23 @@ def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.13.4") -> 
     }
 
 
+def _count_contract_proofs(contract: dict[str, Any]) -> tuple[int, int, int]:
+    reqs = [r for r in (contract.get("results") or []) if isinstance(r, dict)]
+    verified = sum(1 for r in reqs if r.get("state") in ("verified", "killed"))
+    bound = sum(1 for r in reqs if r.get("state") == "bound")
+    return verified, bound, len(reqs)
+
+
+def _format_contract_row(c: dict[str, Any]) -> str:
+    cid_cell = _format_md_code_cell(str(c.get("id") or c.get("contract") or "unknown"))
+    ok = bool(c.get("ok", False))
+    ver_cnt, bnd_cnt, tot_cnt = _count_contract_proofs(c)
+    gone = int(c.get("gone") or 0)
+    reasons = ", ".join(_format_md_code_cell(str(r)) for r in (c.get("reasons") or [])) or "—"
+    verdict_str = "PASS" if ok else "FAIL"
+    return f"| {cid_cell} | **{verdict_str}** | {ver_cnt}v / {bnd_cnt}b ({tot_cnt}) | {gone} | {reasons} |"
+
+
 def render_step_summary(report: dict[str, Any]) -> str:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
@@ -317,22 +334,189 @@ def render_step_summary(report: dict[str, Any]) -> str:
     lines = [
         f"## DRIFT Release Gate — {badge} ({total - len(failed)}/{total} contracts green)",
         "",
-        "| Contract | Verdict | Verified / Total | Gone | Blocking Reasons |",
+        "| Contract | Verdict | Verified / Bound | Gone | Blocking Reasons |",
         "|---|---:|---:|---:|---|",
     ]
     for c in contracts:
         if not isinstance(c, dict):
             continue
-        cid_cell = _format_md_code_cell(str(c.get("id") or c.get("contract") or "unknown"))
-        ok = bool(c.get("ok", False))
-        reqs = [r for r in (c.get("results") or []) if isinstance(r, dict)]
-        green_reqs = [r for r in reqs if r.get("state") in ("verified", "killed", "bound")]
-        gone = int(c.get("gone") or 0)
-        reasons = ", ".join(_format_md_code_cell(str(r)) for r in (c.get("reasons") or [])) or "—"
-        verdict_str = "PASS" if ok else "FAIL"
-        lines.append(f"| {cid_cell} | **{verdict_str}** | {len(green_reqs)}/{len(reqs)} | {gone} | {reasons} |")
+        lines.append(_format_contract_row(c))
 
     if failed:
+        lines.extend(
+            [
+                "",
+                "> Inspect error causes and fixes in [`docs/errors.md`](https://github.com/rad-ox/drift/blob/main/docs/errors.md) or run `drift explain <CODE>`.",
+            ]
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _validate_base_replay_report(report: dict[str, Any]) -> None:
+    if report.get("schema") != "drift.base-replay/1":
+        raise ValueError("replay JSON must have schema 'drift.base-replay/1'")
+    if report.get("state") not in ("green", "broken_base_tests", "uncomparable"):
+        raise ValueError("replay JSON has invalid 'state'")
+    if not isinstance(report.get("ok"), bool):
+        raise ValueError("replay JSON missing boolean 'ok'")
+
+
+def render_correctness_receipt(
+    gate_report: dict[str, Any] | None = None,
+    junit_report: dict[str, Any] | None = None,
+    replay_report: dict[str, Any] | None = None,
+    *,
+    gate_error: str = "",
+    parity_note: str = "",
+    commit_sha: str = "",
+) -> str:
+    if gate_report is None and junit_report is None and replay_report is None and not gate_error and not parity_note:
+        raise ValueError("correctness receipt requires at least one report or error")
+
+    contracts: list[dict[str, Any]] = []
+    failed_contracts: list[dict[str, Any]] = []
+    green_contracts: list[dict[str, Any]] = []
+    ver_total = 0
+    bnd_total = 0
+    case_total = 0
+    gate_ok = True
+    if gate_report is not None:
+        raw_c = gate_report.get("contracts")
+        if not isinstance(raw_c, list):
+            raise ValueError("gate JSON must contain a 'contracts' list")
+        contracts = [c for c in raw_c if isinstance(c, dict)]
+        failed_contracts = [c for c in contracts if not c.get("ok", False)]
+        green_contracts = [c for c in contracts if c.get("ok", False)]
+        for c in contracts:
+            v, b, t = _count_contract_proofs(c)
+            ver_total += v
+            bnd_total += b
+            case_total += t
+        gate_ok = len(failed_contracts) == 0 and bool(gate_report.get("ok", len(failed_contracts) == 0))
+
+    junit_ok = True
+    junit_vanished = 0
+    junit_skipped = 0
+    junit_failed = 0
+    if junit_report is not None:
+        junit_ok = _validate_junit_ratchet_report(junit_report)
+        junit_vanished = len(junit_report.get("vanished") or [])
+        junit_skipped = len(junit_report.get("newly_skipped") or [])
+        junit_failed = len(junit_report.get("head_failures") or [])
+
+    replay_state = ""
+    replay_broken: list[dict[str, Any]] = []
+    replay_uncomp_reasons: list[str] = []
+    if replay_report is not None:
+        _validate_base_replay_report(replay_report)
+        replay_state = str(replay_report["state"])
+        replay_broken = [x for x in (replay_report.get("broken_tests") or []) if isinstance(x, dict)]
+        replay_uncomp_reasons = [str(r) for r in (replay_report.get("reasons") or [])]
+
+    short_sha = commit_sha.strip()[:7] if commit_sha.strip() else ""
+    sha_suffix = f" · {_format_md_code_cell(short_sha)}" if short_sha else ""
+
+    lines: list[str] = []
+    if gate_error or parity_note:
+        lines.append(f"**DRIFT ✗ Blocked** · verification error{sha_suffix}")
+        if gate_error:
+            lines.extend(["", f"> {_format_md_code_cell(gate_error)}"])
+        if parity_note:
+            lines.extend(["", parity_note.strip()])
+    elif replay_state == "broken_base_tests":
+        n_brk = len(replay_broken) or 1
+        c_summary = f"{len(green_contracts)}/{len(contracts)} contracts green" if gate_report is not None else "contracts: none yet"
+        lines.append(f"**DRIFT ✗ Blocked** · {n_brk} base test(s) failed on this PR's code · {c_summary}{sha_suffix}")
+        lines.append("")
+        for bt in replay_broken[:5]:
+            node = _format_md_code_cell(str(bt.get("node") or bt.get("file") or "base-test"))
+            exp = _format_md_code_cell(str(bt.get("expectation") or bt.get("snippet") or "assertion failed"))
+            lines.append(f"- **Failed base test:** {node} — {exp}")
+        first_node = str((replay_broken[0].get("node") if replay_broken else "") or "test_case")
+        lines.extend(
+            [
+                "",
+                "- **Intended change?** Request a non-author approving review or bind `.drift/replay-ack.toml` to this `head_sha`.",
+                f"- **Not intended?** Pin this behaviour with {_format_md_code_cell(f'drift start <owner> --pin {first_node}')}.",
+            ]
+        )
+    elif not gate_ok or not junit_ok:
+        parts: list[str] = []
+        if gate_report is not None and not gate_ok:
+            parts.append(f"{len(failed_contracts)}/{len(contracts)} contract(s) failing ({ver_total} verified, {bnd_total} bound)")
+        if junit_report is not None and not junit_ok:
+            parts.append(f"JUnit ratchet: {junit_vanished} vanished, {junit_skipped} newly skipped, {junit_failed} failed")
+        lines.append(f"**DRIFT ✗ Blocked** · {' · '.join(parts)}{sha_suffix}")
+    elif replay_state == "uncomparable":
+        rsn_str = ", ".join(_format_md_code_cell(r) for r in replay_uncomp_reasons) or "`baseline_unknown`"
+        lines.append(f"**DRIFT ◌ Not Comparable** · no verdict on test erosion for this run ({rsn_str}){sha_suffix}")
+    else:
+        parts = []
+        if gate_report is not None:
+            parts.append(f"{len(contracts)} contract(s) green ({ver_total} verified, {bnd_total} bound)")
+        if replay_report is not None:
+            parts.append("0 base tests broken")
+        if junit_report is not None:
+            parts.append(f"0 tests vanished ({int(junit_report.get('head_total') or 0)} JUnit)")
+        lines.append(f"**DRIFT ✓ Passed** · {' · '.join(parts)}{sha_suffix}")
+
+    if failed_contracts:
+        lines.extend(
+            [
+                "",
+                "| Contract | Verdict | Verified / Bound | Gone | Blocking Reasons |",
+                "|---|---:|---:|---:|---|",
+            ]
+        )
+        for c in failed_contracts:
+            lines.append(_format_contract_row(c))
+
+    if junit_report is not None and not junit_ok:
+        lines.extend(["", _import_drift_junit_ratchet().render_summary(junit_report).strip()])
+
+    # Collapsed Receipt & Green Contracts block (never dumps walls of green rows)
+    summary_label = f"Receipt ({len(green_contracts)} green contract(s))" if green_contracts else "Receipt"
+    lines.extend(
+        [
+            "",
+            "<details>",
+            f"<summary>{summary_label}</summary>",
+            "",
+            "| Check | Status | Detail |",
+            "|---|---|---|",
+        ]
+    )
+    if gate_report is not None:
+        g_st = "PASS" if gate_ok else "FAIL"
+        lines.append(
+            f"| Contracts | **{g_st}** | {len(green_contracts)}/{len(contracts)} green · {ver_total} verified · {bnd_total} bound · {case_total} total cases |"
+        )
+    if replay_report is not None:
+        r_st = "PASS" if replay_state == "green" else ("FAIL" if replay_state == "broken_base_tests" else "UNCOMPARABLE")
+        r_det = ", ".join(_format_md_code_cell(r) for r in replay_uncomp_reasons) if replay_uncomp_reasons else f"{len(replay_broken)} broken"
+        lines.append(f"| Base-Tests Replay | **{r_st}** | {r_det} |")
+    if junit_report is not None:
+        j_st = "PASS" if junit_ok else "FAIL"
+        lines.append(
+            f"| JUnit Ratchet | **{j_st}** | base={int(junit_report.get('base_total') or 0)} · head={int(junit_report.get('head_total') or 0)} · vanished={junit_vanished} · skipped={junit_skipped} |"
+        )
+    if parity_note:
+        lines.append(f"| Cross-Verify | **FAIL** | {_format_md_code_cell(parity_note.strip())} |")
+
+    if green_contracts:
+        lines.extend(
+            [
+                "",
+                "| Contract | Verdict | Verified / Bound | Gone | Blocking Reasons |",
+                "|---|---:|---:|---:|---|",
+            ]
+        )
+        for c in green_contracts:
+            lines.append(_format_contract_row(c))
+
+    lines.extend(["", "</details>"])
+
+    if failed_contracts or not junit_ok or replay_state == "broken_base_tests":
         lines.extend(
             [
                 "",
@@ -351,13 +535,49 @@ def _write_target(target: str, text: str) -> None:
     p.write_text(text, encoding="utf-8")
 
 
+def _load_json_obj(path_str: str, label: str) -> dict[str, Any]:
+    raw = pathlib.Path(path_str).read_text(encoding="utf-8")
+    if not raw.strip():
+        raise ValueError(f"empty {label} JSON input")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        raise ValueError(f"{label} JSON top-level value must be an object")
+    return doc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", default="-", help="Gate or drift_verify.py JSON path ('-' for stdin)")
     parser.add_argument("--sarif", default="", help="Output path for SARIF 2.1.0 JSON ('-' for stdout)")
     parser.add_argument("--summary", default="", help="Output path for GitHub Step Summary Markdown ('-' for stdout)")
     parser.add_argument("--fail-on-not-green", action="store_true", help="Exit 1 when report is not green")
+    parser.add_argument("--compose", action="store_true", help="Compose a unified Correctness Receipt from step artifacts")
+    parser.add_argument("--gate-json", default="", help="Optional normalized gate JSON path for --compose")
+    parser.add_argument("--gate-error", default="", help="Optional gate error message for --compose")
+    parser.add_argument("--parity-note", default="", help="Optional cross-verify note for --compose")
+    parser.add_argument("--junit-json", default="", help="Optional JUnit ratchet JSON path for --compose")
+    parser.add_argument("--replay-json", default="", help="Optional Base-Tests Replay JSON path for --compose")
+    parser.add_argument("--commit-sha", default="", help="Optional commit SHA for --compose header")
     args = parser.parse_args(argv)
+
+    if args.compose:
+        try:
+            gate_doc = _load_json_obj(args.gate_json, "gate") if args.gate_json else None
+            junit_doc = _load_json_obj(args.junit_json, "junit") if args.junit_json else None
+            replay_doc = _load_json_obj(args.replay_json, "replay") if args.replay_json else None
+            receipt_md = render_correctness_receipt(
+                gate_report=gate_doc,
+                junit_report=junit_doc,
+                replay_report=replay_doc,
+                gate_error=args.gate_error,
+                parity_note=args.parity_note,
+                commit_sha=args.commit_sha,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"drift_sarif: {exc}", file=sys.stderr)
+            return 2
+        _write_target(args.summary or "-", receipt_md)
+        return 0
 
     try:
         raw = sys.stdin.read() if args.input == "-" else pathlib.Path(args.input).read_text(encoding="utf-8")

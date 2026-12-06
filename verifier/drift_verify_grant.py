@@ -4,18 +4,20 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
 from drift_verify_base import (
     BUDGET_METRICS,
+    DR2B_FULL_RE,
+    DR2G_FULL_RE,
+    DR2R_FULL_RE,
     ID_RE,
     SHA256_REF_RE as SHA256_RE,
-    _has_temporal_bounds,
+    _DR2G_RE as DR2G_REF_RE,
+    _check_trust_verify_time,
     _valid_ext_trust_root_py,
-    _valid_verify_time,
     ssh_keygen_executable,
     tok_str_03,
     unesc_lit_03,
@@ -31,10 +33,6 @@ from drift_verify_subject import (
 GRANT_NAMESPACE = "drift-grant@v1"
 GRANT_SCHEMA = "drift.grant-lock/1"
 GRANT_DOMAIN = b"drift.grant-lock/2\x00"
-DR2G_FULL_RE = re.compile(r"^dr2g:sha256:[0-9a-f]{64}$")
-DR2G_REF_RE = re.compile(r"^dr2g:(?:sha256:[0-9a-f]{64}|[0-9a-f]{12})$")
-DR2B_FULL_RE = re.compile(r"^dr2b:sha256:[0-9a-f]{64}$")
-DR2R_FULL_RE = re.compile(r"^dr2r:sha256:[0-9a-f]{64}$")
 
 
 def _valid_rel_source(p: str) -> bool:
@@ -113,9 +111,8 @@ def _verify_grant_sig_py(lock_path: Path, explicit_lock: bool, trust_root: Path 
         return "", False
     if not _valid_ext_trust_root_py(trust_root):
         return "trust.root_required", True
-    has_temp, invalid_temp = _has_temporal_bounds(trust_root.read_text(encoding="utf-8"))
-    v_opt = _valid_verify_time(verify_time) if verify_time else ""
-    if invalid_temp or (has_temp and not verify_time) or (verify_time and not v_opt):
+    v_opt, vt_ok = _check_trust_verify_time(trust_root.read_text(encoding="utf-8"), verify_time)
+    if not vt_ok:
         return "trust.verify_time_required", True
     if not has_sig_file:
         return "grant.signature_invalid", True
@@ -154,7 +151,8 @@ def evaluate_grant_verdicts_py(
     args: Any,
     cfg_path: Path,
     pol: dict[str, Any],
-    area_root: str | Path | None,
+    subject_dot_drift: Path,
+    source_root: Path,
     decode_fn: Callable[[str], Any],
     canon_fn: Callable[[Any], str],
     digest_matches_fn: Callable[[str, str], bool],
@@ -164,7 +162,9 @@ def evaluate_grant_verdicts_py(
     pol_on = pol.get("pack") == "core@1"
     pinned = str(pol.get("grant_lock", "")) if pol_on and isinstance(pol.get("grant_lock"), str) else ""
     explicit_lock: Path | None = getattr(args, "grant_lock", None)
-    lock_path = explicit_lock if explicit_lock is not None else (cfg_path.parent / "grant.lock.json")
+    lock_path = explicit_lock or (subject_dot_drift / "grant.lock.json")
+    if explicit_lock is None and subject_dot_drift != cfg_path.parent and not lock_path.is_file():
+        lock_path = cfg_path.parent / "grant.lock.json"
     has_file = lock_path.is_file()
     if explicit_lock is None and not pinned and not has_file:
         return verdicts, False
@@ -190,9 +190,8 @@ def evaluate_grant_verdicts_py(
     if explicit_lock is None and pinned and not digest_matches_fn(pinned, glock["digest"]):
         global_rsns.append("grant.lock_mismatch")
 
-    src_root = Path(area_root) if area_root else cfg_path.parent.parent
     for spath, want_sha in sorted(glock["sources"].items()):
-        sp_full = src_root / spath
+        sp_full = source_root / spath
         if sp_full.is_symlink() or not sp_full.is_file() or ("sha256:" + hashlib.sha256(sp_full.read_bytes()).hexdigest()) != want_sha:
             if "source.digest_mismatch" not in global_rsns:
                 global_rsns.append("source.digest_mismatch")

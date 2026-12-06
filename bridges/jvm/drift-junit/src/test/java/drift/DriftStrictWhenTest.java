@@ -271,8 +271,11 @@ class DriftStrictWhenTest {
     }
 
     public static void main(String[] args) {
-        // Subprocess entry point for F7: -Ddrift.strictWhen=false + DRIFT_STRICT_WHEN=1 must still be strict.
+        // Subprocess entry point for F7: -Ddrift.strictWhen=false + DRIFT_STRICT_WHEN=1 must still be strict,
+        // while explicit allowUnreadWhen=true on @DriftCase opts out under DRIFT_STRICT_WHEN=1.
         if (!DriftWhen.isStrict(null)) throw new AssertionError("expected OR strictWhen=true");
+        DriftCase optOut = new DriftVerify.DynamicDriftCase("sw", new String[] {"c1"}, "unit", false, true);
+        if (DriftWhen.isStrict(optOut)) throw new AssertionError("expected allowUnreadWhen=true to opt out under DRIFT_STRICT_WHEN=1");
     }
 
     @Test
@@ -350,12 +353,19 @@ class DriftStrictWhenTest {
                 @Override public String[] cases() { return new String[] {"c2"}; }
                 @Override public String level() { return "unit"; }
                 @Override public boolean strictWhen() { return true; }
+                @Override public boolean allowUnreadWhen() { return false; }
                 @Override public Class<DriftCase> annotationType() { return DriftCase.class; }
             });
             DriftWhen.register("sw", "c2", Map.of("x", "hi"));
             assertThrows(IllegalStateException.class, () -> listener.executionFinished(tid, TestExecutionResult.successful()));
             assertNull(Drift.inTest(), "executionFinished finally must clear IN_TEST on write failure");
             assertFalse(DriftWhen.listenerFallbackViolated(null), "executionFinished finally must clear DriftWhen");
+
+            // Explicit allowUnreadWhen=true opts out under -Ddrift.strictWhen=true; contradictory flags fail closed.
+            DriftCase optOutTag = new DriftVerify.DynamicDriftCase("sw", new String[] {"c1"}, "unit", false, true);
+            assertFalse(DriftWhen.isStrict(optOutTag), "allowUnreadWhen=true must opt out");
+            DriftCase conflictTag = new DriftVerify.DynamicDriftCase("sw", new String[] {"c1"}, "unit", true, true);
+            assertThrows(IllegalArgumentException.class, () -> DriftWhen.isStrict(conflictTag));
         } finally {
             if (prevRes == null) System.clearProperty("drift.resolved"); else System.setProperty("drift.resolved", prevRes);
             if (prevEv == null) System.clearProperty("drift.events"); else System.setProperty("drift.events", prevEv);
