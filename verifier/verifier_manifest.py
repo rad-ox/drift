@@ -15,8 +15,10 @@ PRIMITIVE = "drift_verify_base"
 SELFTEST = "drift_verify_selftest"
 COMPANIONS = (
     "drift_base_authority", "drift_base_replay", "drift_blackbox_observer",
-    "drift_build_graph", "drift_demo", "drift_junit_ratchet", "drift_profile_lock",
-    "drift_sarif", "drift_sarif_ingest", "drift_shadow_junit", "proves_bindings",
+    "drift_blackout", "drift_build_graph", "drift_challenge", "drift_demo", "drift_evidence", "drift_evidence_profiles",
+    "drift_junit_ratchet", "drift_profile_lock",
+    "drift_sarif", "drift_sarif_ingest", "drift_shadow_junit", "drift_predict", "drift_tombstone",
+    "drift_webauthn", "drift_witness", "proves_bindings",
 )
 
 
@@ -31,7 +33,7 @@ def _imports(path: Path) -> set[str]:
             continue
         for name in names:
             root = name.split(".", 1)[0]
-            if root.startswith("drift_verify") or root in ("drift_shadow_junit", "proves_bindings"):
+            if root.startswith("drift_verify") or root in ("drift_evidence", "drift_evidence_profiles", "drift_shadow_junit", "proves_bindings"):
                 imports.add(root)
     return imports
 

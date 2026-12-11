@@ -101,10 +101,15 @@ def _opaque_core_policy_keys(pol: dict[str, Any]) -> list[str]:
     return sorted(k for k in pol if k in _CORE_POLICY_KEYS)
 
 
-def compare_gate_parity(cli_doc: dict[str, Any], verdicts: list[dict[str, Any]], py_ok: bool) -> list[str]:
+def compare_gate_parity(
+    cli_doc: dict[str, Any], verdicts: list[dict[str, Any]], py_ok: bool, evidence_doc: dict | None = None,
+) -> list[str]:
     mismatches: list[str] = []
     if not isinstance(cli_doc, dict):
         return ["cli gate JSON root must be an object"]
+    if "evidence" in cli_doc or evidence_doc is not None:
+        if evidence_doc is None or json.dumps(cli_doc.get("evidence"), sort_keys=True) != json.dumps(evidence_doc, sort_keys=True):
+            mismatches.append("top-level evidence mismatch")
     cli_ok = bool(cli_doc.get("ok"))
     if cli_ok != py_ok:
         mismatches.append(f"top-level ok mismatch: cli={cli_ok} py={py_ok}")
@@ -263,10 +268,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--compare-gate",
         "--baseline-verdict",
         "--certificates",
+        "--evidence-out",
     )
     for flag in path_flags:
         parser.add_argument(flag, type=Path)
-    for flag in ("--events", "--mutation-events", "--pact-lock"):
+    for flag in ("--events", "--mutation-events", "--pact-lock", "--evidence-in"):
         parser.add_argument(flag, type=Path, action="append")
     parser.add_argument("--changed", action="append", default=[])
     for flag in ("--changed-none", "--json", "--allow-break-glass", "--strict-hex"):
@@ -339,6 +345,7 @@ def _render_verdicts(
     as_json: bool,
     parity_mismatches: list[str] | None = None,
     has_baseline: bool = False,
+    evidence_doc: dict | None = None,
 ) -> None:
     opaque_keys = _opaque_core_policy_keys(pol)
     if opaque_keys:
@@ -354,6 +361,8 @@ def _render_verdicts(
         print(REDUNDANCY_EROSION_WARNING, file=sys.stderr)
     if as_json:
         out: dict[str, Any] = {"ok": ok, "contracts": verdicts}
+        if evidence_doc is not None:
+            out["evidence"] = evidence_doc
         if parity_mismatches is not None:
             out["parity"] = {"ok": len(parity_mismatches) == 0, "mismatches": parity_mismatches}
         print(json.dumps(out, indent=2, sort_keys=True))
@@ -361,6 +370,9 @@ def _render_verdicts(
     for v in verdicts:
         status = "green" if v["ok"] else f"not green ({', '.join(v['reasons'])})"
         print(f"{v['id']} {v['ref']}: {status}")
+    if evidence_doc is not None:
+        import drift_evidence as ev
+        print(ev.evidence_summary(evidence_doc))
     if parity_mismatches is not None:
         if parity_mismatches:
             for mm in parity_mismatches:
@@ -375,7 +387,7 @@ def main(argv: list[str]) -> int:
 
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
-    if args.certificates and not args.targets and not args.events:
+    if args.certificates and not (args.targets or args.events or args.evidence_in or args.evidence_out):
         return run_certificates_cli(args.certificates, args.json, _decode_no_dup_keys)
     targets, config_path, events_paths, explicit_state_dir = _resolve_cli_inputs(parser, args)
 
@@ -566,6 +578,8 @@ def main(argv: list[str]) -> int:
         or has_ev_sig
         or args.allow_break_glass
         or policy.get("require_signed_approval") is True
+        or args.evidence_in
+        or args.evidence_out
     ) and not args.attest and not args.attest_sig
 
     verdicts = (
@@ -601,6 +615,19 @@ def main(argv: list[str]) -> int:
     )
 
     ok = bool(verdicts) and all(v["ok"] for v in verdicts)
+    evidence_doc: dict | None = None
+    if args.evidence_in or args.evidence_out:
+        import drift_evidence as ev
+        try:
+            if args.evidence_in:
+                evidence_doc = ev.evaluate_evidence_inputs(args.evidence_in, args.trust_root, args.verify_time)
+            if args.evidence_out:
+                ev.export_gate_evidence(
+                    args.evidence_out, verdicts, config_path, args.subject_tree, args.verify_time, parsed, contract_files,
+                )
+        except (OSError, ValueError) as exc:
+            print(f"drift_verify.py: {exc}", file=sys.stderr)
+            return 2
     parity_mismatches: list[str] | None = None
     if args.compare_gate:
         try:
@@ -608,9 +635,10 @@ def main(argv: list[str]) -> int:
         except Exception as exc:
             print(f"drift_verify.py: cannot read --compare-gate {args.compare_gate}: {exc}", file=sys.stderr)
             return 2
-        parity_mismatches = compare_gate_parity(cli_doc, verdicts, ok)
+        parity_mismatches = compare_gate_parity(cli_doc, verdicts, ok, evidence_doc)
     _render_verdicts(
-        verdicts, ok, policy, args.json, parity_mismatches, has_baseline=bool(args.base or args.baseline_verdict)
+        verdicts, ok, policy, args.json, parity_mismatches, has_baseline=bool(args.base or args.baseline_verdict),
+        evidence_doc=evidence_doc,
     )
     if parity_mismatches:
         return 2

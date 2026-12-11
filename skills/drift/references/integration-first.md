@@ -31,5 +31,5 @@ feedback forward; they add no owner stop.
   flags (`-O0 -fsanitize=address,leak,undefined` with fail-closed
   `ASAN_OPTIONS`/`LSAN_OPTIONS`/`UBSAN_OPTIONS`) through the configured runner
   command so both production libraries and test binaries are instrumented.
-- Client interaction, protocol negotiation and recovery:
-  [native-flow.md](native-flow.md).
+- Client interaction, protocol negotiation and recovery: see the
+  `drift-review` skill (`references/native-flow.md`).

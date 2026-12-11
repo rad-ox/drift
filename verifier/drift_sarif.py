@@ -35,7 +35,7 @@ def _rule_meta(reason: str) -> tuple[str, str, str]:
     return rule_id, desc, ERROR_DOC_BASE
 
 
-def build_sarif(report: dict[str, Any], version: str = "0.14.1") -> dict[str, Any]:
+def build_sarif(report: dict[str, Any], version: str = "0.15.0") -> dict[str, Any]:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
         raise ValueError("input JSON must contain a 'contracts' list")
@@ -204,7 +204,7 @@ def _validate_junit_ratchet_report(diff: dict[str, Any]) -> bool:
     return ok
 
 
-def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.14.1") -> dict[str, Any]:
+def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.15.0") -> dict[str, Any]:
     _validate_junit_ratchet_report(diff)
 
     rules_by_id: dict[str, dict[str, Any]] = {}
@@ -368,6 +368,7 @@ def render_correctness_receipt(
     *,
     gate_error: str = "",
     parity_note: str = "",
+    cross_verify_note: str = "",
     commit_sha: str = "",
 ) -> str:
     if gate_report is None and junit_report is None and replay_report is None and not gate_error and not parity_note:
@@ -502,6 +503,8 @@ def render_correctness_receipt(
         )
     if parity_note:
         lines.append(f"| Cross-Verify | **FAIL** | {_format_md_code_cell(parity_note.strip())} |")
+    if cross_verify_note and not parity_note:
+        lines.append(f"| Cross-Verify | **NOT RUN** | {_format_md_code_cell(cross_verify_note.strip())} |")
 
     if green_contracts:
         lines.extend(
@@ -555,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate-json", default="", help="Optional normalized gate JSON path for --compose")
     parser.add_argument("--gate-error", default="", help="Optional gate error message for --compose")
     parser.add_argument("--parity-note", default="", help="Optional cross-verify note for --compose")
+    parser.add_argument("--cross-verify-note", default="", help="Optional cross-verify not-run note for --compose")
     parser.add_argument("--junit-json", default="", help="Optional JUnit ratchet JSON path for --compose")
     parser.add_argument("--replay-json", default="", help="Optional Base-Tests Replay JSON path for --compose")
     parser.add_argument("--commit-sha", default="", help="Optional commit SHA for --compose header")
@@ -571,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
                 replay_report=replay_doc,
                 gate_error=args.gate_error,
                 parity_note=args.parity_note,
+                cross_verify_note=args.cross_verify_note,
                 commit_sha=args.commit_sha,
             )
         except (OSError, ValueError, json.JSONDecodeError) as exc:

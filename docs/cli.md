@@ -183,9 +183,11 @@ Exit status:
 drift diff <a|ref|approved> <b> [--json] [--help | -h]
 
 Options:
+  --behavior       compare behavioral guarantees of two 0.3 contract files
+  --profiles DIR   profile directory (default: nearest .drift/profiles)
   --json           print JSON instead of text
   --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
-  --as FORMAT      output: text or json
+  --as FORMAT      output: text, json or md
 
 Exit status:
   0  success
@@ -441,6 +443,8 @@ Options:
   --config FILE             area config (default: nearest .drift/config.toml)
   --grant-lock FILE         authoritative grant lock file to enforce
   --pact-lock FILE...       authoritative bilateral pact lock file to enforce
+  --evidence-in FILE...     classify external evidence receipts without changing the gate
+  --evidence-out FILE       export unsigned gate evidence as deterministic JSONL
   --as FORMAT               output: summary, json or md (junit needs Enterprise)
   --json                    print JSON instead of text
   --detail LEVEL            detail level: full, summary or guided
@@ -804,7 +808,13 @@ Options:
   --check                  report a stale ring without writing it [Pro]
   --dead-end TEXT          standing or conditional dead-end finding to record [Pro]
   --revisit-if ANCHOR...   typed file, #symbol, glob, or resource anchor [Pro]
-  --retire MATCH           retire existing !dead_end entries matching substring [Pro]
+  --incident TEXT          opt-in redacted incident antigen (needs scope, expires, anchor) [Pro]
+  --incident-id ID         optional stable incident identifier for deduplication [Pro]
+  --incident-scope SCOPE   bounded scope token for --incident [Pro]
+  --expires UTC            strict UTC expiry YYYY-MM-DDTHH:MM:SSZ for --incident [Pro]
+  --anchor ANCHOR...       typed file, #symbol, glob, or resource anchor for --incident [Pro]
+  --redact PATTERN...      additional substring pattern to redact in --incident [Pro]
+  --retire MATCH           retire existing !dead_end or !incident entries matching substring [Pro]
   --shared                 record in .drift/recall.jsonl instead of .drift-work/recall.jsonl [Pro]
 
 Exit status:
@@ -840,6 +850,14 @@ Options:
   --left FILE              first party drift.pact-offer/1 JSON file [Pro]
   --right FILE             second party drift.pact-offer/1 JSON file [Pro]
   --prev FILE              previous drift.pact-lock/1 for revision transitions [Pro]
+  --ledger-left FILE       first party drift.conservation-side/1 multiset ledger [Pro]
+  --ledger-right FILE      second party drift.conservation-side/1 multiset ledger [Pro]
+  --conserve-out FILE      emit canonical evidence/1 drift.conservation@1 receipt [Pro]
+  --conserve-issuer NAME   receipt issuer principal for --conserve-out [Pro]
+  --checked-at UTC         explicit strict UTC evaluation clock for --conserve-out [Pro]
+  --snapshot SNAP          target snapshot digest for --conserve-out [Pro]
+  --environment ENV        quantified environment label for --conserve-out [Pro]
+  --policy-digest SHA      context policy sha256 digest for --conserve-out [Pro]
   --signer NAME            signer principal for --ssh-sign [Pro]
   --meaning MEANING        signature meaning (pact.producer or pact.consumer) [Pro]
   --subject REF            deployed subject sha256 digest on active revision [Pro]
@@ -911,6 +929,9 @@ Options:
   --reports FILE...         earlier stats reports to compare with [Enterprise]
   --ops FILE...             operational logs [Enterprise]
   --density                 compute per-resource cost-per-verified-obligation (C/U) density (needs --ops) [Enterprise]
+  --calibrate               compute empirical wave lead-time and rework calibration (needs --ops) [Enterprise]
+  --as-of TIME              observation cutoff timestamp for --calibrate (UTC ISO-8601 or unix seconds) [Enterprise]
+  --marginal-value FILE     advisory marginal-value ablation report (never auto-retires) [Enterprise]
   --compare LABEL=FILE...   candidate report to compare [Enterprise]
   --root DIR                area root (with --changed-list or --churn-list) [Enterprise]
   --changed-list FILE       file listing changed paths [Enterprise]

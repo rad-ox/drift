@@ -1,0 +1,123 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.conservation@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for exact finite-multiset cross-boundary pact conservation evidence (15 CONSERVE, D535).",
+  "properties": {
+    "context": {
+      "properties": {
+        "execution": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "envelope.schema.json#/$defs/sha256" }
+          ]
+        }
+      }
+    },
+    "native": {
+      "allOf": [
+        {
+          "contains": {
+            "properties": { "role": { "const": "left" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "right" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "verdict" } },
+            "required": ["role"]
+          }
+        }
+      ],
+      "items": {
+        "properties": {
+          "media_type": { "const": "application/json" }
+        }
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "profile": { "const": "drift.conservation@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "checked_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "compensated_total": { "minimum": 0, "type": "integer" },
+        "consumed_total": { "minimum": 0, "type": "integer" },
+        "consumer_area": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "counterparty_mismatch_count": { "minimum": 0, "type": "integer" },
+        "duplicate_count": { "minimum": 0, "type": "integer" },
+        "epoch": { "minimum": 1, "type": "integer" },
+        "exact_multiset": { "type": "boolean" },
+        "infers_exactly_once": { "const": false, "type": "boolean" },
+        "infers_liveness": { "const": false, "type": "boolean" },
+        "infers_order": { "const": false, "type": "boolean" },
+        "missing_count": { "minimum": 0, "type": "integer" },
+        "namespace": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "pact_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "permitted_loss_total": { "minimum": 0, "type": "integer" },
+        "produced_total": { "minimum": 0, "type": "integer" },
+        "producer_area": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "retries_deduplicated": { "minimum": 0, "type": "integer" },
+        "status": {
+          "enum": [
+            "balanced",
+            "missing_item",
+            "duplicate_item",
+            "unmatched_compensation",
+            "unit_mismatch",
+            "epoch_mismatch",
+            "counterparty_mismatch",
+            "sketch_unverified"
+          ]
+        },
+        "target_snapshot": { "$ref": "envelope.schema.json#/$defs/snapshot" },
+        "unit": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "unmatched_compensation_count": { "minimum": 0, "type": "integer" }
+      },
+      "required": [
+        "checked_at",
+        "compensated_total",
+        "consumed_total",
+        "consumer_area",
+        "counterparty_mismatch_count",
+        "duplicate_count",
+        "epoch",
+        "exact_multiset",
+        "infers_exactly_once",
+        "infers_liveness",
+        "infers_order",
+        "missing_count",
+        "namespace",
+        "pact_id",
+        "permitted_loss_total",
+        "produced_total",
+        "producer_area",
+        "retries_deduplicated",
+        "status",
+        "target_snapshot",
+        "unit",
+        "unmatched_compensation_count"
+      ],
+      "type": "object"
+    },
+    "subject": {
+      "properties": {
+        "scope": {
+          "properties": {
+            "quantifier": {
+              "enum": ["single", "tested_cases", "bounded"]
+            }
+          }
+        }
+      }
+    }
+  },
+  "title": "DRIFT cross-boundary exact-multiset pact conservation evidence"
+}

@@ -1,0 +1,4 @@
+committer@example.invalid namespaces="drift-challenge-commit/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG6uzuFo+IMK/JbG8GBZc6H1RKTO90IbfMOWHq+wKqfF
+beacon@example.invalid namespaces="drift-challenge-reveal/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOsCvNn0S4+u8dUIFYBcgffvtRgUt7yW7JKtW0ede5k6
+ledger@example.invalid namespaces="drift-challenge-ledger/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJtOuMYuRHBMjPPP+DPHk1Bec1U1f8Ve8fCRBOXV0pBb
+challenger@example.invalid namespaces="evidence/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN+QmkVYKPFpdTZeWwfwnZdNfha0mKk9NCNvG7vkfQMh

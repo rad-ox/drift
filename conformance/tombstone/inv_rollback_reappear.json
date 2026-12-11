@@ -1,0 +1,15 @@
+{
+  "environment": "prod-eu",
+  "inventory_epoch": 2,
+  "issuer": "inventory-obs@example.invalid",
+  "observed_window_end": "2026-12-10T00:55:00Z",
+  "observed_window_start": "2026-12-10T00:45:00Z",
+  "present_identities": [
+    {
+      "identity": "pkg:weak-kdf@1.0"
+    }
+  ],
+  "schema": "drift.tombstone-inventory/1",
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgZ5sQABHiaOu5AGGwq7Cz7ipVjq\nXKeBy5txacINS1FysAAAAbZHJpZnQtdG9tYnN0b25lLWludmVudG9yeS8xAAAAAAAAAAZz\naGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQOLZ0uLKn8RoLZkliLs6KZ9iZNegjcni/q\nNDYoMjZm2SrSQf3Z0Tp+/va9vCHiDaiAX3gDj8TwkIccOENR7ULg8=\n-----END SSH SIGNATURE-----\n",
+  "snapshot": "git:sha1:1111111111111111111111111111111111111111"
+}

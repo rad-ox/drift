@@ -1,0 +1,65 @@
+{
+  "assumptions": [
+    "Tombstone list is administered outside the code rollback pointer and verified against pinned trust-root keys."
+  ],
+  "context": {
+    "execution": "sha256:e0d8d6b204b60feacbae4efe8b6448bf4932ab8f7a3fd2266b2ccf028da379a0",
+    "policy": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+  },
+  "deps": [],
+  "issuer": "rollout-ctrl@example.invalid",
+  "limitations": [
+    "Observed absence in prod-eu during [2026-12-10T00:45:00Z, 2026-12-10T00:55:00Z] does not prove universal disappearance.",
+    "Local verification only; no automatic deployment or rollback is performed."
+  ],
+  "native": [
+    {
+      "digest": "sha256:186963dbd0907f4877ac094ef36f721234380a760f419aa38207a96584cc7ae4",
+      "media_type": "application/json",
+      "role": "inventory"
+    },
+    {
+      "digest": "sha256:c2daf28e533a4c0c2d380edd059eb244ea7007c836fbc125276aa5ad0bba621f",
+      "media_type": "application/json",
+      "role": "list"
+    },
+    {
+      "digest": "sha256:a35aed11db669c93e88b7ec3101a9da9a835b9bb4ba6140da25c309db854db85",
+      "media_type": "application/json",
+      "role": "verdict"
+    }
+  ],
+  "observed_at": "2026-12-10T01:00:00Z",
+  "origins": [
+    "controller:rollout-ctrl@example.invalid"
+  ],
+  "profile": "drift.tombstone@1",
+  "result": {
+    "authority_external": false,
+    "checked_at": "2026-12-10T01:00:00Z",
+    "constraints_checked": 2,
+    "environment": "prod-eu",
+    "inventory_epoch": 2,
+    "list_epoch": 2,
+    "list_head": "sha256:aea5c96ddf8a979e7e8ec176eb347482d168b2e0e4b5d85f31c4c7e481ffa5fd",
+    "min_list_epoch": 2,
+    "must_cease_by_violations": 0,
+    "must_not_reappear_violations": 0,
+    "observed_window_end": "2026-12-10T00:55:00Z",
+    "observed_window_start": "2026-12-10T00:45:00Z",
+    "rollback_protected": false,
+    "status": "advisory_no_external_authority",
+    "target_snapshot": "git:sha1:2222222222222222222222222222222222222222"
+  },
+  "schema": "evidence/1",
+  "subject": {
+    "id": "payments.legacy-v1",
+    "scope": {
+      "domain": "rollout-tombstone",
+      "environment": "prod-eu",
+      "quantifier": "bounded"
+    },
+    "snapshot": "git:sha1:2222222222222222222222222222222222222222"
+  },
+  "valid_until": "2026-12-11T01:00:00Z"
+}

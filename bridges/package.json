@@ -1,6 +1,6 @@
 {
   "name": "@rad-ox/drift-bridge",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Zero-dependency MIT JavaScript/TypeScript test bridge for DRIFT 0.3 behaviour contracts.",
   "license": "MIT",
   "author": "Lukasz Radkiewicz <rad-ox@users.noreply.github.com>",

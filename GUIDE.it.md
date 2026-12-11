@@ -1,4 +1,4 @@
-# Guida Pratica a DRIFT
+# Guida Pratica a DRIFT Assurance
 
 [English](GUIDE.md) · **Italiano**
 
@@ -6,7 +6,7 @@
   <img src="assets/workflow.svg" alt="DRIFT Verification Loop" width="100%" />
 </p>
 
-DRIFT mantiene un contratto di comportamento per ogni slice in
+DRIFT Assurance (`rad-ox/drift`) mantiene un contratto di comportamento per ogni slice in
 `.drift/contracts/<id>.toml`. L'owner umano approva una versione specifica del
 contratto con sigilli separati per comportamento e assurance (`dr2b:` / `dr2a:`), e il gate di rilascio è **verde** (`green`) solo
 quando i test eseguiti esattamente contro quella versione passano. Qualsiasi
@@ -21,6 +21,8 @@ recente.
 Prima di iniziare, installa DRIFT seguendo **[INSTALL.it.md](INSTALL.it.md)** ([English](INSTALL.md)).
 
 Tutti i contratti, i profili e le configurazioni dichiarano lo schema **`0.3`** (`drift = "0.3"`), che identifica la versione dello schema e non il numero di release della CLI.
+
+> **Da non confondere con Drift di Pact:** Pact ha annunciato il suo [strumento per rilevare il drift delle API del provider il 22 maggio 2026](https://docs.pact.io/blog/2026/05/22/pact-open-source-update-may-2026). `drift pact` è l'equalizzatore contrattuale bilaterale interno di DRIFT Assurance (`drift.pact-lock/1`); lo scaffolding OpenAPI genera bozze di contratti `0.3` da far approvare all'owner, non monitora passivamente il drift delle API.
 
 ---
 
@@ -232,7 +234,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.14.1</version>
+    <version>0.15.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -242,7 +244,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.14.1</version>
+      <version>0.15.0</version>
       <executions>
         <execution>
           <goals>
@@ -269,7 +271,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.14.1`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.15.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -287,7 +289,7 @@ class ItemSuite extends munit.FunSuite:
 
 ### Opzione B: JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs`)
 
-Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.14.1.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.14.1.tgz`):
+Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.15.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.15.0.tgz`):
 
 ```js
 import { test } from 'node:test';

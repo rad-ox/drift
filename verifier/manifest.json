@@ -6,6 +6,7 @@
       "role": "entrypoint",
       "tier": 5,
       "sibling_imports": [
+        "drift_evidence",
         "drift_verify_03",
         "drift_verify_base",
         "drift_verify_cert",
@@ -253,12 +254,32 @@
       "in_tcb": false
     },
     {
+      "module": "drift_blackout",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
       "module": "drift_build_graph",
       "role": "companion",
       "in_tcb": false
     },
     {
+      "module": "drift_challenge",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
       "module": "drift_demo",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_evidence",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_evidence_profiles",
       "role": "companion",
       "in_tcb": false
     },
@@ -284,6 +305,26 @@
     },
     {
       "module": "drift_shadow_junit",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_predict",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_tombstone",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_webauthn",
+      "role": "companion",
+      "in_tcb": false
+    },
+    {
+      "module": "drift_witness",
       "role": "companion",
       "in_tcb": false
     },

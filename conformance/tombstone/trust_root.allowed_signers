@@ -1,0 +1,4 @@
+tombstone-list@example.invalid namespaces="drift-tombstone-list/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJHD6Jti8shS65raoOdC5C8dzX4lS7mqGT2wblYR/rMI luradkiewi@LURADKIEWIW1
+inventory-obs@example.invalid namespaces="drift-tombstone-inventory/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGebEAAR4mjruQBhsKuws+4qVY6lyngcubcWnCDUtRcr luradkiewi@LURADKIEWIW1
+rollout-ctrl@example.invalid namespaces="evidence/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIHdorpP2AcDRw64urIlnAqjtQjbaQI1xJxGF8S2Mngb luradkiewi@LURADKIEWIW1
+shared-ctrl@example.invalid namespaces="drift-tombstone-list/1,drift-tombstone-inventory/1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGebEAAR4mjruQBhsKuws+4qVY6lyngcubcWnCDUtRcr luradkiewi@LURADKIEWIW1

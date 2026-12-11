@@ -1,0 +1,48 @@
+{
+  "assumptions": [
+    "Synthetic café scenario."
+  ],
+  "context": {
+    "execution": "sha256:a402c4336ebfd78227dea06341f394c60ab50d13d841cedf38df329afe4a304e",
+    "policy": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+  },
+  "deps": [],
+  "issuer": "conformance@example.invalid",
+  "limitations": [
+    "Scope is limited to tested cases."
+  ],
+  "native": [
+    {
+      "digest": "sha256:6f32860910ca0fb2a20c7fda143666b09dbf8db5238195c90a586fb542ff0cad",
+      "media_type": "application/json",
+      "role": "receipt"
+    },
+    {
+      "digest": "sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9",
+      "media_type": "application/json",
+      "role": "record"
+    }
+  ],
+  "observed_at": "2026-11-01T00:00:00Z",
+  "origins": [
+    "ci:runner-2"
+  ],
+  "profile": "countergreen.replay@1",
+  "result": {
+    "base": "git:sha1:2222222222222222222222222222222222222222",
+    "completion_state": "completed",
+    "replay_status": "candidate_assert_fails",
+    "semantic_status": "gap_witness"
+  },
+  "schema": "evidence/1",
+  "subject": {
+    "id": "checkout.total",
+    "scope": {
+      "domain": "checkout",
+      "environment": "ci",
+      "quantifier": "tested_cases"
+    },
+    "snapshot": "git:sha1:1111111111111111111111111111111111111111"
+  },
+  "valid_until": "2027-01-01T00:00:00Z"
+}

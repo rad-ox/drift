@@ -10,7 +10,7 @@ This guide pairs five ready-to-adopt MIT templates and companions shipped in `te
 - `templates/workflows/drift-blackbox-acceptance.yml` — optional two-job black-box acceptance workflow isolating PR artifact builds from base-ref acceptance tests (`A10`/`A11`).
 - `templates/governance/ruleset-anti-false-green.json` — GitHub Repository Ruleset preventing self-merge and stale approvals.
 - `templates/governance/CODEOWNERS.drift` — ownership boundaries over `.drift/`, trust roots, workflows, and acceptance tests.
-- `templates/archunit/` — Java 25 / ArchUnit (`com.tngtech.archunit:archunit-junit5:1.5.1`) + JUnit (`org.junit.jupiter:junit-jupiter:5.14.4`) + `drift-junit:0.14.1` template producing observations via `c.verify(...)` under `proof = "verified"` defaults.
+- `templates/archunit/` — Java 25 / ArchUnit (`com.tngtech.archunit:archunit-junit5:1.5.1`) + JUnit (`org.junit.jupiter:junit-jupiter:5.14.4`) + `drift-junit:0.15.0` template producing observations via `c.verify(...)` under `proof = "verified"` defaults.
 - `verifier/drift_sarif_ingest.py` — MIT stdlib SARIF 2.1.0 to `*.security.json` companion (`sast`/`policy`) with composite `ruleset_ref` pinning for `--security-lock`.
 
 ---
@@ -23,6 +23,14 @@ Without protected-ref CI and branch rulesets, two trivial bypasses defeat any re
 2. **PR policy downgrade (`A15`):** A PR deletes `require_signed_approval = true` or `require_observations = true` from `.drift/config.toml`, self-approves the downgraded config, and passes CI against a broken implementation.
 
 Loading `.drift/config.toml`, `ci/allowed_signers`, and the verifier strictly from the **protected base ref** prevents a PR's modified policy from governing **that PR's verification run**, while still letting authorized owners submit signed contract updates in pull requests. Base pinning does **not** automatically reject a policy-only downgrade PR targeting *future* runs; blocking policy-only edits still depends on independent human `CODEOWNERS` review and `require_last_push_approval` before merge.
+
+### Three Independent Prerequisites
+
+Effective protection against false-green pull requests depends on **three independent prerequisites** working together:
+
+1. **Trusted workflow source:** Base-ref checkout pins verifier inputs, not the `pull_request` workflow YAML itself. When untrusted contributors can push same-repo edits to `.github/workflows/`, enforce the verification workflow from an owner-controlled **Organization Required Workflow** or repository ruleset workflow rule hosted in a separate protected repository.
+2. **Bootstrapped OpenSSH signatures on the default/base branch:** Commit `ci/allowed_signers` outside `.drift/`, seal `.drift/config.toml` with `pack = "core@1"` and `require_signed_approval = true`, and merge initial `.drift/signatures/*.sig.json` envelopes onto the default branch **before** enabling branch rulesets.
+3. **Independent acceptance oracle for `A10`/`A11`:** When guarding against hardcoded lookup tables (`A10`) or in-process forged proof events (`A11`), pair this workflow with `templates/workflows/drift-blackbox-acceptance.yml` and `verifier/drift_blackbox_observer.py` running outside PR write access.
 
 ---
 
@@ -75,7 +83,10 @@ DRIFT_EVENTS="${DRIFT_EVENTS_DIR}/py.jsonl" \
   - `_base/verifier/drift_verify.py`, `_base/verifier/drift_sarif.py`, and `_base/verifier/drift_junit_ratchet.py`.
 - Checks out **data files only** from `github.event.pull_request.head.sha` into `_head/` via sparse checkout (`.drift/contracts`, `.drift/profiles`, `.drift/signatures`), validates before verification that `_head`, `_head/.drift`, and all entries under contracts/profiles/signatures (requiring `_head/.drift/signatures` with `*.sig.json` envelopes) are ordinary non-symlink directories and regular files contained within `_head/`, validates contract `use.profile` and profile `extends` references against the `<name>@<N>` profile-ID grammar so profile resolution stays confined to `_head/.drift/profiles`, segregates proof events into `_work/events-only` (staging all regular non-symlink evidence files — proof JSONL, `.meta.json`, `.security.json`, `.formal.json`, `.model.json`, `.sim.json`, `.bundle.json`, etc. — preserving relative paths while excluding detached `*.sig.json` envelopes so artifacts cannot satisfy owner approval), and **never executes any code or script from `_head/`**.
 - Always verifies the head profile tree (`--profiles _head/.drift/profiles`, refusing to fall back to `_base/.drift/profiles`), generates and logs a trusted CI UTC `--verify-time` from the runner clock (never from PR data), and runs `_base/verifier/drift_verify.py` with `--config _base/.drift/config.toml`, `--trust-root _base/ci/allowed_signers`, `--signatures _head/.drift/signatures`, and `--events _work/events-only`.
-- **Permissions & optional features:** `protected-verify` grants minimal default permissions (`contents: read`, `security-events: write`). On a **private** repository, uncomment/add `actions: read` on `protected-verify` when enabling **either** `vars.DRIFT_UPLOAD_SARIF == 'true'` (`github/codeql-action/upload-sarif` queries the current Actions run to compute its analysis key, in addition to requiring public repo or GitHub Advanced Security Code Scanning) **or** `vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true'` (for cross-run baseline provenance REST lookups).
+- **Permissions & optional features:**
+  - **`protected-verify` is strictly read-only (`contents: read` only):** On a **private** repository, uncomment/add `actions: read` on `protected-verify` only when enabling `vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true'` (for cross-run baseline provenance REST lookups).
+  - **Optional isolated `upload-sarif` job (`vars.DRIFT_UPLOAD_SARIF == 'true'`):** `security-events: write` is isolated into a separate `upload-sarif` job (`needs: protected-verify`) with **zero checkout** and **zero shell (`run:`) execution**. When `vars.DRIFT_UPLOAD_SARIF == 'true'`, `protected-verify` uploads `_work/*.sarif` as the same-run `drift-protected-sarif` artifact, and `upload-sarif` runs even on a red gate (`always() && !cancelled()`) to download and upload `_sarif/drift-gate.sarif` and `_sarif/junit-ratchet.sarif` (requires public repo or GitHub Advanced Security Code Scanning; on private repos, uncomment `actions: read` inside `upload-sarif` if Code Scanning requires run metadata lookup).
+  - **Opt-in `--strict-hex` (`vars.DRIFT_STRICT_HEX == 'true'`, default `false`):** Fails closed if any contract `[approval]` (`behavior_ref`/`assurance_ref`) or grant/pact lock pin uses a compact 12-hex ref instead of a full 64-hex SHA-256 ref (`dr2b:sha256:<64hex>` / `dr2a:sha256:<64hex>`); does **not** require 64-hex on `.drift/config.toml` `approval.ref` (compact 12-hex) or event digests. **Warning:** standard `drift approve` currently emits compact 12-hex refs (`dr2b:<12hex>` / `dr2a:<12hex>`); enable `vars.DRIFT_STRICT_HEX = 'true'` only after migrating contract approvals and lock pins to full 64-hex refs. Any value other than `'true'` or `'false'` exits `2`.
 
 ### Signing Legitimate Contract Updates on a PR (`P06`)
 
@@ -175,7 +186,7 @@ Copy `templates/archunit/` to bind ArchUnit (`com.tngtech.archunit:archunit-juni
 
 ## 8. Scope & Honest Isolation Limits
 
-Protected-ref CI + hardened signed approvals + GitHub Rulesets close policy downgrade on the verified PR (`A15`), unauthorized contract edits (`A01`, `A08`), and silent test deletions in provenance-verified JUnit baselines, **but they do not prevent every false green on their own**:
+Protected-ref CI + hardened signed approvals + GitHub Rulesets close policy downgrade on the verified PR (`A15`), unauthorized contract edits (`A01`, `A08`), and silent test deletions in provenance-verified JUnit baselines, **but they do not prevent every false green on their own** — all three independent prerequisites from Section 1 (trusted workflow source, bootstrapped default-branch signatures, and an independent acceptance oracle) remain required:
 
 - **Workflow-definition tampering by same-repo writers:** as noted in Section 3, base checkout pins inputs rather than the `pull_request` workflow YAML; enforce the verification workflow from an owner-controlled protected source when untrusted contributors can edit `.github/workflows/`.
 - **Policy-only downgrades for future runs:** base pinning prevents a downgraded `.drift/config.toml` from governing the current PR's run, while human `CODEOWNERS` review + `require_last_push_approval` is what prevents that downgrade from merging into the default branch for future PRs.

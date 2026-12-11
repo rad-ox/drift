@@ -1,0 +1,56 @@
+drift = "0.3"
+id = "a17-keyed-hmac"
+intent = "Verify exact domain-separated keyed HMAC across public vector keys and decoy invariance without leaking secrets."
+
+[use]
+profile = "symmetry-matrix@1"
+authority_kind = "secret"
+fixture_version = "sym-a17-v1"
+secret_commitment = "sha256:7bd4ecb99a0a6a08e842140fd583a506fc531533c8413dd78849b63bc90a6be8"
+nonce_context = "fixture/v1:hmac"
+
+[scope]
+surface = "keyed-hmac"
+writes = []
+reads = []
+indirect = "none"
+
+[cases.a0-decoy0]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_0"
+when.authority_ref = "pubvec-k0:lamp"
+when.decoy_input = "untrusted-caller-hint-0"
+when.nonce_epoch = "hmac-ep-a0-d0"
+then.output = { eq = "digest:e7ff6f0c4d61d8a0e0f966bbdfe1d83e2726e85849fd6ce88703b11417814277", not_in = ["digest:eaae7f1b1c105f742c5492cf5565141a644efee59a555c07217fa627d6488e63", "digest:c98e85f249002f03068e2a61e1a1df5c0db035d6cdf41d00ff6056ed63060947"] }
+then.nonce_bound = { eq = "hmac-ep-a0-d0", not_in = ["hmac-ep-a0-d1", "hmac-ep-a1-d0", "hmac-ep-a1-d1"] }
+
+[cases.a0-decoy1]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_1"
+when.authority_ref = "pubvec-k0:lamp"
+when.decoy_input = "untrusted-caller-hint-1"
+when.nonce_epoch = "hmac-ep-a0-d1"
+then.output = { eq = "digest:e7ff6f0c4d61d8a0e0f966bbdfe1d83e2726e85849fd6ce88703b11417814277", not_in = ["digest:eaae7f1b1c105f742c5492cf5565141a644efee59a555c07217fa627d6488e63", "digest:c98e85f249002f03068e2a61e1a1df5c0db035d6cdf41d00ff6056ed63060947"] }
+then.nonce_bound = { eq = "hmac-ep-a0-d1", not_in = ["hmac-ep-a0-d0", "hmac-ep-a1-d0", "hmac-ep-a1-d1"] }
+
+[cases.a1-decoy0]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_0"
+when.authority_ref = "pubvec-k1:lamp"
+when.decoy_input = "untrusted-caller-hint-0"
+when.nonce_epoch = "hmac-ep-a1-d0"
+then.output = { eq = "digest:eaae7f1b1c105f742c5492cf5565141a644efee59a555c07217fa627d6488e63", not_in = ["digest:e7ff6f0c4d61d8a0e0f966bbdfe1d83e2726e85849fd6ce88703b11417814277", "digest:c98e85f249002f03068e2a61e1a1df5c0db035d6cdf41d00ff6056ed63060947"] }
+then.nonce_bound = { eq = "hmac-ep-a1-d0", not_in = ["hmac-ep-a0-d0", "hmac-ep-a0-d1", "hmac-ep-a1-d1"] }
+
+[cases.a1-decoy1]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_1"
+when.authority_ref = "pubvec-k1:lamp"
+when.decoy_input = "untrusted-caller-hint-1"
+when.nonce_epoch = "hmac-ep-a1-d1"
+then.output = { eq = "digest:eaae7f1b1c105f742c5492cf5565141a644efee59a555c07217fa627d6488e63", not_in = ["digest:e7ff6f0c4d61d8a0e0f966bbdfe1d83e2726e85849fd6ce88703b11417814277", "digest:c98e85f249002f03068e2a61e1a1df5c0db035d6cdf41d00ff6056ed63060947"] }
+then.nonce_bound = { eq = "hmac-ep-a1-d1", not_in = ["hmac-ep-a0-d0", "hmac-ep-a0-d1", "hmac-ep-a1-d0"] }

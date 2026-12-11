@@ -29,6 +29,8 @@ python3 verifier/drift_verify.py ./supplier-repo/.drift/contracts --config ./sup
 
 ## 2. Bilateral Integration Pacts (`drift.pact-lock/1`)
 
+`drift pact` is the internal bilateral contract equalizer in DRIFT Assurance (`rad-ox/drift`). It is unrelated to Pact's Drift, the [provider API drift checker announced May 22, 2026](https://docs.pact.io/blog/2026/05/22/pact-open-source-update-may-2026).
+
 Negotiate a balanced integration seam between two peer repositories across 6 axes (surface, domain slack, failure duties, retry deadlines, evolution, and assurance trust) using blind redacted offers:
 
 ```bash

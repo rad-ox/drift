@@ -32,6 +32,8 @@ namespace DriftDesktopUi
         [DataMember(Name = "summary")] public string Summary;
         [DataMember(Name = "chips")] public List<string> Chips;
         [DataMember(Name = "effort")] public string Effort;
+        [DataMember(Name = "effort_h")] public double? EffortH;
+        [DataMember(Name = "deps")] public List<string> Deps;
         [DataMember(Name = "risk_level")] public int RiskLevel;
         [DataMember(Name = "undo")] public string Undo;
         [DataMember(Name = "dominated_by")] public List<string> DominatedBy;
@@ -124,6 +126,7 @@ namespace DriftDesktopUi
         [DataMember(Name = "card_id")] public string CardId;
         [DataMember(Name = "ask")] public string Ask;
         [DataMember(Name = "why")] public string Why;
+        [DataMember(Name = "evidence")] public string Evidence;
         [DataMember(Name = "cases")] public List<string> Cases;
         [DataMember(Name = "owner")] public string Owner;
         [DataMember(Name = "disposition")] public string Disposition;
@@ -133,6 +136,80 @@ namespace DriftDesktopUi
         [DataMember(Name = "changed_since_prior")] public bool ChangedSincePrior;
         [DataMember(Name = "impacts")] public List<string> Impacts;
         [DataMember(Name = "options")] public List<UiOptionItem> Options;
+    }
+
+    [DataContract]
+    public sealed class UiWaveReapproval
+    {
+        [DataMember(Name = "x")] public int X;
+        [DataMember(Name = "k")] public int K;
+        [DataMember(Name = "rate")] public double Rate;
+        [DataMember(Name = "ci80_lo")] public double Ci80Lo;
+        [DataMember(Name = "ci80_hi")] public double Ci80Hi;
+    }
+
+    [DataContract]
+    public sealed class UiWaveForecast
+    {
+        [DataMember(Name = "n_contracts")] public int NContracts;
+        [DataMember(Name = "m_p10")] public double MP10;
+        [DataMember(Name = "m_p50")] public double MP50;
+        [DataMember(Name = "m_p90")] public double MP90;
+        [DataMember(Name = "pred_p10")] public double PredP10;
+        [DataMember(Name = "pred_p50")] public double PredP50;
+        [DataMember(Name = "pred_p90")] public double PredP90;
+        [DataMember(Name = "waves_complete")] public int WavesComplete;
+        [DataMember(Name = "waves_censored")] public int WavesCensored;
+        [DataMember(Name = "horizon_s")] public int HorizonS;
+        [DataMember(Name = "cohort_source")] public string CohortSource;
+        [DataMember(Name = "reapproval")] public UiWaveReapproval Reapproval;
+    }
+
+    [DataContract]
+    public sealed class UiGlanceObligations
+    {
+        [DataMember(Name = "targets")] public int Targets;
+        [DataMember(Name = "cases_active")] public int CasesActive;
+        [DataMember(Name = "cases_added")] public int CasesAdded;
+        [DataMember(Name = "cases_removed")] public int CasesRemoved;
+        [DataMember(Name = "invariants")] public int Invariants;
+        [DataMember(Name = "budgets")] public int Budgets;
+        [DataMember(Name = "formal")] public int Formal;
+        [DataMember(Name = "relaxed")] public int Relaxed;
+    }
+
+    [DataContract]
+    public sealed class UiGlanceEffects
+    {
+        [DataMember(Name = "writes")] public List<string> Writes;
+        [DataMember(Name = "reads")] public List<string> Reads;
+        [DataMember(Name = "indirect")] public List<string> Indirect;
+        [DataMember(Name = "impacts")] public List<string> Impacts;
+    }
+
+    [DataContract]
+    public sealed class UiGlanceUncertainty
+    {
+        [DataMember(Name = "deferred_or_waived")] public int DeferredOrWaived;
+        [DataMember(Name = "open_questions")] public int OpenQuestions;
+        [DataMember(Name = "non_observed_decisions")] public int NonObservedDecisions;
+        [DataMember(Name = "claim_limits")] public List<string> ClaimLimits;
+    }
+
+    [DataContract]
+    public sealed class UiGlanceDiffAnchor
+    {
+        [DataMember(Name = "review_ref")] public string ReviewRef;
+        [DataMember(Name = "diff_command")] public string DiffCommand;
+    }
+
+    [DataContract]
+    public sealed class UiGlanceCard
+    {
+        [DataMember(Name = "obligations")] public UiGlanceObligations Obligations;
+        [DataMember(Name = "effects")] public UiGlanceEffects Effects;
+        [DataMember(Name = "uncertainty")] public UiGlanceUncertainty Uncertainty;
+        [DataMember(Name = "diff_anchor")] public UiGlanceDiffAnchor DiffAnchor;
     }
 
     [DataContract]
@@ -177,6 +254,8 @@ namespace DriftDesktopUi
         [DataMember(Name = "targets")] public List<UiTargetItem> TargetsAlt;
         [DataMember(Name = "claim_limits")] public List<string> ClaimLimits;
         [DataMember(Name = "cards")] public List<UiCardItem> Cards;
+        [DataMember(Name = "wave_forecast")] public UiWaveForecast WaveForecast;
+        [DataMember(Name = "glance_card")] public UiGlanceCard GlanceCard;
     }
 
     [DataContract]
@@ -700,6 +779,7 @@ namespace DriftDesktopUi
         public TextBlock ProseText;
         public Polygon OuterGem;
         public Polygon InnerGem;
+        public Expander DomExpander;
     }
 
     internal sealed class DecisionWindow : Window
@@ -816,11 +896,20 @@ namespace DriftDesktopUi
         private static double? ParseHours(string eff)
         {
             if (string.IsNullOrEmpty(eff)) return null;
-            Match m = Regex.Match(eff, @"(\d+(?:\.\d+)?)\s*h", RegexOptions.IgnoreCase);
+            Match m = Regex.Match(eff, @"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*h(?:\b|$)", RegexOptions.IgnoreCase);
             if (!m.Success) return null;
             double v;
-            if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return v;
+            if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && !double.IsNaN(v) && !double.IsInfinity(v) && v >= 0) return v;
             return null;
+        }
+
+        private static double? ParseOptionHours(UiOptionItem opt)
+        {
+            if (opt != null && opt.EffortH.HasValue && !double.IsNaN(opt.EffortH.Value) && !double.IsInfinity(opt.EffortH.Value) && opt.EffortH.Value >= 0)
+            {
+                return opt.EffortH.Value;
+            }
+            return ParseHours(opt != null ? opt.Effort : null);
         }
 
         private ImageSource BuildTaskbarBrandIcon(DossierPalette pal)
@@ -916,8 +1005,10 @@ namespace DriftDesktopUi
 
             Title = "DRIFT · " + projTitle;
             Icon = BuildTaskbarBrandIcon(_pal);
-            Width = 1050;
-            Height = 656;
+            double waW = SystemParameters.WorkArea.Width;
+            double waH = SystemParameters.WorkArea.Height;
+            Width = Math.Min(1260, Math.Max(920, Math.Floor(waW * 0.88)));
+            Height = Math.Min(780, Math.Max(600, Math.Floor(waH * 0.86)));
             MinWidth = 790;
             MinHeight = 520;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -1260,7 +1351,7 @@ namespace DriftDesktopUi
             Grid outerLayers = new Grid { ClipToBounds = true };
 
             Grid shellGrid = new Grid();
-            shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+            shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252) });
             shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
             shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -2427,18 +2518,25 @@ namespace DriftDesktopUi
         // === Structural & Tactile Control Builders ===
         private Border MakeStrataPill(UIElement icon, string text, string tooltip)
         {
-            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            if (icon != null) row.Children.Add(icon);
-            row.Children.Add(new TextBlock
+            Grid row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            if (icon != null)
+            {
+                Grid.SetColumn(icon, 0);
+                row.Children.Add(icon);
+            }
+            TextBlock tb = new TextBlock
             {
                 FontFamily = MonoFont,
-                FontSize = 12,
+                FontSize = 11.5,
                 Foreground = _pal.SpineSub,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 196,
+                TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center,
                 Text = text
-            });
+            };
+            Grid.SetColumn(tb, 1);
+            row.Children.Add(tb);
             Border b = new Border
             {
                 CornerRadius = new CornerRadius(6),
@@ -2812,7 +2910,7 @@ namespace DriftDesktopUi
                 BorderBrush = border,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(9, 2.5, 9, 2.5),
-                Margin = new Thickness(6, 0, 0, 0),
+                Margin = new Thickness(0, 0, 6, 5),
                 VerticalAlignment = VerticalAlignment.Top,
                 Child = new TextBlock
                 {
@@ -2820,6 +2918,7 @@ namespace DriftDesktopUi
                     FontSize = 12,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = fg,
+                    TextWrapping = TextWrapping.Wrap,
                     Text = text
                 }
             };
@@ -2943,6 +3042,7 @@ namespace DriftDesktopUi
         {
             if (_stepIndex >= _cards.Count)
             {
+                if (_changeRequestOpen && !string.IsNullOrEmpty((_noteVal ?? string.Empty).Trim())) return true;
                 if (!AllCardsReady()) return false;
                 bool amend = HasAmendments() || !_req.CanSealDirectly || string.IsNullOrEmpty(_req.ReviewRef);
                 if (!amend)
@@ -3248,12 +3348,10 @@ namespace DriftDesktopUi
                 txt.Children.Add(new TextBlock
                 {
                     FontFamily = SansFont,
-                    FontSize = 13,
+                    FontSize = 12.8,
                     FontWeight = FontWeights.Bold,
                     Foreground = active ? _pal.SpineInk : _pal.SpineSub,
                     TextWrapping = TextWrapping.Wrap,
-                    MaxHeight = 36,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
                     Text = HumanizeSlug(!string.IsNullOrEmpty(c.CardId) ? c.CardId : c.ContractId)
                 });
 
@@ -3266,10 +3364,10 @@ namespace DriftDesktopUi
                 TextBlock pickLbl = new TextBlock
                 {
                     FontFamily = MonoFont,
-                    FontSize = 11.5,
+                    FontSize = 11.2,
                     Foreground = diverged ? _pal.SpineCopper : (active ? _pal.SpineCopper : _pal.SpineDim),
                     Margin = new Thickness(0, 2, 0, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.Wrap,
                     Text = (diverged ? "updated: " : string.Empty) + chosen
                 };
                 _spinePickLabels.Add(pickLbl);
@@ -3766,14 +3864,15 @@ namespace DriftDesktopUi
 
                 // Editorial Contract Masthead & Delta Banner
                 StackPanel headerBlock = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-                StackPanel titleLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                WrapPanel titleLeft = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 titleLeft.Children.Add(new TextBlock
                 {
                     FontFamily = SansFont,
                     FontSize = 16.5,
                     FontWeight = FontWeights.Bold,
                     Foreground = _pal.InkPrimary,
-                    Margin = new Thickness(0, 0, 8, 0),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 8, 4),
                     Text = HumanizeSlug(cid)
                 });
                 titleLeft.Children.Add(new Border
@@ -3781,8 +3880,9 @@ namespace DriftDesktopUi
                     CornerRadius = new CornerRadius(5),
                     Background = _pal.CopperSoft,
                     Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(0, 0, 6, 4),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { FontFamily = MonoFont, FontSize = 11.5, Foreground = _pal.Copper, Text = cid }
+                    Child = new TextBlock { FontFamily = MonoFont, FontSize = 11.5, Foreground = _pal.Copper, TextWrapping = TextWrapping.Wrap, Text = cid }
                 });
                 string ck = TextSanitizer.SanitizeText(cp.ChangeKind);
                 if (!string.IsNullOrEmpty(ck))
@@ -4039,9 +4139,25 @@ namespace DriftDesktopUi
                                 FontSize = 12,
                                 FontWeight = FontWeights.Bold,
                                 Foreground = kv.Relaxed ? _pal.Amber : _pal.Mint,
+                                TextWrapping = TextWrapping.Wrap,
                                 Text = vTxt
                             }
                         };
+
+                        UIElement pairBody;
+                        if (vTxt.Length > 34)
+                        {
+                            StackPanel stackedPair = new StackPanel();
+                            stackedPair.Children.Add(lhs);
+                            rhs.Margin = new Thickness(17, 4, 0, 0);
+                            rhs.HorizontalAlignment = HorizontalAlignment.Left;
+                            stackedPair.Children.Add(rhs);
+                            pairBody = stackedPair;
+                        }
+                        else
+                        {
+                            pairBody = MakeSplitRow(lhs, rhs, new Thickness(0));
+                        }
 
                         sp.Children.Add(new Border
                         {
@@ -4049,7 +4165,7 @@ namespace DriftDesktopUi
                             Background = kv.Relaxed ? _pal.AmberWashBrush : _pal.WellBg,
                             Padding = new Thickness(10, 5.5, 10, 5.5),
                             Margin = new Thickness(0, 0, 0, i < pairs.Count - 1 ? 6 : 0),
-                            Child = MakeSplitRow(lhs, rhs, new Thickness(0))
+                            Child = pairBody
                         });
                     }
                 }
@@ -4246,6 +4362,10 @@ namespace DriftDesktopUi
                 {
                     h.DimHost.Opacity = (h.IsDominated && !sel) ? 0.78 : 1.0;
                 }
+                if (h.DomExpander != null && sel)
+                {
+                    h.DomExpander.IsExpanded = true;
+                }
             }
             if (stepIdx >= 0 && stepIdx < _cards.Count)
             {
@@ -4309,16 +4429,16 @@ namespace DriftDesktopUi
             return null;
         }
 
-        private static void ParseOptionAxes(UiOptionItem opt, out double? hours, out int? complexity, out int? risk, out int? undoRank, out string undoLabel, out string parity, out int depCount)
+        private static void ParseOptionAxes(UiOptionItem opt, out double? hours, out int? complexity, out int? risk, out int? undoRank, out string undoLabel, out string parity, out int? depCount)
         {
-            hours = ParseHours(opt != null ? opt.Effort : null);
+            hours = ParseOptionHours(opt);
             risk = (opt != null && opt.RiskLevel >= 1 && opt.RiskLevel <= 4) ? (int?)opt.RiskLevel : null;
             string uLow = TextSanitizer.SanitizeText(opt != null ? opt.Undo : null).Trim().ToLowerInvariant();
             undoRank = uLow == "easy" ? (int?)1 : (uLow == "costly" ? (int?)2 : (uLow == "one-way" ? (int?)3 : null));
             undoLabel = undoRank.HasValue ? uLow : string.Empty;
             complexity = null;
             parity = string.Empty;
-            depCount = 0;
+            depCount = null;
             if (opt != null && opt.Chips != null)
             {
                 for (int i = 0; i < opt.Chips.Count; i++)
@@ -4328,8 +4448,17 @@ namespace DriftDesktopUi
                         complexity = ch[11] - '0';
                     else if (ch == "parity same") parity = "same";
                     else if (ch == "parity diverges") parity = "diverges";
-                    else if (ch.StartsWith("dependency ") && ch.Length > 11) depCount++;
                 }
+            }
+            if (opt != null && opt.Deps != null)
+            {
+                HashSet<string> uniqDeps = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < opt.Deps.Count; i++)
+                {
+                    string d = TextSanitizer.SanitizeText(opt.Deps[i]).Trim();
+                    if (!string.IsNullOrEmpty(d)) uniqDeps.Add(d);
+                }
+                depCount = uniqDeps.Count;
             }
         }
 
@@ -4343,20 +4472,22 @@ namespace DriftDesktopUi
                 return;
             }
             double? aH, rH;
-            int? aC, rC, aR, rR, aU, rU;
+            int? aC, rC, aR, rR, aU, rU, aDeps, rDeps;
             string aUndo, rUndo, aPar, rPar;
-            int aDeps, rDeps;
             ParseOptionAxes(opt, out aH, out aC, out aR, out aU, out aUndo, out aPar, out aDeps);
             ParseOptionAxes(refOpt, out rH, out rC, out rR, out rU, out rUndo, out rPar, out rDeps);
 
             List<string> pros = new List<string>();
             List<string> cons = new List<string>();
-            if (aH.HasValue && rH.HasValue && Math.Abs(aH.Value - rH.Value) > 1e-6)
+            if (aH.HasValue && rH.HasValue)
             {
                 double dh = Math.Round(aH.Value - rH.Value, 2);
-                string hFmt = dh.ToString("0.##", CultureInfo.InvariantCulture);
-                if (dh < 0) pros.Add(hFmt + "h effort");
-                else cons.Add("+" + hFmt + "h effort");
+                if (Math.Abs(dh) > 1e-9)
+                {
+                    string hFmt = dh.ToString("0.##", CultureInfo.InvariantCulture);
+                    if (dh < 0) pros.Add(hFmt + "h effort");
+                    else cons.Add("+" + hFmt + "h effort");
+                }
             }
             if (aC.HasValue && rC.HasValue && aC.Value != rC.Value)
             {
@@ -4377,9 +4508,9 @@ namespace DriftDesktopUi
             {
                 if (aPar == "same") pros.Add("preserves parity"); else cons.Add("parity diverges");
             }
-            if (aDeps != rDeps)
+            if (aDeps.HasValue && rDeps.HasValue && aDeps.Value != rDeps.Value)
             {
-                int dd = aDeps - rDeps;
+                int dd = aDeps.Value - rDeps.Value;
                 if (dd < 0) pros.Add(dd + (dd == -1 ? " dep" : " deps"));
                 else cons.Add("+" + dd + (dd == 1 ? " dep" : " deps"));
             }
@@ -4517,6 +4648,22 @@ namespace DriftDesktopUi
             // Eyebrow-free Bold 2026 Typographic Header + Post-Heading Metadata
             StackPanel openHeader = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
 
+            string intentTxt = TextSanitizer.SanitizeText(card.ContractIntent).Trim();
+            if (!string.IsNullOrEmpty(intentTxt))
+            {
+                openHeader.Children.Add(new TextBlock
+                {
+                    FontFamily = SansFont,
+                    FontSize = 12.2,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = _pal.InkMuted,
+                    LineHeight = 17.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 5),
+                    Text = "Contract: " + intentTxt
+                });
+            }
+
             openHeader.Children.Add(new TextBlock
             {
                 FontFamily = SansFont,
@@ -4537,6 +4684,10 @@ namespace DriftDesktopUi
             }
             if (!string.IsNullOrEmpty(whyTxt))
             {
+                Match sm = Regex.Match(whyTxt, @"^(.+?[.!?])(?:\s+|$)");
+                string whyLead = sm.Success ? sm.Groups[1].Value.Trim() : whyTxt;
+                string whyRest = (sm.Success && sm.Length < whyTxt.Length) ? whyTxt.Substring(sm.Length).Trim() : string.Empty;
+                bool whyCollapsed = !string.IsNullOrEmpty(whyRest);
                 openHeader.Children.Add(new TextBlock
                 {
                     FontFamily = SansFont,
@@ -4545,11 +4696,44 @@ namespace DriftDesktopUi
                     LineHeight = 20.5,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 6, 0, 0),
-                    Text = whyTxt
+                    Text = whyCollapsed ? whyLead : whyTxt
                 });
+                if (whyCollapsed)
+                {
+                    Border fullWhyBox = new Border
+                    {
+                        Visibility = Visibility.Collapsed,
+                        BorderBrush = _pal.BorderSubtle,
+                        BorderThickness = new Thickness(2, 0, 0, 0),
+                        Padding = new Thickness(10, 2, 0, 2),
+                        Margin = new Thickness(0, 4, 0, 0),
+                        Child = new TextBlock
+                        {
+                            FontFamily = SansFont,
+                            FontSize = 13.2,
+                            Foreground = _pal.InkBody,
+                            LineHeight = 19.5,
+                            TextWrapping = TextWrapping.Wrap,
+                            Text = whyRest
+                        }
+                    };
+                    DossierButton toggleWhyBtn = null;
+                    toggleWhyBtn = MakeDossierButton("Show full rationale", "Toggle full rationale", _pal.BtnBg, _pal.BtnHover, _pal.BorderSubtle, _pal.Copper, new Thickness(8, 2, 8, 2), false, delegate
+                    {
+                        bool vis = fullWhyBox.Visibility == Visibility.Visible;
+                        fullWhyBox.Visibility = vis ? Visibility.Collapsed : Visibility.Visible;
+                        toggleWhyBtn.Label.Text = vis ? "Show full rationale" : "Hide full rationale";
+                    });
+                    toggleWhyBtn.Control.HorizontalAlignment = HorizontalAlignment.Left;
+                    toggleWhyBtn.Control.Margin = new Thickness(0, 4, 0, 0);
+                    toggleWhyBtn.Control.MinHeight = 24;
+                    toggleWhyBtn.Surface.MinHeight = 24;
+                    openHeader.Children.Add(toggleWhyBtn.Control);
+                    openHeader.Children.Add(fullWhyBox);
+                }
             }
 
-            StackPanel metaStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+            WrapPanel metaStrip = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
             if (!string.IsNullOrEmpty(cid))
             {
                 metaStrip.Children.Add(MakeBadgePill(cid, _pal.WellBg, _pal.BorderSubtle, _pal.Copper));
@@ -4570,7 +4754,64 @@ namespace DriftDesktopUi
                 for (int k = 0; k < rawImps.Count; k++) cleanImp.Add(TextSanitizer.SanitizeText(rawImps[k]));
                 metaStrip.Children.Add(MakeBadgePill("Impacts: " + string.Join(", ", cleanImp.ToArray()), _pal.MintSoft, _pal.MintBorder, _pal.Mint));
             }
+            if (card.CardKind != "question")
+            {
+                UiCardItem capCard = card;
+                DossierButton altBtn = MakeDossierButton("Request other options", "Request alternative options without approving", _pal.CopperSoft, _pal.BtnHover, _pal.CopperBorder, _pal.Copper, new Thickness(9, 3, 9, 3), false, delegate
+                {
+                    string tag = "[alt-request " + TextSanitizer.SanitizeText(capCard.ContractId).Trim() + "#" + TextSanitizer.SanitizeText(capCard.CardId).Trim() + "]";
+                    _changeRequestOpen = true;
+                    string curNote = (_noteVal ?? string.Empty).Trim();
+                    if (!curNote.Contains(tag))
+                    {
+                        _noteVal = string.IsNullOrEmpty(curNote) ? tag : (curNote + "\n" + tag);
+                    }
+                    _stepIndex = _cards.Count;
+                    RearmGuard();
+                    RenderAll(true, 1);
+                });
+                altBtn.Control.MinHeight = 24;
+                altBtn.Surface.MinHeight = 24;
+                altBtn.Control.Margin = new Thickness(0, 0, 6, 5);
+                metaStrip.Children.Add(altBtn.Control);
+            }
             if (metaStrip.Children.Count > 0) openHeader.Children.Add(metaStrip);
+
+            string evLow = TextSanitizer.SanitizeText(card.Evidence).Trim().ToLowerInvariant();
+            string kindLow = TextSanitizer.SanitizeText(card.CardKind).Trim().ToLowerInvariant();
+            if (kindLow != "question" && evLow != "observed" && card.Options != null)
+            {
+                string propCheck = TextSanitizer.SanitizeText(card.ProposedPick);
+                bool hasCostlyNonDom = false;
+                for (int k = 0; k < card.Options.Count; k++)
+                {
+                    UiOptionItem o = card.Options[k];
+                    bool oDom = IsDominatedOption(o);
+                    bool oProp = !string.IsNullOrEmpty(propCheck) && TextSanitizer.SanitizeText(o.Id) == propCheck;
+                    string u = TextSanitizer.SanitizeText(o.Undo).Trim().ToLowerInvariant();
+                    if ((!oDom || oProp) && (u == "costly" || u == "one-way")) { hasCostlyNonDom = true; break; }
+                }
+                if (hasCostlyNonDom)
+                {
+                    openHeader.Children.Add(new Border
+                    {
+                        Background = _pal.AmberBg,
+                        BorderBrush = _pal.AmberBorder,
+                        BorderThickness = new Thickness(2.5, 0, 0, 0),
+                        CornerRadius = new CornerRadius(0, 6, 6, 0),
+                        Padding = new Thickness(10, 6, 10, 6),
+                        Margin = new Thickness(0, 8, 0, 0),
+                        Child = new TextBlock
+                        {
+                            FontFamily = SansFont,
+                            FontSize = 12.5,
+                            Foreground = _pal.InkBody,
+                            TextWrapping = TextWrapping.Wrap,
+                            Text = "Unverified assumption on costly/one-way choice \u2014 consider what cheap probe could change this pick."
+                        }
+                    });
+                }
+            }
             _stageHost.Children.Add(openHeader);
 
             if (card.CardKind == "question" || card.Options == null || card.Options.Count == 0)
@@ -4588,13 +4829,6 @@ namespace DriftDesktopUi
                 };
                 _stageHost.Children.Add(qWrap);
                 return;
-            }
-
-            double? minHours = null;
-            for (int j = 0; j < card.Options.Count; j++)
-            {
-                double? h = ParseHours(card.Options[j].Effort);
-                if (h.HasValue && (!minHours.HasValue || h.Value < minHours.Value)) minHours = h.Value;
             }
 
             string propOpt = TextSanitizer.SanitizeText(card.ProposedPick);
@@ -4650,6 +4884,9 @@ namespace DriftDesktopUi
                 monolithDeck.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             }
 
+            int visIdx = 0;
+            List<Expander> collapsedDomRows = new List<Expander>();
+
             for (int j = 0; j < optCount; j++)
             {
                 UiOptionItem opt = card.Options[j];
@@ -4663,7 +4900,7 @@ namespace DriftDesktopUi
                 Polygon hOuterGem, hInnerGem;
                 UIElement crest = BuildNestedSelectorCrest(j + 1, selected, out hKeycap, out hKeyTxt, out hOuterGem, out hInnerGem);
 
-                StackPanel badges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                WrapPanel badges = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
                 bool isProp = !string.IsNullOrEmpty(propOpt) && optId == propOpt;
                 bool isRec = (!string.IsNullOrEmpty(recOpt) && optId == recOpt) || opt.IsRecommended;
                 bool isDom = IsDominatedOption(opt);
@@ -4687,11 +4924,11 @@ namespace DriftDesktopUi
                 }
                 if (isProp && isRec)
                 {
-                    badges.Children.Add(MakeBadgePill("Optimal", _pal.MintSoft, _pal.MintBorder, _pal.Mint));
+                    badges.Children.Add(MakeBadgePill("Default · Pareto (declared)", _pal.CopperSoft, _pal.CopperBorder, _pal.Copper));
                 }
                 else
                 {
-                    if (isRec) badges.Children.Add(MakeBadgePill("Recommended", _pal.MintSoft, _pal.MintBorder, _pal.Mint));
+                    if (isRec) badges.Children.Add(MakeBadgePill("Pareto · declared", _pal.WellBg, _pal.BorderSubtle, _pal.InkBody));
                     if (isProp) badges.Children.Add(MakeBadgePill("Default", _pal.CopperSoft, _pal.CopperBorder, _pal.Copper));
                 }
                 if (domClean.Count > 0)
@@ -4700,7 +4937,17 @@ namespace DriftDesktopUi
                 }
                 if (diverges) badges.Children.Add(MakeBadgePill("Diverges", _pal.AmberBg, _pal.AmberBorder, _pal.Amber));
 
-                Grid topCrestRow = MakeSplitRow(crest, badges.Children.Count > 0 ? badges : null, new Thickness(0, 0, 0, 12));
+                Grid topCrestRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+                topCrestRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                topCrestRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(crest, 0);
+                topCrestRow.Children.Add(crest);
+                if (badges.Children.Count > 0)
+                {
+                    badges.Margin = new Thickness(8, 0, 0, 0);
+                    Grid.SetColumn(badges, 1);
+                    topCrestRow.Children.Add(badges);
+                }
 
                 StackPanel midBody = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
                 if (!string.IsNullOrEmpty(optDoes))
@@ -4712,7 +4959,7 @@ namespace DriftDesktopUi
                         FontWeight = FontWeights.SemiBold,
                         Foreground = selected ? _pal.Mint : _pal.Copper,
                         Margin = new Thickness(0, 0, 0, 6),
-                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        TextWrapping = TextWrapping.Wrap,
                         Text = optId
                     });
                 }
@@ -4740,18 +4987,10 @@ namespace DriftDesktopUi
                 statGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.28, GridUnitType.Star) });
 
                 string effStr = TextSanitizer.SanitizeText(opt.Effort);
-                double? hVal = ParseHours(effStr);
-                string deltaStr = (hVal.HasValue && minHours.HasValue && hVal.Value > minHours.Value)
-                    ? (" +" + (hVal.Value - minHours.Value).ToString("0.#", CultureInfo.InvariantCulture) + "h")
-                    : string.Empty;
                 StackPanel effRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 effRow.Children.Add(BuildClockIcon(_pal.CopperStroke));
-                TextBlock effTb = new TextBlock { FontFamily = MonoFont, FontSize = 12.5, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                TextBlock effTb = new TextBlock { FontFamily = MonoFont, FontSize = 12.5, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 effTb.Inlines.Add(new System.Windows.Documents.Run(!string.IsNullOrEmpty(effStr) ? effStr : "—") { FontWeight = FontWeights.Bold, Foreground = _pal.InkPrimary });
-                if (!string.IsNullOrEmpty(deltaStr))
-                {
-                    effTb.Inlines.Add(new System.Windows.Documents.Run(deltaStr) { FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = _pal.InkMuted });
-                }
                 effRow.Children.Add(effTb);
                 AddCell(statGrid, 0, MakeVerticalStatPillar("EFFORT", effRow, false));
 
@@ -4766,7 +5005,7 @@ namespace DriftDesktopUi
                 Brush undoBrush = undoLower == "one-way" ? _pal.Amber : (undoLower == "costly" ? _pal.Copper : _pal.Mint);
                 StackPanel undoRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 undoRow.Children.Add(BuildUndoIcon(undoLower, undoBrush));
-                undoRow.Children.Add(new TextBlock { FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = undoBrush, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Text = undoClean });
+                undoRow.Children.Add(new TextBlock { FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = undoBrush, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Text = undoClean });
                 AddCell(statGrid, 2, MakeVerticalStatPillar("UNDO", undoRow, true));
 
                 Border pedestal = new Border
@@ -5000,12 +5239,38 @@ namespace DriftDesktopUi
                     Grid.SetRow(detailsWell, 1);
                     optionEntry.Children.Add(detailsWell);
                 }
-                Grid.SetColumn(optionEntry, (j % cols) * 2);
-                Grid.SetRow(optionEntry, (j / cols) * 2);
-                monolithDeck.Children.Add(optionEntry);
+                if (isDom && !selected && !isProp)
+                {
+                    WrapPanel domHdr = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                    domHdr.Children.Add(new TextBlock { FontFamily = MonoFont, FontSize = 11.5, FontWeight = FontWeights.Bold, Foreground = _pal.InkMuted, Margin = new Thickness(0, 0, 8, 0), Text = (j + 1).ToString(CultureInfo.InvariantCulture) });
+                    domHdr.Children.Add(new TextBlock { FontFamily = MonoFont, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = _pal.InkBody, Margin = new Thickness(0, 0, 6, 0), TextWrapping = TextWrapping.Wrap, Text = optId });
+                    domHdr.Children.Add(new TextBlock { FontSize = 12.5, Foreground = _pal.InkMuted, TextWrapping = TextWrapping.Wrap, Text = "— dominated by " + string.Join(", ", domClean.ToArray()) });
+                    Expander domExp = new Expander
+                    {
+                        Header = domHdr,
+                        IsExpanded = false,
+                        Foreground = _pal.InkMuted,
+                        Margin = new Thickness(0, 4, 0, 2),
+                        Content = optionEntry
+                    };
+                    AutomationProperties.SetName(domExp, (j + 1) + " " + optId + " dominated by " + string.Join(", ", domClean.ToArray()));
+                    handle.DomExpander = domExp;
+                    collapsedDomRows.Add(domExp);
+                }
+                else
+                {
+                    Grid.SetColumn(optionEntry, (visIdx % cols) * 2);
+                    Grid.SetRow(optionEntry, (visIdx / cols) * 2);
+                    monolithDeck.Children.Add(optionEntry);
+                    visIdx++;
+                }
             }
 
             _stageHost.Children.Add(monolithDeck);
+            for (int d = 0; d < collapsedDomRows.Count; d++)
+            {
+                _stageHost.Children.Add(collapsedDomRows[d]);
+            }
         }
 
         private StackPanel BuildOptionScore(int score, Brush fill)
@@ -5054,7 +5319,7 @@ namespace DriftDesktopUi
                 rightChip = cBtn.Control;
             }
             sp.Children.Add(MakeSplitRow(
-                new TextBlock { FontFamily = MonoFont, FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = _pal.Copper, VerticalAlignment = VerticalAlignment.Center, Text = pid },
+                new TextBlock { FontFamily = MonoFont, FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = _pal.Copper, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8, 0), Text = pid },
                 rightChip,
                 new Thickness(0)));
             string intentTxt = TextSanitizer.SanitizeText(p.Intent).Trim();
@@ -5116,6 +5381,64 @@ namespace DriftDesktopUi
             StackPanel rows = new StackPanel { Margin = new Thickness(16, 12, 16, 12) };
             bool hasAnyRow = false;
 
+            if (_req.GlanceCard != null)
+            {
+                UiGlanceCard gc = _req.GlanceCard;
+                UiGlanceObligations ob = gc.Obligations;
+                UiGlanceEffects ef = gc.Effects;
+                UiGlanceUncertainty un = gc.Uncertainty;
+                string obTxt = ob != null
+                    ? (ob.Targets + " target(s) · " + ob.CasesActive + " active · " + ob.Relaxed + " relaxed")
+                    : string.Empty;
+                string efTxt = (ef != null && ef.Writes != null && ef.Writes.Count > 0)
+                    ? ("Writes: " + string.Join(", ", ef.Writes))
+                    : "Read-only (0 writes)";
+                string unTxt = un != null
+                    ? (un.DeferredOrWaived + " deferred/waived · " + un.NonObservedDecisions + " assumed · " + un.OpenQuestions + " open")
+                    : string.Empty;
+                Border gBox = new Border
+                {
+                    Background = _pal.CardIdleBrush,
+                    BorderBrush = _pal.BorderSubtle,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+                StackPanel gStack = new StackPanel();
+                gStack.Children.Add(new TextBlock
+                {
+                    Text = "GLANCE · " + TextSanitizer.SanitizeText(obTxt),
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12,
+                    Foreground = _pal.InkPrimary,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                gStack.Children.Add(new TextBlock
+                {
+                    Text = TextSanitizer.SanitizeText(efTxt + "  ·  " + unTxt),
+                    FontSize = 11.5,
+                    Foreground = _pal.InkMuted,
+                    Margin = new Thickness(0, 3, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                if (gc.DiffAnchor != null && !string.IsNullOrEmpty(gc.DiffAnchor.DiffCommand))
+                {
+                    gStack.Children.Add(new TextBlock
+                    {
+                        Text = TextSanitizer.SanitizeText(gc.DiffAnchor.DiffCommand),
+                        FontFamily = MonoFont,
+                        FontSize = 11,
+                        Foreground = _pal.SpineMint,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                gBox.Child = gStack;
+                rows.Children.Add(gBox);
+                hasAnyRow = true;
+            }
+
             if (_panels.Count > 0)
             {
                 int visCount = Math.Min(4, _panels.Count);
@@ -5155,12 +5478,13 @@ namespace DriftDesktopUi
                     string prop = TextSanitizer.SanitizeText(c.ProposedPick);
                     bool modified = (c.CardKind == "question" || (!string.IsNullOrEmpty(prop) && val != prop));
 
-                    StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                    StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
                     left.Children.Add(new TextBlock
                     {
                         FontFamily = MonoFont,
                         FontSize = 12,
                         Foreground = _pal.InkMuted,
+                        TextWrapping = TextWrapping.Wrap,
                         Text = TextSanitizer.SanitizeText(c.ContractId) + " · " + HumanizeSlug(c.CardId)
                     });
                     left.Children.Add(new TextBlock
@@ -5170,6 +5494,7 @@ namespace DriftDesktopUi
                         FontWeight = FontWeights.ExtraBold,
                         Foreground = modified ? _pal.Copper : _pal.MintBright,
                         Margin = new Thickness(0, 2, 0, 0),
+                        TextWrapping = TextWrapping.Wrap,
                         Text = (!string.IsNullOrEmpty(val) ? val : "(unset)") + (modified ? " [updated]" : string.Empty)
                     });
 
@@ -5235,6 +5560,62 @@ namespace DriftDesktopUi
             if (!hasAnyRow)
             {
                 rows.Children.Add(new TextBlock { FontSize = 13.5, Foreground = _pal.InkBody, Text = "All decisions settled in reviewed contracts." });
+            }
+            if (_req.WaveForecast != null && _req.WaveForecast.NContracts > 0 &&
+                !double.IsNaN(_req.WaveForecast.MP50) && !double.IsInfinity(_req.WaveForecast.MP50) &&
+                !double.IsNaN(_req.WaveForecast.PredP10) && !double.IsInfinity(_req.WaveForecast.PredP10) &&
+                !double.IsNaN(_req.WaveForecast.PredP50) && !double.IsInfinity(_req.WaveForecast.PredP50) &&
+                !double.IsNaN(_req.WaveForecast.PredP90) && !double.IsInfinity(_req.WaveForecast.PredP90))
+            {
+                if (hasAnyRow) rows.Children.Add(new Border { Height = 1, Background = _pal.BorderSubtle, Margin = new Thickness(0, 9, 0, 9) });
+                hasAnyRow = true;
+                UiWaveForecast wf = _req.WaveForecast;
+                string m50Str = wf.MP50.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+                string p10Str = Math.Round(wf.PredP10).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                string p50Str = Math.Round(wf.PredP50).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                string p90Str = Math.Round(wf.PredP90).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                string hdr = "Wave forecast: " + wf.NContracts + " contracts × ~" + m50Str + "m ≈ " + p50Str + "m (80%: " + p10Str + "–" + p90Str + "m) · calibrated";
+                StackPanel wfBody = new StackPanel { Margin = new Thickness(8, 4, 0, 2) };
+                wfBody.Children.Add(new TextBlock
+                {
+                    FontSize = 12,
+                    Foreground = _pal.InkBody,
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = wf.NContracts + " × " + m50Str + "m · based on " + wf.WavesComplete + " past waves (" + wf.WavesCensored + " open)"
+                });
+                wfBody.Children.Add(new TextBlock
+                {
+                    FontSize = 12,
+                    Foreground = _pal.InkBody,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    Text = "80% band: " + p10Str + "–" + p90Str + "m (lead time: approve → first green gate)"
+                });
+                if (wf.Reapproval != null && wf.Reapproval.K > 0 &&
+                    !double.IsNaN(wf.Reapproval.Rate) && !double.IsInfinity(wf.Reapproval.Rate) &&
+                    !double.IsNaN(wf.Reapproval.Ci80Lo) && !double.IsInfinity(wf.Reapproval.Ci80Lo) &&
+                    !double.IsNaN(wf.Reapproval.Ci80Hi) && !double.IsInfinity(wf.Reapproval.Ci80Hi))
+                {
+                    string pct = Math.Round(wf.Reapproval.Rate * 100.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                    string lo = Math.Round(wf.Reapproval.Ci80Lo * 100.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                    string hi = Math.Round(wf.Reapproval.Ci80Hi * 100.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                    wfBody.Children.Add(new TextBlock
+                    {
+                        FontSize = 12,
+                        Foreground = _pal.InkBody,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 2, 0, 0),
+                        Text = "Re-approval (7d): " + wf.Reapproval.X + " of " + wf.Reapproval.K + " contracts (" + pct + "%, 80% CI " + lo + "–" + hi + "%)"
+                    });
+                }
+                rows.Children.Add(new Expander
+                {
+                    Header = hdr,
+                    FontFamily = MonoFont,
+                    FontSize = 12,
+                    Foreground = _pal.InkBody,
+                    Content = wfBody
+                });
             }
             ticketStack.Children.Add(rows);
 

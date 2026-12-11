@@ -1,0 +1,195 @@
+{
+  "constants": {
+    "aborted_receipt_id": "sha256:2c216b311481d163bc4a1eb45890589f47af395b91198e276523b1f3be6c0a14",
+    "behavior": "dr2b:sha256:6bc6a15b0d3e84b2e39f068813791621c427a585d0a409ac59122b9847511584",
+    "generator_digest": "sha256:5bf92d683a7557f423c780189320f00270b2feab33011a396b0a6b78cadc2711",
+    "generator_version": "1.0.0",
+    "policy": "sha256:e546124c8dc414de8bccf2faa387e21950a51d9684c2223dccf9aef4958919f4",
+    "snapshot": "git:sha1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valid_challenge_digest": "sha256:5a663a1d325edacbd2471e51c800ed37673ecf6cd567363d5e4ad1a97c0a03cb",
+    "valid_commit_id": "sha256:7ba2a1cd91c2b68e2cdf4fc46e2a9291ec6719b43587847c24f7a34faa4f2625",
+    "valid_ledger_head": "2:sha256:ced3249de257e45528b7a9bcd1c219dfbeb5cc5224a481b5ff374465dabc8700",
+    "valid_receipt_id": "sha256:6b36e7833b5a525c00af6ed2df084507d0b295a64f2dff2eee9114f6832f7682",
+    "valid_reveal_id": "sha256:80c1ff08c692906ea1649ac179edb66ad205e8b5a7844ba8d76fcffdcd8ecd95"
+  },
+  "description": "Offline synthetic Ed25519 vectors for drift.challenge@1 (02 DARKMATTER, D528).",
+  "license": "MIT",
+  "schema": "drift.challenge-vectors/1",
+  "vectors": [
+    {
+      "commit": "fixtures/commit_valid.json",
+      "expected_generator_digest": "sha256:5bf92d683a7557f423c780189320f00270b2feab33011a396b0a6b78cadc2711",
+      "expected_generator_version": "1.0.0",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "valid_end_to_end",
+      "pinned_ledger_head": "2:sha256:ced3249de257e45528b7a9bcd1c219dfbeb5cc5224a481b5ff374465dabc8700",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": true,
+      "want_disposition": "admissible",
+      "want_status": "passed"
+    },
+    {
+      "commit": "fixtures/commit_after_reveal.json",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "commit_after_reveal",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "commit_invalid"
+    },
+    {
+      "commit": "fixtures/commit_past_round.json",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "commit_past_round",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "rejected",
+      "want_status": "commit_invalid"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_post_reveal.jsonl",
+      "name": "ledger_commit_post_reveal",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "commit_invalid"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_out_of_order.jsonl",
+      "name": "ledger_out_of_order",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "ledger_fork"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_round_mismatch.jsonl",
+      "name": "ledger_round_mismatch",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "ledger_fork"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "reveal_invalid_sig",
+      "reveal": "fixtures/reveal_tampered.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "reveal_invalid"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "beacon_unavailable",
+      "reveal": null,
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "beacon_unavailable"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "current_round": 104,
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "round_future",
+      "reveal": null,
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "round_future"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_consumed.jsonl",
+      "name": "round_consumed",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "round_consumed"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_replay.jsonl",
+      "name": "replay_double_attempt",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "replay_detected"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_abort.jsonl",
+      "name": "aborted_attempt",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "aborted"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_failed.jsonl",
+      "name": "failed_reveal_attempt",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "failed"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_fork.jsonl",
+      "name": "ledger_fork",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "ledger_fork"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "expected_generator_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "generator_drift",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "generator_drift"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_valid.jsonl",
+      "name": "authority_not_independent",
+      "reveal": "fixtures/reveal_shared_key.json",
+      "trust_root": "fixtures/trust_shared_key.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "authority_not_independent"
+    },
+    {
+      "commit": "fixtures/commit_valid.json",
+      "ledger": "fixtures/ledger_substituted.jsonl",
+      "name": "substituted_challenge_digest",
+      "reveal": "fixtures/reveal_valid.json",
+      "trust_root": "fixtures/trust_independent.signers",
+      "want_binding": false,
+      "want_disposition": "advisory",
+      "want_status": "reveal_invalid"
+    }
+  ]
+}

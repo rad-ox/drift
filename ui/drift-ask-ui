@@ -14,6 +14,7 @@ exec python3 -I - "$HERE" "$@" <<'PY'
 import fcntl
 import hashlib
 import json
+import math
 import os
 import platform
 import pwd
@@ -411,6 +412,38 @@ def parse_risk_level(val: object) -> int:
     return 0
 
 
+def parse_effort_h(val: object) -> int | float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return val if math.isfinite(val) and val >= 0 else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or s.lower() == "unknown":
+            return None
+        try:
+            f = float(s)
+        except ValueError:
+            return None
+        if not math.isfinite(f) or f < 0:
+            return None
+        return int(f) if f.is_integer() and "." not in s and "e" not in s.lower() else f
+    return None
+
+
+def normalize_deps(raw_deps: object) -> list[str] | None:
+    if not isinstance(raw_deps, list):
+        return None
+    seen: set[str] = set()
+    out: list[str] = []
+    for dep in raw_deps:
+        s = str(dep).strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
 def option_chips(opt: dict) -> list[str]:
     chips = []
     eff = opt.get("effort_h")
@@ -430,7 +463,9 @@ def option_chips(opt: dict) -> list[str]:
     for key in ("leverage", "confidence", "complexity"):
         if opt.get(key) in ("1/4", "2/4", "3/4", "4/4"):
             chips.append(f"{key} {opt[key]}")
-    chips.extend(f"dependency {dep}" for dep in opt.get("deps") or [])
+    deps = normalize_deps(opt.get("deps"))
+    if deps:
+        chips.extend(f"dependency {dep}" for dep in deps)
     return chips
 
 
@@ -617,9 +652,12 @@ def extract_toml_decision_why(area: Path, rel_file: str) -> dict[str, str]:
             if isinstance(sec, dict):
                 for k, v in sec.items():
                     if isinstance(v, dict):
-                        w = str(v.get("why") or v.get("note") or "").strip()
+                        if sec_name == "decisions":
+                            w = str(v.get("why") or "").strip()
+                        else:
+                            w = str(v.get("why") or v.get("note") or "").strip()
                         if w:
-                            out[str(k)] = w
+                            out[f"{sec_name}:{k}"] = w
     except Exception:
         pass
     return out
@@ -835,13 +873,15 @@ def build_ui_request(
             rec_basis = str(raw_c["recommendation"].get("basis") or "")
         if cfile not in why_cache:
             why_cache[cfile] = extract_toml_decision_why(area, cfile)
-        why_txt = str(raw_c.get("why") or why_cache[cfile].get(card_id) or "").strip()
+        why_section = "open" if kind_override == "question" else "decisions"
+        why_txt = str(raw_c.get("why") or why_cache[cfile].get(f"{why_section}:{card_id}") or "").strip()
         lead_id = proposed_pick or rec
         raw_opts = list(raw_c.get("options") or [])
         raw_opts.sort(key=lambda item: (0 if str(item.get("id") or "") == lead_id else 1, str(item.get("id") or "")))
         opts = []
         for o in raw_opts:
             eff_raw = o.get("effort_h")
+            eff_num = parse_effort_h(eff_raw)
             eff_txt = f"~{eff_raw}h" if eff_raw not in (None, "", "unknown") else ""
             undo_raw = o.get("undo")
             undo_txt = str(undo_raw) if undo_raw not in (None, "", "unknown") else ""
@@ -852,6 +892,8 @@ def build_ui_request(
                 "summary": option_summary_line(o),
                 "chips": option_chips(o),
                 "effort": eff_txt,
+                "effort_h": eff_num,
+                "deps": normalize_deps(o.get("deps")),
                 "risk_level": parse_risk_level(o.get("risk")),
                 "undo": undo_txt,
                 "dominated_by": dom_by,
@@ -864,6 +906,7 @@ def build_ui_request(
             "card_id": card_id,
             "ask": str(raw_c.get("ask") or ""),
             "why": why_txt,
+            "evidence": str(raw_c.get("evidence") or "").strip().lower(),
             "cases": [str(x) for x in (raw_c.get("cases") or [])],
             "owner": str(raw_c.get("owner") or "unknown"),
             "disposition": str(raw_c.get("disposition") or ""),
@@ -953,8 +996,209 @@ def build_ui_request(
         "target_items": target_items,
         "claim_limits": claim_limits,
         "cards": cards,
+        "glance_card": {
+            "obligations": {
+                "targets": n_targs,
+                "cases_active": sum(int(p.get("active_cases_count") or 0) for p in contract_panels),
+                "cases_added": sum(int(p.get("added_cases_count") or 0) for p in contract_panels),
+                "cases_changed": sum(
+                    sum(1 for cr in (p.get("cases") or []) if cr.get("badge") not in ("ACTIVE", "ADDED", "REMOVED", "WAIVED", "DEFERRED"))
+                    for p in contract_panels
+                ),
+                "cases_removed": removed_total,
+                "invariants": sum(int(p.get("invariants_count") or 0) for p in contract_panels),
+                "budgets": sum(int(p.get("budgets_count") or 0) for p in contract_panels),
+                "formal": sum(int(p.get("formal_count") or 0) for p in contract_panels),
+                "relaxed": coarsened_total,
+            },
+            "effects": {
+                "writes": sorted({w for p in contract_panels for w in (p.get("writes") or [])}),
+                "reads": sorted({r for p in contract_panels for r in (p.get("reads") or [])}),
+                "indirect": sorted({
+                    str((c.get("scope_summary") or {}).get("indirect") or "none")
+                    for c in contracts
+                    if str((c.get("scope_summary") or {}).get("indirect") or "none") not in ("", "none")
+                }),
+                "impacts": sorted(impacts_all),
+            },
+            "uncertainty": {
+                "deferred_or_waived": sum(
+                    sum(1 for cr in (p.get("cases") or []) if cr.get("badge") in ("DEFERRED", "WAIVED"))
+                    for p in contract_panels
+                ),
+                "open_questions": len(approval_questions),
+                "non_observed_decisions": sum(
+                    1 for c in cards if c.get("card_kind") != "question" and c.get("evidence") not in ("", "observed")
+                ),
+                "claim_limits": claim_limits,
+            },
+            "choices": {
+                "total_cards": len(cards),
+                "open_cards": len(approval_decisions) + len(approval_questions),
+                "proposed_cards": sum(1 for c in cards if c.get("card_kind") == "proposed_choice"),
+                "execution_settled": len(exec_choices),
+            },
+            "diff_anchor": {
+                "review_ref": review_ref,
+                "diff_command": (
+                    "git diff HEAD -- " + " ".join(shlex.quote(t["path"]) for t in target_items)
+                    if target_items else ""
+                ),
+                "targets": target_items,
+            },
+        },
     }
     return env, cur_hashes
+
+
+def load_passkey_config(ui_cfg: dict) -> dict:
+    raw = ui_cfg.get("passkey") if isinstance(ui_cfg.get("passkey"), dict) else {}
+    enabled = bool(raw.get("enabled", False))
+    required = bool(raw.get("required", False))
+    if not enabled:
+        return {"enabled": False, "required": False}
+    creds_path = str(raw.get("credentials_file") or "").strip()
+    rp_id = str(raw.get("rp_id") or "127.0.0.1").strip() or "127.0.0.1"
+    origin = str(raw.get("origin") or "").strip()
+    ttl_s = int(raw.get("ttl_s") or 120)
+    nonce_ledger = str(raw.get("nonce_ledger") or "").strip()
+    receipt_dir = str(raw.get("receipt_dir") or "").strip()
+    allow_creds: list[str] = []
+    if creds_path:
+        cp = Path(creds_path)
+        if cp.is_file() and not cp.is_symlink():
+            try:
+                cdoc = json.loads(cp.read_text(encoding="utf-8"))
+                for item in (cdoc.get("credentials") or []):
+                    if isinstance(item, dict) and item.get("credential_id"):
+                        allow_creds.append(str(item["credential_id"]))
+            except Exception:
+                pass
+    return {
+        "enabled": True,
+        "required": required,
+        "credentials_file": creds_path,
+        "rp_id": rp_id,
+        "origin": origin,
+        "ttl_s": max(10, min(ttl_s, 900)),
+        "nonce_ledger": nonce_ledger,
+        "receipt_dir": receipt_dir,
+        "allow_credentials": allow_creds,
+    }
+
+
+def load_predict_config(ui_cfg: dict) -> dict:
+    raw = ui_cfg.get("predict") if isinstance(ui_cfg.get("predict"), dict) else {}
+    enabled = bool(raw.get("enabled", False))
+    if not enabled:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "receipt_file": str(raw.get("receipt_file") or "").strip(),
+        "record_file": str(raw.get("record_file") or "").strip(),
+        "draft_dir": str(raw.get("draft_dir") or "").strip(),
+    }
+
+
+def load_webauthn_verifier(here: Path, mod_name: str = "drift_webauthn"):
+    import importlib.util
+    fn = f"{mod_name}.py"
+    for cand in (
+        here.parent / "verifier" / fn,
+        here.parent.parent / "scripts" / fn,
+        Path.home() / ".local" / "share" / "drift" / "verifier" / fn,
+    ):
+        if cand.is_file() and not cand.is_symlink():
+            if str(cand.parent) not in sys.path:
+                sys.path.insert(0, str(cand.parent))
+            spec = importlib.util.spec_from_file_location(mod_name, str(cand))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _is_finite_num(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def compute_wave_forecast(drift_bin: str, area: Path, caps: set[str], edition: str, targets_count: int) -> dict | None:
+    try:
+        if "fleet_analytics" not in caps and edition != "enterprise":
+            return None
+        if not ((area / ".drift-work" / "ops.jsonl").is_file() or (area / ".drift-work" / "ops.d").is_dir()):
+            return None
+        env = dict(os.environ)
+        env["DRIFT_NO_OPS_LOG"] = "1"
+        env["DRIFT_NO_CACHE"] = "1"
+        proc = subprocess.run(
+            [drift_bin, "stats", ".drift/contracts", "--calibrate", "--json"],
+            cwd=str(area),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        doc = json.loads(proc.stdout)
+        cal = doc.get("calibration")
+        if not isinstance(cal, dict):
+            return None
+        sg = cal.get("self_gate")
+        lt = cal.get("lead_time")
+        if not isinstance(sg, dict) or sg.get("promotion_status") != "calibrated":
+            return None
+        if not isinstance(lt, dict) or lt.get("identified") is not True:
+            return None
+        m10, m50, m90 = lt.get("m_p10"), lt.get("m_p50"), lt.get("m_p90")
+        if not (_is_finite_num(m10) and _is_finite_num(m50) and _is_finite_num(m90)):
+            return None
+        if float(m10) < 0 or float(m50) < 0 or float(m90) < 0:
+            return None
+        n_c = max(1, int(targets_count))
+        csrcs = lt.get("cohort_sources") if isinstance(lt.get("cohort_sources"), dict) else {}
+        w_cnt = int(csrcs.get("wave_id") or 0)
+        p_cnt = int(csrcs.get("proxy_approve_second") or 0)
+        if w_cnt > 0 and p_cnt == 0:
+            cohort_src = "wave_id"
+        elif p_cnt > 0 and w_cnt == 0:
+            cohort_src = "proxy_approve_second"
+        elif w_cnt > 0 and p_cnt > 0:
+            cohort_src = "mixed"
+        else:
+            cohort_src = "unknown"
+        wf = {
+            "n_contracts": n_c,
+            "m_p10": round(float(m10), 1),
+            "m_p50": round(float(m50), 1),
+            "m_p90": round(float(m90), 1),
+            "pred_p10": int(round(n_c * float(m10))),
+            "pred_p50": int(round(n_c * float(m50))),
+            "pred_p90": int(round(n_c * float(m90))),
+            "waves_complete": int(cal.get("waves_complete") or 0),
+            "waves_censored": int(cal.get("waves_censored") or 0),
+            "horizon_s": int(cal.get("horizon_s") or 604800),
+            "cohort_source": cohort_src,
+        }
+        rework = cal.get("rework")
+        if isinstance(rework, dict):
+            reapp = rework.get("reapproval_by_H")
+            if isinstance(reapp, dict) and reapp.get("disclosed") is True:
+                rx, rk = reapp.get("x"), reapp.get("k")
+                rr, rlo, rhi = reapp.get("rate"), reapp.get("ci80_lo"), reapp.get("ci80_hi")
+                if (_is_finite_num(rx) and _is_finite_num(rk) and int(rk) > 0
+                        and _is_finite_num(rr) and _is_finite_num(rlo) and _is_finite_num(rhi)):
+                    wf["reapproval"] = {
+                        "x": int(rx),
+                        "k": int(rk),
+                        "rate": float(rr),
+                        "ci80_lo": float(rlo),
+                        "ci80_hi": float(rhi),
+                    }
+        return wf
+    except Exception:
+        return None
 
 
 def load_surface_descriptor(ui_cfg: dict, backend_kind: str) -> dict:
@@ -1203,6 +1447,7 @@ def main() -> int:
     edition = str(ver_doc.get("effective_edition") or ver_doc.get("edition") or "free")
     if os.environ.get("DRIFT_EDITION") == "free":
         caps.discard("incremental_baseline")
+        caps.discard("fleet_analytics")
         edition = "free"
 
     help_proc = subprocess.run([drift_bin, "help", "--json"], cwd=str(area), capture_output=True, text=True)
@@ -1261,11 +1506,35 @@ def main() -> int:
             print(f"Next command: {next_cmd}", file=sys.stderr)
         return 10
 
+    passkey_cfg = load_passkey_config(ui_cfg)
+
+    def block_stepup(reason: str) -> int:
+        print(json.dumps({
+            "approval_writes": 0,
+            "reason": reason,
+            "request_id": attempt_id,
+            "review_ref": rev_ref,
+            "schema": "drift.ui-result/1",
+            "status": "step_up_unavailable",
+        }, sort_keys=True))
+        return 1
+
+    if passkey_cfg["enabled"] and "incremental_baseline" not in caps:
+        if passkey_cfg["required"]:
+            return block_stepup("passkey_requires_pro")
+        passkey_cfg = {"enabled": False, "required": False}
+
     if os.environ.get("DRIFT_UI", "").strip().lower() in ("off", "0", "false", "none"):
+        if passkey_cfg["enabled"] and passkey_cfg["required"]:
+            return block_stepup("passkey_blocked_ui_disabled_env")
         return fallback_out("ui_disabled_env")
     if load_repo_downgrade_off(area):
+        if passkey_cfg["enabled"] and passkey_cfg["required"]:
+            return block_stepup("passkey_blocked_ui_disabled_repo")
         return fallback_out("ui_disabled_repo")
     if mode in ("", "off", "none"):
+        if passkey_cfg["enabled"] and passkey_cfg["required"]:
+            return block_stepup("passkey_blocked_ui_disabled")
         return fallback_out("ui_disabled")
 
     if str(report.get("next_actor") or "") != "user":
@@ -1311,6 +1580,9 @@ def main() -> int:
 
     cap_file = os.environ.get("DRIFT_UI_CAPTURE_FILE", "").strip()
     backend_kind, backend_target, backend_reason = ("capture", "", "capture") if cap_file else resolve_backend(here, mode, ui_cfg)
+    if passkey_cfg["enabled"] and passkey_cfg["required"] and backend_kind not in ("web-deck", "custom", "capture"):
+        sentinel_file.unlink(missing_ok=True)
+        return block_stepup("surface_unsupported_for_passkey")
     if not cap_file and not backend_kind:
         sentinel_file.unlink(missing_ok=True)
         return fallback_out(backend_reason)
@@ -1324,6 +1596,9 @@ def main() -> int:
 
     ws_meta = resolve_workspace_identity(area)
     surface = load_surface_descriptor(ui_cfg, backend_kind)
+    if passkey_cfg["enabled"] and passkey_cfg["required"] and int(surface.get("tier", 0)) < 2:
+        sentinel_file.unlink(missing_ok=True)
+        return block_stepup("surface_tier_below_2_for_passkey")
     use_v2 = "drift.ui-request/2" in surface["protocols"]
 
     base_req, cur_hashes = build_ui_request(
@@ -1342,6 +1617,40 @@ def main() -> int:
         sentinel_for_req,
         prev_hashes,
     )
+    wave_forecast = compute_wave_forecast(drift_bin, area, caps, edition, int(base_req.get("targets_count") or 1))
+    if wave_forecast is not None:
+        base_req["wave_forecast"] = wave_forecast
+    if passkey_cfg["enabled"]:
+        base_req["passkey"] = {
+            "enabled": True,
+            "required": passkey_cfg["required"],
+            "rp_id": passkey_cfg["rp_id"],
+            "ttl_s": passkey_cfg["ttl_s"],
+            "allow_credentials": passkey_cfg["allow_credentials"],
+        }
+    predict_cfg = load_predict_config(ui_cfg)
+    predict_mod = None
+    predict_prompt = None
+    predict_reveal = None
+    if predict_cfg["enabled"] and "incremental_baseline" in caps:
+        predict_mod = load_webauthn_verifier(here, "drift_predict")
+        if predict_mod is not None:
+            rec_p = Path(predict_cfg["receipt_file"]) if predict_cfg["receipt_file"] else None
+            nrec_p = Path(predict_cfg["record_file"]) if predict_cfg["record_file"] else None
+            try:
+                predict_prompt, predict_reveal = predict_mod.build_predict_session(
+                    review_ref=rev_ref,
+                    target_items=base_req.get("target_items") or [],
+                    cards=base_req.get("cards") or [],
+                    receipt_path=rec_p,
+                    record_path=nrec_p,
+                )
+                base_req["predict_prompt"] = predict_prompt
+                if backend_kind == "web-deck":
+                    base_req["_predict_sealed"] = predict_reveal
+            except Exception as exc:
+                sentinel_file.unlink(missing_ok=True)
+                fail(f"invalid [ui.predict] receipt or record: {exc}", 2)
     decision_packet = None
     packet_ref = ""
     if use_v2:
@@ -1359,8 +1668,9 @@ def main() -> int:
 
     if cap_file:
         sentinel_file.unlink(missing_ok=True)
+        pub_cap = {k: v for k, v in ui_req.items() if k != "_predict_sealed"}
         with open(cap_file, "a", encoding="utf-8") as cf:
-            cf.write(json.dumps(ui_req, sort_keys=True) + "\n")
+            cf.write(json.dumps(pub_cap, sort_keys=True) + "\n")
         print(json.dumps({"approval_writes": 0, "request_id": attempt_id, "schema": "drift.ui-result/1", "status": "captured"}, sort_keys=True))
         return 0
 
@@ -1433,6 +1743,46 @@ def main() -> int:
             )
         )
         return 1
+
+    if act == "predict_draft":
+        if predict_mod is None or predict_prompt is None or predict_reveal is None:
+            fail("predict_draft action requires active [ui.predict] Pro session", 2)
+        pr_in = gesture.get("predict_result") if isinstance(gesture.get("predict_result"), dict) else {}
+        choice_id = str(pr_in.get("prediction") or gesture.get("predict_choice_id") or "").strip()
+        p_note = str(pr_in.get("note") or gesture.get("note") or "").strip()
+        try:
+            verified_p = predict_mod.answer_prediction(predict_prompt, predict_reveal, choice_id=choice_id, note=p_note)
+        except Exception as exc:
+            fail(f"invalid predict_draft answer: {exc}", 2)
+        draft_obj = verified_p.get("draft")
+        if not isinstance(draft_obj, dict):
+            fail("predict_draft requires a concrete discriminating prediction choice", 2)
+        out_dir = Path(predict_cfg["draft_dir"]) if predict_cfg["draft_dir"] else (rt / "predict-drafts")
+        try:
+            j_path, t_path = predict_mod.write_draft_proposal(draft_obj, out_dir)
+        except Exception as exc:
+            fail(f"refused predict draft export: {exc}", 2)
+        state_file.write_text("predict_draft_exported\n", encoding="utf-8")
+        print(
+            json.dumps(
+                {
+                    "alignment": verified_p["alignment"],
+                    "approval_writes": 0,
+                    "draft_file": str(j_path),
+                    "draft_toml_file": str(t_path),
+                    "emitted_events": False,
+                    "handoff_skill": "drift",
+                    "mutated_contracts": False,
+                    "prediction": verified_p["prediction"],
+                    "request_id": attempt_id,
+                    "review_ref": rev_ref,
+                    "schema": "drift.ui-result/1",
+                    "status": "predict_draft_exported",
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
 
     if act == "amend":
         prior_cards_file.write_text(json.dumps(cur_hashes, sort_keys=True), encoding="utf-8")
@@ -1521,6 +1871,57 @@ def main() -> int:
                 selected_group_objs.append(gobj)
 
     targets = [str(t.get("path")) for t in (snap.get("targets") or []) if t.get("path")]
+    verified_webauthn_rec = None
+    if passkey_cfg["enabled"]:
+        pk_ass = gesture.get("passkey_assertion")
+        pk_chg = gesture.get("passkey_challenge")
+        if pk_ass is None and pk_chg is None:
+            if passkey_cfg["required"]:
+                return reject_zero_writes("webauthn.assertion_required")
+        elif not (isinstance(pk_ass, dict) and isinstance(pk_chg, dict)):
+            return reject_zero_writes("webauthn.assertion_incomplete")
+        else:
+            wa_mod = load_webauthn_verifier(here)
+            creds_p = Path(passkey_cfg["credentials_file"]) if passkey_cfg["credentials_file"] else None
+            if wa_mod is None or creds_p is None or not creds_p.is_file() or creds_p.is_symlink():
+                return reject_zero_writes("webauthn.verifier_or_credentials_unavailable")
+            creds_doc = json.loads(creds_p.read_text(encoding="utf-8"))
+            nl_p = Path(passkey_cfg["nonce_ledger"]) if passkey_cfg["nonce_ledger"] else (rt / "webauthn-nonces.jsonl")
+            dec_dig = wa_mod.decisions_shown_digest(base_req.get("cards") or [], gesture.get("selections") or [])
+            exp_origin = str(passkey_cfg.get("origin") or "")
+            if backend_kind == "web-deck" and not exp_origin:
+                chg_origin = str(pk_chg.get("origin") or "")
+                if not chg_origin.startswith("http://127.0.0.1:"):
+                    return reject_zero_writes("webauthn.origin_mismatch")
+            wa_ok, wa_reason, wa_rec = wa_mod.verify_stepup_assertion(
+                challenge_payload=pk_chg,
+                assertion=pk_ass,
+                credentials_doc=creds_doc,
+                nonce_ledger=nl_p,
+                expected_request_id=attempt_id,
+                expected_review_ref=rev_ref,
+                expected_packet_ref=packet_ref if use_v2 else "",
+                expected_targets=base_req.get("target_items") or [],
+                expected_groups=confirmed_groups,
+                expected_decisions_digest=dec_dig,
+                expected_owner=effective_owner,
+                expected_rp_id=passkey_cfg["rp_id"],
+                expected_origin=exp_origin,
+            )
+            if not wa_ok or wa_rec is None:
+                return reject_zero_writes(wa_reason or "webauthn.verification_failed")
+            verified_webauthn_rec = wa_rec
+
+    def persist_webauthn_receipt() -> str:
+        if verified_webauthn_rec is None:
+            return ""
+        rec_dir = Path(passkey_cfg["receipt_dir"]) if passkey_cfg["receipt_dir"] else (rt / "webauthn-receipts")
+        rec_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        rec_file = rec_dir / f"{rev_ref.split(':', 1)[-1][:16]}-{attempt_id[:12]}.webauthn.json"
+        fd_w = os.open(str(rec_file), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd_w, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(verified_webauthn_rec, indent=2, sort_keys=True) + "\n")
+        return str(rec_file)
     area_lock = rt / f"area-{area_short}.lock"
     with open(area_lock, "w", encoding="utf-8") as alk:
         fcntl.flock(alk.fileno(), fcntl.LOCK_EX)
@@ -1566,22 +1967,21 @@ def main() -> int:
                 if not owner:
                     save_local_ui_fields({"owner": effective_owner})
                 state_file.write_text("committed\n", encoding="utf-8")
-                print(
-                    json.dumps(
-                        {
-                            "approval_writes": newly_approved if newly_approved > 0 else len(partial_targets),
-                            "confirmed_groups": confirmed_groups,
-                            "owner": effective_owner,
-                            "packet_ref": packet_ref,
-                            "request_id": attempt_id,
-                            "review_ref": rev_ref,
-                            "schema": "drift.ui-result/1",
-                            "status": "approved",
-                            "targets_state": targets_state,
-                        },
-                        sort_keys=True,
-                    )
-                )
+                webauthn_receipt_path = persist_webauthn_receipt()
+                res_pg = {
+                    "approval_writes": newly_approved if newly_approved > 0 else len(partial_targets),
+                    "confirmed_groups": confirmed_groups,
+                    "owner": effective_owner,
+                    "packet_ref": packet_ref,
+                    "request_id": attempt_id,
+                    "review_ref": rev_ref,
+                    "schema": "drift.ui-result/1",
+                    "status": "approved",
+                    "targets_state": targets_state,
+                }
+                if webauthn_receipt_path:
+                    res_pg["webauthn_receipt"] = webauthn_receipt_path
+                print(json.dumps(res_pg, sort_keys=True))
                 return 0
             state_file.write_text("rejected\n", encoding="utf-8")
             print(
@@ -1621,20 +2021,19 @@ def main() -> int:
             if sig_ok and appr_proc.returncode == 0:
                 state_file.write_text("committed\n", encoding="utf-8")
                 prior_cards_file.unlink(missing_ok=True)
-                print(
-                    json.dumps(
-                        {
-                            "approval_writes": newly_approved if newly_approved > 0 else total_current,
-                            "owner": effective_owner,
-                            "request_id": attempt_id,
-                            "review_ref": rev_ref,
-                            "schema": "drift.ui-result/1",
-                            "status": "approved",
-                            "targets_state": targets_state,
-                        },
-                        sort_keys=True,
-                    )
-                )
+                webauthn_receipt_path = persist_webauthn_receipt()
+                res_payload = {
+                    "approval_writes": newly_approved if newly_approved > 0 else total_current,
+                    "owner": effective_owner,
+                    "request_id": attempt_id,
+                    "review_ref": rev_ref,
+                    "schema": "drift.ui-result/1",
+                    "status": "approved",
+                    "targets_state": targets_state,
+                }
+                if webauthn_receipt_path:
+                    res_payload["webauthn_receipt"] = webauthn_receipt_path
+                print(json.dumps(res_payload, sort_keys=True))
                 return 0
             state_file.write_text("committed_unsigned\n", encoding="utf-8")
             print(

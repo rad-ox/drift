@@ -57,6 +57,8 @@ python3 verifier/drift_verify.py --certificates .drift-work/certs.json
 
 ## 3. Multi-Source Scaffolding, 3-Way Merge & Semantic Baseline Review (`Pro`)
 
+In DRIFT Assurance (`rad-ox/drift`), `--openapi` drafts schema `0.3` contracts for owner approval. It does not passively monitor API drift like Pact's Drift ([provider API drift checker, May 22, 2026](https://docs.pact.io/blog/2026/05/22/pact-open-source-update-may-2026)).
+
 ```bash
 # Scaffold profiles and contracts from OpenAPI 3.x (incl. 3.2 QUERY), AsyncAPI, or recorded traces
 drift new .drift/profiles/items-api@1.toml --openapi openapi.json

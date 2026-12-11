@@ -186,6 +186,10 @@ jobs:
           assert gone['ok'] is False and gone['gone'] == 1 and gone['reasons'] == ['proof.not_green'], gone
           PY
 
+      - name: Verify Exported GitHub Action Runtime & Security Guards (Pre-Merge)
+        run: |
+          python3 -B .github/scripts/public_action_runtime_test.py
+
       - name: Verify Release Package, Live HTTP Service, JVM/JS/Py Bridges, Concurrency & Open Verifier
         if: ${{ github.event_name != 'pull_request' }}
         run: |

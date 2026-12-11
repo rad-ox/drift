@@ -1,0 +1,41 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.gate@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for a DRIFT gate verdict.",
+  "properties": {
+    "native": {
+      "contains": {
+        "properties": { "role": { "const": "verdict" } },
+        "required": ["role"]
+      }
+    },
+    "profile": { "const": "drift.gate@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "assurance": {
+          "pattern": "^dr2a:sha256:[0-9a-f]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "behavior": {
+          "pattern": "^dr2b:sha256:[0-9a-f]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "gate": { "enum": ["green", "not_green"] },
+        "proof": { "enum": ["missing", "red", "bound", "verified", "killed"] },
+        "requirement": {
+          "pattern": "^dr2[br]:sha256:[0-9a-f]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "scope_restricted": { "type": "boolean" },
+        "unverified_surface": { "$ref": "envelope.schema.json#/$defs/strings" },
+        "waivers": { "$ref": "envelope.schema.json#/$defs/strings" },
+        "warnings": { "$ref": "envelope.schema.json#/$defs/strings" }
+      },
+      "required": ["gate", "proof", "behavior", "assurance", "requirement"],
+      "type": "object"
+    }
+  },
+  "title": "DRIFT gate evidence"
+}

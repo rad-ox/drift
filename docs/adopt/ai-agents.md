@@ -1,14 +1,16 @@
 # AI Coding Agents, Lifecycle Hooks & Desktop Approval UI
 
-> **Tier:** Free (Core skill, native `drift hook`, `drift-ask-ui` Observatory Deck) · Pro/Enterprise (Expanded skills, recall orientation, uncontracted-change Stop checks)
+> **Tier:** Free (Contract and review skills, native `drift hook`, `drift-ask-ui` Observatory Deck) · Pro/Enterprise (Fleet and recall skills, uncontracted-change Stop checks)
 
 DRIFT is built for **Agentic Specification-Driven Development**: agents draft and verify slice contracts, while the human owner approves behavioural intent before implementation starts.
 
 ---
 
-## 1. Agent Skill (`skill/drift/SKILL.md`)
+## 1. Agent Skills
 
-Installing DRIFT deploys the skill into `~/.copilot/skills/` (and `~/.agents/skills/` when present or with `--hooks`) for **GitHub Copilot CLI**, **Claude Code**, **OpenAI Codex CLI**, **Cursor**, **Gemini CLI**, and **Pi**.
+Installing DRIFT deploys the bundled skills into `~/.copilot/skills/` and into detected `~/.agents/skills/` and `~/.claude/skills/` locations. Free ships `skill/drift/` for drafting and proving contracts and `skill/drift-review/` for owner review and approval. The public GitHub repository also mirrors both under `skills/` for `npx skills add rad-ox/drift`.
+
+Pro and Enterprise ship all four canonical workflow skills: `drift`, `drift-review`, `drift-fleet` for coordinating multiple slices, and `drift-recall` for retrieving context. Pro adds the explicit compatibility alias `drift-pro`; Enterprise includes both `drift-pro` and `drift-enterprise`. Aliases route to the canonical workflows and do not duplicate their references.
 
 When you ask an agent *"Add `POST /items` with DRIFT"*, the workflow enforces four boundaries:
 

@@ -38,6 +38,8 @@ DRIFT's protocol is intentionally public and deterministic. Security against an 
 
 Close those gaps with independent golden preimages and known-answer vectors across distinct inputs, golden outputs computed without shared implementation helpers, and negative trust-root checks that show caller input cannot select signing/auth keys. Keep those oracles and trust roots outside the patch author's write perimeter. Use black-box process-boundary observers such as `verifier/drift_blackbox_observer.py` with independent expectations, adversarial review of key provenance and shared helpers, and independent code-level mutation to check that the tests reject those implementation shortcuts. Neither isolation nor a process boundary supplies a missing oracle by itself.
 
+In the sealed joint **Cohort A V2** record, DRIFT and Countergreen (`0bb617a`) each caught **0/2** false greens; Countergreen had `0/22` false defects and `16/16` V==MIT parity and acceptance. The historical Gate 0A verdict remains **FAIL**. **Separate offline controls:** Cohort B caught `12/12` test-erosion fixtures; Cohort C had `0/12` false reds. **Distinct successor holdout:** Countergreen (`aacc251`) caught **14/16** false greens on four disjoint repositories, a directional `+18.8 pp` vs B3 (`p=0.125`), with single-operator adjudication (not strongly independent). Neither result changes DRIFT's Residual B boundary, waives independent acceptance, or waives M4 external validation. Countergreen S5 remains frozen pending prospective external Gate 0B/S4.
+
 See **[Anti-False-Green Red-Team Benchmark & Differential Fuzzing](docs/redteam-benchmark.md)** for 27 scenarios (19 attacks `A01`–`A19` and 8 positive controls `P01`–`P08`) across 7 configurations: `baseline-unit-tests`, `isolated-unit-tests-no-drift`, `drift-free-verified`, `drift-free-strict-when`, `drift-free-hardened`, `drift-enterprise-hardened`, and `drift-isolated-ci`. The benchmark separates gate verdicts from independent acceptance rejections for `A16`–`A19`.
 
 ---
@@ -71,6 +73,8 @@ In our public CI ([`.github/workflows/verify.yml`](.github/workflows/verify.yml)
 ---
 
 ## 3. Proof Protocol (`0.3` Dual Seals)
+
+For the standalone MIT wire specification and portable bridge/oracle conformance vectors, see [Wire Protocol 0.3 & Conformance Vectors](docs/wire-protocol-0.3.md).
 
 ### 3.1 Domain-Separated Identities & Canonical JSON
 

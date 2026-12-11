@@ -54,6 +54,9 @@ function Read-UiConfig {
         quiet_arm_ms = 300
         timeout_s = 0
         renderer = ''
+        passkey_enabled = $false
+        passkey_required = $false
+        predict_enabled = $false
         path = $cfgFile
     }
     if (-not (Test-Path -LiteralPath $cfgFile -PathType Leaf)) { return $res }
@@ -62,6 +65,22 @@ function Read-UiConfig {
         $ln = $rawLn.Trim()
         if (-not $ln -or $ln.StartsWith('#')) { continue }
         if ($ln -match '^\[([^\]]+)\]$') { $sec = $Matches[1].Trim(); continue }
+        if ($sec -eq 'ui.passkey') {
+            if ($ln -match '^([A-Za-z0-9_]+)\s*=\s*(.+)$') {
+                $pk = $Matches[1].Trim()
+                $pv = (($Matches[2] -split '#', 2)[0]).Trim().ToLowerInvariant()
+                if ($pk -eq 'enabled') { $res.passkey_enabled = ($pv -eq 'true') }
+                elseif ($pk -eq 'required') { $res.passkey_required = ($pv -eq 'true') }
+            }
+            continue
+        }
+        if ($sec -eq 'ui.predict') {
+            if ($ln -match '^enabled\s*=\s*(.+)$') {
+                $pv = (($Matches[1] -split '#', 2)[0]).Trim().ToLowerInvariant()
+                $res.predict_enabled = ($pv -eq 'true')
+            }
+            continue
+        }
         if ($sec -ne 'ui') { continue }
         if ($ln -match '^([A-Za-z0-9_]+)\s*=\s*(.+)$') {
             $k = $Matches[1].Trim()
@@ -424,6 +443,19 @@ function Invoke-Fallback([string]$Reason) {
     exit 10
 }
 
+if ($cfg.passkey_enabled -and $cfg.passkey_required) {
+    $pkReason = if ($caps -notcontains 'incremental_baseline') { 'passkey_requires_pro' } else { 'surface_unsupported_for_passkey' }
+    Write-Output (@{
+        approval_writes = 0
+        reason = $pkReason
+        request_id = $attemptId
+        review_ref = $revRef
+        schema = 'drift.ui-result/1'
+        status = 'step_up_unavailable'
+    } | ConvertTo-Json -Compress)
+    exit 1
+}
+
 if ($env:DRIFT_UI -and $env:DRIFT_UI.Trim().ToLowerInvariant() -in @('off', '0', 'false', 'none')) { Invoke-Fallback 'ui_disabled_env' }
 if (Test-RepoDowngradeOff $area) { Invoke-Fallback 'ui_disabled_repo' }
 if ($cfg.mode -in @('', 'off', 'none')) { Invoke-Fallback 'ui_disabled' }
@@ -463,14 +495,53 @@ Write-Utf8NoBom $sentinelFile "$PID`n"
 Write-Utf8NoBom $snapFile $revRaw
 
 $cards = New-Object System.Collections.Generic.List[object]
+function Parse-EffortHours($val) {
+    if ($null -eq $val -or ($val -is [bool])) { return $null }
+    if ($val -is [int] -or $val -is [long] -or $val -is [double] -or $val -is [decimal]) {
+        $d = [double]$val
+        if (-not [double]::IsNaN($d) -and -not [double]::IsInfinity($d) -and $d -ge 0) {
+            if (($val -is [int] -or $val -is [long]) -or ($d -eq [Math]::Floor($d) -and $d -le [int]::MaxValue -and $d -eq 0)) {
+                return [double]$d
+            }
+            return $d
+        }
+        return $null
+    }
+    $s = ([string]$val).Trim()
+    if (-not $s -or $s.ToLowerInvariant() -eq 'unknown') { return $null }
+    $parsed = 0.0
+    if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+        if (-not [double]::IsNaN($parsed) -and -not [double]::IsInfinity($parsed) -and $parsed -ge 0) {
+            return $parsed
+        }
+    }
+    return $null
+}
+
+function Normalize-DepsList($optObj) {
+    if ($null -eq $optObj -or -not $optObj.PSObject.Properties['deps']) { return $null }
+    $raw = $optObj.deps
+    if ($null -eq $raw -or ($raw -is [string]) -or -not ($raw -is [System.Collections.IEnumerable])) { return $null }
+    $seen = New-Object System.Collections.Generic.HashSet[string]
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($d in $raw) {
+        if ($null -eq $d) { continue }
+        $s = ([string]$d).Trim()
+        if ($s -and $seen.Add($s)) { $out.Add($s) }
+    }
+    return ,$out
+}
+
 function Build-OptionList($opts) {
     $outOpts = New-Object System.Collections.Generic.List[object]
     foreach ($o in @($opts)) {
         if (-not $o) { continue }
         $rl = 0
         if ($o.PSObject.Properties['risk'] -and ([string]$o.risk) -match '^(\d+)/') { $rl = [int]$Matches[1] }
-        $eff = if ($o.PSObject.Properties['effort_h'] -and $null -ne $o.effort_h) { "~$($o.effort_h)h" } else { '' }
-        $un = if ($o.PSObject.Properties['undo'] -and $o.undo) { [string]$o.undo } else { '' }
+        $effRaw = if ($o.PSObject.Properties['effort_h']) { $o.effort_h } else { $null }
+        $effNum = Parse-EffortHours $effRaw
+        $eff = if ($null -ne $effRaw -and [string]$effRaw -ne '' -and [string]$effRaw -ne 'unknown') { "~$($effRaw)h" } else { '' }
+        $un = if ($o.PSObject.Properties['undo'] -and $o.undo -and [string]$o.undo -ne 'unknown') { [string]$o.undo } else { '' }
         $chips = New-Object System.Collections.Generic.List[string]
         if ($eff) { $chips.Add($eff) }
         if ($rl -gt 0) { $chips.Add("risk $rl/4") }
@@ -483,8 +554,10 @@ function Build-OptionList($opts) {
             $prop = $o.PSObject.Properties[$key]
             if ($prop -and [string]$prop.Value -match '^[1-4]/4$') { $chips.Add("$key $($prop.Value)") }
         }
-        $deps = $o.PSObject.Properties['deps']
-        if ($deps) { foreach ($dep in $deps.Value) { $chips.Add("dependency $dep") } }
+        $normDeps = Normalize-DepsList $o
+        if ($null -ne $normDeps) {
+            foreach ($dep in $normDeps) { $chips.Add("dependency $dep") }
+        }
         $domProp = $o.PSObject.Properties['dominated_by']
         $domBy = if ($domProp -and $domProp.Value) { @($domProp.Value | ForEach-Object { [string]$_ } | Where-Object { $_ }) } else { @() }
         $outOpts.Add(@{
@@ -493,6 +566,8 @@ function Build-OptionList($opts) {
             summary = ($chips -join ' · ')
             chips = $chips
             effort = $eff
+            effort_h = $effNum
+            deps = $normDeps
             risk_level = $rl
             undo = $un
             dominated_by = $domBy
@@ -501,18 +576,138 @@ function Build-OptionList($opts) {
     return ,$outOpts
 }
 
+function Unescape-TomlBasicString([string]$raw) {
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $raw.Length) {
+        $ch = $raw[$i]
+        if ($ch -eq '\' -and ($i + 1) -lt $raw.Length) {
+            $nx = $raw[$i + 1]
+            if ($nx -ceq '"') { [void]$sb.Append('"') }
+            elseif ($nx -ceq '\') { [void]$sb.Append('\') }
+            elseif ($nx -ceq 'n') { [void]$sb.Append("`n") }
+            elseif ($nx -ceq 'r') { [void]$sb.Append("`r") }
+            elseif ($nx -ceq 't') { [void]$sb.Append("`t") }
+            elseif ($nx -ceq 'b') { [void]$sb.Append("`b") }
+            elseif ($nx -ceq 'f') { [void]$sb.Append("`f") }
+            elseif ($nx -eq "`r" -or $nx -eq "`n" -or $nx -eq ' ' -or $nx -eq "`t") {
+                $j = $i + 1
+                $sawNl = $false
+                while ($j -lt $raw.Length -and ($raw[$j] -eq ' ' -or $raw[$j] -eq "`t" -or $raw[$j] -eq "`r" -or $raw[$j] -eq "`n")) {
+                    if ($raw[$j] -eq "`r" -or $raw[$j] -eq "`n") { $sawNl = $true }
+                    $j++
+                }
+                if ($sawNl) {
+                    $i = $j
+                    continue
+                }
+                [void]$sb.Append($nx)
+            }
+            else { [void]$sb.Append($nx) }
+            $i += 2
+            continue
+        }
+        [void]$sb.Append($ch)
+        $i++
+    }
+    return $sb.ToString()
+}
+
+function Parse-TomlSingleLineString([string]$valPart) {
+    if (-not $valPart) { return '' }
+    $q = $valPart[0]
+    if ($q -eq '"') {
+        $sb = New-Object System.Text.StringBuilder
+        $i = 1
+        while ($i -lt $valPart.Length) {
+            $ch = $valPart[$i]
+            if ($ch -eq '\' -and ($i + 1) -lt $valPart.Length) {
+                $nx = $valPart[$i + 1]
+                if ($nx -ceq '"') { [void]$sb.Append('"') }
+                elseif ($nx -ceq '\') { [void]$sb.Append('\') }
+                elseif ($nx -ceq 'n') { [void]$sb.Append("`n") }
+                elseif ($nx -ceq 'r') { [void]$sb.Append("`r") }
+                elseif ($nx -ceq 't') { [void]$sb.Append("`t") }
+                elseif ($nx -ceq 'b') { [void]$sb.Append("`b") }
+                elseif ($nx -ceq 'f') { [void]$sb.Append("`f") }
+                else { [void]$sb.Append($nx) }
+                $i += 2
+                continue
+            }
+            if ($ch -eq '"') { break }
+            [void]$sb.Append($ch)
+            $i++
+        }
+        return $sb.ToString()
+    }
+    if ($q -eq "'") {
+        $end = $valPart.IndexOf("'", 1)
+        if ($end -ge 1) { return $valPart.Substring(1, $end - 1) }
+    }
+    return ''
+}
+
 function Get-TomlWhyMap([string]$AreaPath, [string]$RelFile) {
     $res = @{}
     if (-not $RelFile) { return $res }
     try {
         $cand = [IO.Path]::GetFullPath([IO.Path]::Combine($AreaPath, $RelFile))
         if (-not (Test-Path -LiteralPath $cand -PathType Leaf) -or (Test-IsReparse $cand)) { return $res }
+        $curKind = ''
         $curId = ''
+        $inMl = $false
+        $mlDelim = ''
+        $mlKey = ''
+        $mlBuf = New-Object System.Text.StringBuilder
         foreach ($ln in [IO.File]::ReadAllLines($cand, $Utf8NoBom)) {
+            if ($inMl) {
+                $closeIdx = $ln.IndexOf($mlDelim)
+                if ($closeIdx -ge 0) {
+                    [void]$mlBuf.Append($ln.Substring(0, $closeIdx))
+                    $rawMl = $mlBuf.ToString()
+                    $parsedMl = if ($mlDelim -eq '"""') { (Unescape-TomlBasicString $rawMl).Trim() } else { $rawMl.Trim() }
+                    $mapKey = "${curKind}:${curId}"
+                    if ($parsedMl -and ($mlKey -eq 'why' -or -not $res.ContainsKey($mapKey))) { $res[$mapKey] = $parsedMl }
+                    $inMl = $false
+                    $mlBuf.Clear() | Out-Null
+                } else {
+                    [void]$mlBuf.AppendLine($ln)
+                }
+                continue
+            }
             $t = $ln.Trim()
-            if ($t -match '^\[(decisions|open)\.([^\]]+)\]$') { $curId = $Matches[2].Trim(); continue }
-            if ($t -match '^\[') { $curId = ''; continue }
-            if ($curId -and $t -match '^why\s*=\s*"([^"]+)"') { $res[$curId] = $Matches[1] }
+            if (-not $t -or $t.StartsWith('#')) { continue }
+            if ($t -match '^\[(decisions|open)\.([^\]]+)\]\s*(?:#.*)?$') {
+                $curKind = $Matches[1]
+                $curId = $Matches[2].Trim().Trim('"').Trim("'")
+                continue
+            }
+            if ($t -match '^\[') { $curKind = ''; $curId = ''; continue }
+            if ($curKind -and $curId -and $t -match '^(?:"(why|note)"|''(why|note)''|(why|note))\s*=\s*(.+)$') {
+                $kName = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+                if ($curKind -eq 'decisions' -and $kName -ne 'why') { continue }
+                $vPart = $Matches[4].Trim()
+                $mapKey = "${curKind}:${curId}"
+                if ($vPart.StartsWith('"""') -or $vPart.StartsWith("'''")) {
+                    $delim = $vPart.Substring(0, 3)
+                    $after = $vPart.Substring(3)
+                    $closeIdx = $after.IndexOf($delim)
+                    if ($closeIdx -ge 0) {
+                        $rawInline = $after.Substring(0, $closeIdx)
+                        $parsed = if ($delim -eq '"""') { (Unescape-TomlBasicString $rawInline).Trim() } else { $rawInline.Trim() }
+                        if ($parsed -and ($kName -eq 'why' -or -not $res.ContainsKey($mapKey))) { $res[$mapKey] = $parsed }
+                    } else {
+                        $inMl = $true
+                        $mlDelim = $delim
+                        $mlKey = $kName
+                        $mlBuf.Clear() | Out-Null
+                        if ($after.Length -gt 0) { [void]$mlBuf.AppendLine($after) }
+                    }
+                } elseif ($vPart.StartsWith('"') -or $vPart.StartsWith("'")) {
+                    $parsed = (Parse-TomlSingleLineString $vPart).Trim()
+                    if ($parsed -and ($kName -eq 'why' -or -not $res.ContainsKey($mapKey))) { $res[$mapKey] = $parsed }
+                }
+            }
         }
     } catch {}
     return $res
@@ -749,7 +944,9 @@ foreach ($d in $apprDecs) {
     $cf = [string]$d.contract
     $cid = [string]$(if ($d.PSObject.Properties['contract_id'] -and $d.contract_id) { $d.contract_id } else { $cf })
     if (-not $whyCache.ContainsKey($cf)) { $whyCache[$cf] = Get-TomlWhyMap $area $cf }
-    $wTxt = if ($whyCache[$cf].ContainsKey([string]$d.id)) { [string]$whyCache[$cf][[string]$d.id] } else { '' }
+    $wKey = "decisions:$($d.id)"
+    $wTxt = if ($d.PSObject.Properties['why'] -and $d.why) { ([string]$d.why).Trim() } elseif ($whyCache[$cf].ContainsKey($wKey)) { [string]$whyCache[$cf][$wKey] } else { '' }
+    $evTxt = if ($d.PSObject.Properties['evidence'] -and $d.evidence) { ([string]$d.evidence).Trim().ToLowerInvariant() } else { '' }
     $cCases = if ($d.PSObject.Properties['cases'] -and $d.cases) { @($d.cases | ForEach-Object { [string]$_ }) } else { @() }
     $cards.Add(@{
         contract_id = $cid
@@ -759,6 +956,7 @@ foreach ($d in $apprDecs) {
         card_id = [string]$d.id
         ask = [string]$d.ask
         why = $wTxt
+        evidence = $evTxt
         cases = $cCases
         proposed_pick = ''
         recommended_option = $(if ($d.PSObject.Properties['recommendation'] -and $d.recommendation) { [string]$d.recommendation.option } else { '' })
@@ -773,7 +971,9 @@ if ($doc.PSObject.Properties['proposed_choices']) {
         $cf = [string]$p.contract
         $cid = [string]$p.contract_id
         if (-not $whyCache.ContainsKey($cf)) { $whyCache[$cf] = Get-TomlWhyMap $area $cf }
-        $wTxt = if ($whyCache[$cf].ContainsKey([string]$p.id)) { [string]$whyCache[$cf][[string]$p.id] } else { '' }
+        $wKey = "decisions:$($p.id)"
+        $wTxt = if ($p.PSObject.Properties['why'] -and $p.why) { ([string]$p.why).Trim() } elseif ($whyCache[$cf].ContainsKey($wKey)) { [string]$whyCache[$cf][$wKey] } else { '' }
+        $evTxt = if ($p.PSObject.Properties['evidence'] -and $p.evidence) { ([string]$p.evidence).Trim().ToLowerInvariant() } else { '' }
         $cCases = if ($p.PSObject.Properties['cases'] -and $p.cases) { @($p.cases | ForEach-Object { [string]$_ }) } else { @() }
         $cards.Add(@{
             contract_id = $cid
@@ -783,6 +983,7 @@ if ($doc.PSObject.Properties['proposed_choices']) {
             card_id = [string]$p.id
             ask = [string]$p.ask
             why = $wTxt
+            evidence = $evTxt
             cases = $cCases
             proposed_pick = [string]$p.proposed_pick
             recommended_option = $(if ($p.PSObject.Properties['recommendation'] -and $p.recommendation) { [string]$p.recommendation.option } else { '' })
@@ -796,7 +997,9 @@ foreach ($q in $apprQs) {
     $cf = [string]$q.contract
     $cid = [string]$(if ($q.PSObject.Properties['contract_id'] -and $q.contract_id) { $q.contract_id } else { $cf })
     if (-not $whyCache.ContainsKey($cf)) { $whyCache[$cf] = Get-TomlWhyMap $area $cf }
-    $wTxt = if ($whyCache[$cf].ContainsKey([string]$q.id)) { [string]$whyCache[$cf][[string]$q.id] } else { '' }
+    $wKey = "open:$($q.id)"
+    $wTxt = if ($q.PSObject.Properties['why'] -and $q.why) { ([string]$q.why).Trim() } elseif ($whyCache[$cf].ContainsKey($wKey)) { [string]$whyCache[$cf][$wKey] } else { '' }
+    $evTxt = if ($q.PSObject.Properties['evidence'] -and $q.evidence) { ([string]$q.evidence).Trim().ToLowerInvariant() } else { '' }
     $cards.Add(@{
         contract_id = $cid
         contract_file = $cf
@@ -805,6 +1008,7 @@ foreach ($q in $apprQs) {
         card_id = [string]$q.id
         ask = [string]$q.ask
         why = $wTxt
+        evidence = $evTxt
         cases = @()
         proposed_pick = ''
         recommended_option = ''
@@ -858,7 +1062,137 @@ $reqObj = @{
     target_items = $targetItems
     claim_limits = @($doc.claim_limits)
     cards = $cards
+    glance_card = @{
+        obligations = @{
+            targets = $targs.Count
+            cases_active = [int](($contractPanels | ForEach-Object { [int]$_.active_cases_count } | Measure-Object -Sum).Sum)
+            cases_added = [int](($contractPanels | ForEach-Object { [int]$_.added_cases_count } | Measure-Object -Sum).Sum)
+            cases_changed = 0
+            cases_removed = $removedCount
+            invariants = [int](($contractPanels | ForEach-Object { [int]$_.invariants_count } | Measure-Object -Sum).Sum)
+            budgets = [int](($contractPanels | ForEach-Object { [int]$_.budgets_count } | Measure-Object -Sum).Sum)
+            formal = [int](($contractPanels | ForEach-Object { [int]$_.formal_count } | Measure-Object -Sum).Sum)
+            relaxed = $relaxedCount
+        }
+        effects = @{
+            writes = @($contractPanels | ForEach-Object { $_.writes } | Where-Object { $_ } | Sort-Object -Unique)
+            reads = @($contractPanels | ForEach-Object { $_.reads } | Where-Object { $_ } | Sort-Object -Unique)
+            indirect = @()
+            impacts = @($bannerImpacts)
+        }
+        uncertainty = @{
+            deferred_or_waived = @($contractPanels | ForEach-Object { $_.cases } | Where-Object { $_.badge -in @('DEFERRED', 'WAIVED') }).Count
+            open_questions = @($cards | Where-Object { $_.card_kind -eq 'question' }).Count
+            non_observed_decisions = @($cards | Where-Object { $_.card_kind -ne 'question' -and $_.evidence -and $_.evidence -ne 'observed' }).Count
+            claim_limits = @($doc.claim_limits)
+        }
+        choices = @{
+            total_cards = $cards.Count
+            open_cards = @($cards | Where-Object { $_.card_kind -in @('decision', 'question') }).Count
+            proposed_cards = @($cards | Where-Object { $_.card_kind -eq 'proposed_choice' }).Count
+            execution_settled = $execChoices.Count
+        }
+        diff_anchor = @{
+            review_ref = $revRef
+            diff_command = if ($targetItems.Count -gt 0) { 'git diff HEAD -- ' + (($targetItems | ForEach-Object { $_.path }) -join ' ') } else { '' }
+            targets = $targetItems
+        }
+    }
 }
+
+function Test-FiniteNumber($v) {
+    if ($null -eq $v -or $v -is [bool]) { return $false }
+    try {
+        $d = [double]$v
+        return (-not [double]::IsNaN($d) -and -not [double]::IsInfinity($d))
+    } catch {
+        return $false
+    }
+}
+
+function Get-WaveForecast([string]$DriftCli, [string]$AreaPath, [string[]]$CapsList, [string]$EditionName, [int]$TargetsCnt) {
+    try {
+        if (-not (($CapsList -contains 'fleet_analytics') -or ($EditionName -eq 'enterprise'))) { return $null }
+        $opsJsonl = [IO.Path]::Combine($AreaPath, '.drift-work', 'ops.jsonl')
+        $opsDir = [IO.Path]::Combine($AreaPath, '.drift-work', 'ops.d')
+        if (-not (Test-Path -LiteralPath $opsJsonl -PathType Leaf) -and -not (Test-Path -LiteralPath $opsDir -PathType Container)) { return $null }
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $DriftCli
+        $psi.Arguments = 'stats .drift/contracts --calibrate --json'
+        $psi.WorkingDirectory = $AreaPath
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $psi.EnvironmentVariables['DRIFT_NO_OPS_LOG'] = '1'
+        $psi.EnvironmentVariables['DRIFT_NO_CACHE'] = '1'
+
+        $p = New-Object System.Diagnostics.Process
+        $p.StartInfo = $psi
+        [void]$p.Start()
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(3000)) {
+            try { $p.Kill() } catch {}
+            return $null
+        }
+        if ($p.ExitCode -ne 0) { return $null }
+        $rawJson = $outTask.GetAwaiter().GetResult()
+        if (-not $rawJson) { return $null }
+        $statsDoc = $rawJson | ConvertFrom-Json
+        if (-not $statsDoc -or -not $statsDoc.PSObject.Properties['calibration'] -or -not $statsDoc.calibration) { return $null }
+        $cal = $statsDoc.calibration
+        if (-not $cal.PSObject.Properties['self_gate'] -or -not $cal.self_gate) { return $null }
+        if ([string]$cal.self_gate.promotion_status -ne 'calibrated') { return $null }
+        if (-not $cal.PSObject.Properties['lead_time'] -or -not $cal.lead_time) { return $null }
+        $lt = $cal.lead_time
+        if (-not ($lt.identified -is [bool]) -or -not $lt.identified) { return $null }
+        if (-not (Test-FiniteNumber $lt.m_p10) -or -not (Test-FiniteNumber $lt.m_p50) -or -not (Test-FiniteNumber $lt.m_p90)) { return $null }
+        $m10 = [double]$lt.m_p10; $m50 = [double]$lt.m_p50; $m90 = [double]$lt.m_p90
+        if ($m10 -lt 0 -or $m50 -lt 0 -or $m90 -lt 0) { return $null }
+
+        $nC = [Math]::Max(1, $TargetsCnt)
+        $wCnt = 0; $pCnt = 0
+        if ($lt.PSObject.Properties['cohort_sources'] -and $lt.cohort_sources) {
+            if ($lt.cohort_sources.PSObject.Properties['wave_id']) { $wCnt = [int]$lt.cohort_sources.wave_id }
+            if ($lt.cohort_sources.PSObject.Properties['proxy_approve_second']) { $pCnt = [int]$lt.cohort_sources.proxy_approve_second }
+        }
+        $cohortSrc = if ($wCnt -gt 0 -and $pCnt -eq 0) { 'wave_id' } elseif ($pCnt -gt 0 -and $wCnt -eq 0) { 'proxy_approve_second' } elseif ($wCnt -gt 0 -and $pCnt -gt 0) { 'mixed' } else { 'unknown' }
+
+        $wf = @{
+            n_contracts = $nC
+            m_p10 = [Math]::Round($m10, 1)
+            m_p50 = [Math]::Round($m50, 1)
+            m_p90 = [Math]::Round($m90, 1)
+            pred_p10 = [int][Math]::Round($nC * $m10)
+            pred_p50 = [int][Math]::Round($nC * $m50)
+            pred_p90 = [int][Math]::Round($nC * $m90)
+            waves_complete = $(if ($cal.PSObject.Properties['waves_complete']) { [int]$cal.waves_complete } else { 0 })
+            waves_censored = $(if ($cal.PSObject.Properties['waves_censored']) { [int]$cal.waves_censored } else { 0 })
+            horizon_s = $(if ($cal.PSObject.Properties['horizon_s']) { [int]$cal.horizon_s } else { 604800 })
+            cohort_source = $cohortSrc
+        }
+        if ($cal.PSObject.Properties['rework'] -and $cal.rework -and $cal.rework.PSObject.Properties['reapproval_by_H'] -and $cal.rework.reapproval_by_H) {
+            $ra = $cal.rework.reapproval_by_H
+            if ($ra.disclosed -eq $true -and (Test-FiniteNumber $ra.x) -and (Test-FiniteNumber $ra.k) -and ([int]$ra.k -gt 0) -and (Test-FiniteNumber $ra.rate) -and (Test-FiniteNumber $ra.ci80_lo) -and (Test-FiniteNumber $ra.ci80_hi)) {
+                $wf['reapproval'] = @{
+                    x = [int]$ra.x
+                    k = [int]$ra.k
+                    rate = [double]$ra.rate
+                    ci80_lo = [double]$ra.ci80_lo
+                    ci80_hi = [double]$ra.ci80_hi
+                }
+            }
+        }
+        return $wf
+    } catch {
+        return $null
+    }
+}
+
+$wfObj = Get-WaveForecast $driftBin $area $caps $edition $targs.Count
+if ($null -ne $wfObj) { $reqObj['wave_forecast'] = $wfObj }
 Write-Utf8NoBom $reqFile ($reqObj | ConvertTo-Json -Depth 10 -Compress)
 
 try {

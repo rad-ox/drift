@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "compliant_rollout",
+      "inventory": "inv_clean_new.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "pinned_head": "sha256:22c4072efa84cb3ca3881d3423a9af572322d03628e0a15798902c9134506081",
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": true,
+      "want_status": "compliant"
+    },
+    {
+      "checked_at": "2026-12-09T23:59:59Z",
+      "id": "before_deadline_allowed",
+      "inventory": "inv_cease_before.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": true,
+      "want_status": "compliant"
+    },
+    {
+      "checked_at": "2026-12-10T00:00:00Z",
+      "id": "at_deadline_violated",
+      "inventory": "inv_cease_at.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "must_cease_by_violated"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "after_deadline_violated",
+      "inventory": "inv_cease_after.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "must_cease_by_violated"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "rollback_reappearance_caught",
+      "inventory": "inv_rollback_reappear.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:1111111111111111111111111111111111111111",
+      "want_positive": false,
+      "want_status": "must_not_reappear_violated"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "rollback_compliant_after_revoke",
+      "inventory": "inv_rollback_reappear.json",
+      "list": "list_epoch3_revoked.jsonl",
+      "min_list_epoch": 2,
+      "pinned_head": "sha256:a1223a45a58fa23a7db28e298cfa5327843e7b4d2d983caa90d9e38fdc7dcd6a",
+      "target_snapshot": "git:sha1:1111111111111111111111111111111111111111",
+      "want_positive": true,
+      "want_status": "compliant"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "list_history_erased_tampered",
+      "inventory": "inv_clean_new.json",
+      "list": "list_history_erased.jsonl",
+      "min_list_epoch": 1,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "list_fork_or_tampered"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "list_epoch_stale",
+      "inventory": "inv_clean_new.json",
+      "list": "list_epoch1.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "list_epoch_stale"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "snapshot_mismatch",
+      "inventory": "inv_clean_new.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:3333333333333333333333333333333333333333",
+      "want_positive": false,
+      "want_status": "snapshot_mismatch"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "inventory_stale",
+      "inventory": "inv_stale.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "inventory_stale"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "inventory_missing",
+      "inventory": "inv_does_not_exist.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "inventory_missing"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "receipt_reused_false_green",
+      "inventory": "inv_clean_new.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "previous_receipt": "prev_receipt_epoch1.json",
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "receipt_reused"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "id": "no_external_authority_advisory",
+      "inventory": "inv_shared_authority.json",
+      "list": "list_shared_authority.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "advisory_no_external_authority"
+    },
+    {
+      "checked_at": "2026-12-10T01:00:00Z",
+      "external_authority": false,
+      "id": "flag_no_external_authority",
+      "inventory": "inv_clean_new.json",
+      "list": "list_epoch2.jsonl",
+      "min_list_epoch": 2,
+      "target_snapshot": "git:sha1:2222222222222222222222222222222222222222",
+      "want_positive": false,
+      "want_status": "advisory_no_external_authority"
+    }
+  ],
+  "environment": "prod-eu",
+  "head_epoch2": "sha256:22c4072efa84cb3ca3881d3423a9af572322d03628e0a15798902c9134506081",
+  "head_epoch3": "sha256:a1223a45a58fa23a7db28e298cfa5327843e7b4d2d983caa90d9e38fdc7dcd6a",
+  "issuer": "rollout-ctrl@example.invalid",
+  "policy": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+  "schema": "drift.tombstone-vectors/1",
+  "subject_id": "payments.legacy-v1",
+  "trust_root": "trust_root.allowed_signers"
+}

@@ -68,6 +68,55 @@ pre-rendered `.json` files or run in background/retry loops):
   `drift-ask-ui --cancel <request_id>`. Cryptographic non-forgery against a
   hostile local writer requires hardware-backed `--ssh-sign` verified under
   `--trust-root`.
+- The Seal stage surfaces a compact click-to-expand **GLANCE delta card**
+  (obligations, effects/impacts, uncertainty/coverage, partial-group selection,
+  and read-only diff/snapshot anchors). When host-local `[ui.passkey]` step-up
+  is enabled (Pro opt-in), WebAuthn binds a single-use expiring challenge with
+  user verification to `review_ref`, `dr2b`, `dr2a`, groups, and shown decisions
+  into a detached `drift.webauthn-receipt/1` verified by `verifier/drift_webauthn.py`
+  without modifying `dr2b`/`dr2a`; when `required = true`, unsupported surfaces
+  fail closed (`step_up_unavailable`) with zero silent CLI downgrade.
+- When host-local `[ui.predict]` is enabled (`enabled = true`, Pro/Enterprise
+  opt-in, zero new CLI flags), the Observatory Deck opens a neutral pre-reveal
+  **PREDICT** prompt exposing `scope`, `source`, `limitations`, and a bounded
+  `when` scenario from a sealed `evidence/1` `countergreen.replay@1` receipt
+  (with SHA-256 pinned native `record`) or an owner question before unlocking
+  `reveal` server-side via `POST /api/predict/answer`. `no_witness`,
+  `undetermined`, and `cancel` remain neutral with zero green pressure.
+  Exporting a discriminating `[cases.*]` proposal (`status: "predict_draft_exported"`,
+  `approval_writes: 0`) writes only an out-of-band draft outside `.drift/` and
+  `.drift-work/`, never mutates sealed contracts or emits proof events, and
+  hands off to `drift` for drafting, `fmt`/`check`, fresh review, and separate
+  owner consent.
+
+## Decision option authoring and blind alternatives
+
+Every `[decisions.<id>]` card must respect the boundary between owner authority,
+internal execution detail, and unresolved facts:
+
+1. **Owner single-path consent**: When only one path is viable without inventing
+   broken hacks or omitting axes, document it honestly as a single-option
+   constrained consent (`decide_by = "approval"`, 1 option). Never manufacture
+   strawman alternatives.
+2. **Delegable reversible `execution` detail**: Route genuinely internal,
+   reversible choices (`undo = "easy"`, `risk <= "2/4"`, zero
+   `boundary_impact`) to `decide_by = "execution"`. Never hide an owner
+   authorization boundary, external contract change, or irreversible commitment
+   under `execution`.
+3. **Factual `[open.<id>]` gap**: Reserve `[open.<id>]` strictly for
+   unresolved factual questions (`open` is not a valid `decide_by` value).
+4. **Real fork with non-dominated alternatives & blind alternative pass**:
+   Every `decide_by = "approval"` choice card on a fork must include `pick` plus
+   at least 1 feasible, genuinely distinct, non-dominated alternative (3–4
+   options on genuine symmetric forks). Write `why` as 1 clear, plain-language
+   sentence (*"Choose X because Y; trade-off Z"*), and move historical context,
+   prior iterations, and `D###` references into `note` (apply forward to new or
+   modified contracts only; never rewrite existing approved contracts).
+   When an owner triggers `[alt-request <contract>#<card>]` from `drift-ask-ui`
+   (or on `undo = "one-way"` forks), run a **blind alternative pass** from
+   owner intent, constraints, and consumer evidence *without* anchoring on the
+   current `pick`/`why` to produce a materially different observable alternative
+   (and, when helpful, compare via `drift diff <A> <B> --behavior`).
 
 ## Resume and cancellation
 
@@ -91,6 +140,10 @@ pre-rendered `.json` files or run in background/retry loops):
 - Do not claim that work is running, saved, committed, integrated or published
   without a corresponding trusted observation. A missing activity observation
   remains unknown.
+
+Pro and Enterprise may use the existing `drift plan --pack` workflow only after
+the capability and approval gates are satisfied; Free procedures must not invoke
+that Pro-only command.
 
 Do not add a dashboard, daemon, mandatory extension UI, new MCP service or
 slash-command family. Do not poll while idle or make an extra model call for

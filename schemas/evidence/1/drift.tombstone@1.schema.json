@@ -1,0 +1,111 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.tombstone@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for rollout/rollback tombstone constraint evidence (must_cease_by and must_not_reappear).",
+  "properties": {
+    "context": {
+      "properties": {
+        "execution": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "envelope.schema.json#/$defs/sha256" }
+          ]
+        }
+      }
+    },
+    "native": {
+      "allOf": [
+        {
+          "contains": {
+            "properties": { "role": { "const": "inventory" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "list" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "verdict" } },
+            "required": ["role"]
+          }
+        }
+      ],
+      "items": {
+        "properties": {
+          "media_type": { "const": "application/json" }
+        }
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "profile": { "const": "drift.tombstone@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "authority_external": { "type": "boolean" },
+        "checked_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "constraints_checked": { "minimum": 1, "type": "integer" },
+        "environment": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "inventory_epoch": { "minimum": 1, "type": "integer" },
+        "list_epoch": { "minimum": 1, "type": "integer" },
+        "list_head": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "min_list_epoch": { "minimum": 1, "type": "integer" },
+        "must_cease_by_violations": { "minimum": 0, "type": "integer" },
+        "must_not_reappear_violations": { "minimum": 0, "type": "integer" },
+        "observed_window_end": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "observed_window_start": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "rollback_protected": { "type": "boolean" },
+        "status": {
+          "enum": [
+            "compliant",
+            "advisory_no_external_authority",
+            "must_cease_by_violated",
+            "must_not_reappear_violated",
+            "list_epoch_stale",
+            "list_fork_or_tampered",
+            "snapshot_mismatch",
+            "inventory_stale",
+            "inventory_missing",
+            "receipt_reused"
+          ]
+        },
+        "target_snapshot": { "$ref": "envelope.schema.json#/$defs/snapshot" }
+      },
+      "required": [
+        "authority_external",
+        "checked_at",
+        "constraints_checked",
+        "environment",
+        "inventory_epoch",
+        "list_epoch",
+        "list_head",
+        "min_list_epoch",
+        "must_cease_by_violations",
+        "must_not_reappear_violations",
+        "observed_window_end",
+        "observed_window_start",
+        "rollback_protected",
+        "status",
+        "target_snapshot"
+      ],
+      "type": "object"
+    },
+    "subject": {
+      "properties": {
+        "scope": {
+          "properties": {
+            "quantifier": {
+              "enum": ["single", "tested_cases", "bounded"]
+            }
+          }
+        }
+      }
+    }
+  },
+  "title": "DRIFT rollout tombstone constraint evidence"
+}

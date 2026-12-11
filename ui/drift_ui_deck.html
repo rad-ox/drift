@@ -318,11 +318,11 @@
   /* Atmospheric 2-Column DRIFT Observatory Shell */
   .dossier-shell {
     width: 100%;
-    max-width: 1140px;
-    height: min(800px, calc(100vh - 36px));
+    max-width: 1260px;
+    height: min(820px, calc(100vh - 36px));
     min-height: 560px;
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr);
+    grid-template-columns: 252px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     border-radius: 13px;
     background: var(--bg-stage-solid);
@@ -743,6 +743,45 @@
     flex-direction: column;
     gap: 6px;
   }
+  .contract-intent-label {
+    font-size: 12.2px;
+    font-weight: 560;
+    color: var(--ink-muted);
+    line-height: 1.42;
+    overflow-wrap: anywhere;
+  }
+  .why-details {
+    font-size: 13px;
+    color: var(--ink-body);
+    max-width: 72ch;
+  }
+  .why-details summary {
+    cursor: pointer;
+    color: var(--copper);
+    font-size: 12px;
+    font-weight: 620;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .why-details summary::-webkit-details-marker { display: none; }
+  .why-details summary:hover { text-decoration: underline; }
+  .why-details .why-full {
+    margin-top: 5px;
+    padding-left: 10px;
+    border-left: 2px solid var(--border-subtle);
+  }
+  .voi-advisory {
+    font-size: 12.5px;
+    color: var(--ink-body);
+    background: var(--amber-soft);
+    border-left: 2.5px solid var(--amber);
+    border-radius: 0 6px 6px 0;
+    padding: 7px 11px;
+    line-height: 1.4;
+    max-width: 72ch;
+  }
   .ask-heading {
     font-size: clamp(19px, 2.0vw, 23.5px);
     font-weight: 700;
@@ -933,6 +972,7 @@
   .badge.mint { background: var(--mint-soft); color: var(--mint); }
   .badge.copper { background: var(--copper-soft); color: var(--copper); }
   .badge.amber { background: var(--amber-soft); color: var(--amber); }
+  .badge.neutral { background: rgba(128, 128, 128, 0.14); color: var(--ink-body); border: 1px solid var(--border-subtle); }
 
   .opt-does {
     font-size: 14.2px;
@@ -948,9 +988,7 @@
     font-size: 11.5px;
     font-weight: 600;
     color: var(--copper);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .opt-plinth.selected .opt-slug-tag { color: var(--mint); }
 
@@ -962,6 +1000,44 @@
   }
   .opt-plinth.dominated { opacity: 0.78; }
   .opt-plinth.dominated.selected { opacity: 1; }
+  .dom-row {
+    grid-column: 1 / -1;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--bg-pedestal);
+    padding: 0;
+  }
+  .dom-row-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .dom-row-summary::-webkit-details-marker { display: none; }
+  .dom-row-summary::before { content: "▸"; font-size: 11px; color: var(--ink-muted); }
+  .dom-row[open] > .dom-row-summary::before { content: "▾"; }
+  .dom-row-id { color: var(--ink-body); font-weight: 640; }
+  .dom-row-reason { color: var(--ink-muted); overflow-wrap: anywhere; }
+  .dom-row > .opt-entry { padding: 4px 10px 10px; }
+  .alt-req-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 3.5px 10px;
+    border-radius: 6px;
+    background: var(--copper-soft);
+    border: 1px solid var(--copper-border, transparent);
+    font-size: 11.5px;
+    font-weight: 620;
+    color: var(--copper);
+    cursor: pointer;
+  }
+  .alt-req-btn:hover { filter: brightness(1.08); }
   .option-delta { display: flex; gap: 5px 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; font-size: 12px; line-height: 1.35; }
   .delta-ref-tag { color: var(--ink-muted); font-size: 11px; font-weight: 680; }
   .delta-pro { color: var(--mint); font-weight: 660; }
@@ -1069,11 +1145,6 @@
     color: var(--ink-primary);
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .ledger-delta {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ink-muted);
   }
   .effort-bar {
     height: 2.5px;
@@ -1439,6 +1510,70 @@
     background: var(--bg-clause-when);
   }
 
+  /* GLANCE Single Compact Delta Card (D529) */
+  .glance-card {
+    background: var(--bg-card-idle);
+    border: 1px solid var(--border-card);
+    border-radius: 11px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .glance-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+    font-weight: 720;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+  .glance-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .glance-tile {
+    background: var(--bg-outcome-row);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-align: left;
+    color: var(--ink-primary);
+    font-family: inherit;
+    min-width: 0;
+  }
+  button.glance-tile { cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
+  button.glance-tile:hover { border-color: var(--copper-border); background: var(--bg-btn-hover); }
+  button.glance-tile:focus-visible { outline: 2px solid var(--mint-bright); outline-offset: 2px; }
+  .glance-k { font-size: 10.5px; font-weight: 740; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-muted); }
+  .glance-v { font-size: 12.5px; font-weight: 680; color: var(--ink-primary); overflow-wrap: anywhere; }
+  .glance-sub { font-size: 11.5px; color: var(--ink-body); overflow-wrap: anywhere; }
+  .glance-tile.warn { border-color: var(--amber-border); }
+  .glance-tile.warn .glance-v { color: var(--amber); }
+  .glance-det summary { cursor: pointer; font-size: 11.5px; font-weight: 650; color: var(--copper); }
+  .glance-det ul { margin: 5px 0 0 16px; padding: 0; font-size: 11.5px; color: var(--ink-body); }
+  .group-seal-box { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .group-seal-box legend { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); padding: 0 5px; }
+  .group-seal-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-body); cursor: pointer; }
+  .passkey-banner { border: 1px solid var(--mint-border); background: var(--mint-soft); border-radius: 8px; padding: 8px 12px; font-size: 12px; color: var(--ink-primary); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .passkey-banner.blocked { border-color: var(--amber-border); background: var(--amber-soft); color: var(--amber); }
+  .predict-card { background: var(--bg-card-idle); border: 1px solid var(--border-card); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
+  .predict-meta { font-size: 11.5px; color: var(--ink-muted); overflow-wrap: anywhere; }
+  .predict-choices { display: flex; flex-direction: column; gap: 6px; }
+  .predict-opt { text-align: left; border: 1px solid var(--border-subtle); background: var(--bg-outcome-row); color: var(--ink-primary); border-radius: 8px; padding: 8px 11px; cursor: pointer; font-family: inherit; font-size: 12px; }
+  .predict-opt:hover { border-color: var(--copper-border); background: var(--bg-btn-hover); }
+  .predict-opt:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+  .predict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .predict-reveal { border: 1px solid var(--border-subtle); background: var(--bg-outcome-row); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .predict-draft-pre { margin: 4px 0 0; padding: 8px; border-radius: 6px; background: var(--bg-clause-when); font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; }
+
   /* Summary & Seal Ticket */
   .seal-hero {
     display: flex;
@@ -1767,6 +1902,7 @@
   }
   @media (max-width: 620px) {
     .opt-group { grid-template-columns: minmax(0, 1fr); }
+    .glance-grid { grid-template-columns: minmax(0, 1fr); }
   }
 </style>
 </head>
@@ -2243,8 +2379,17 @@
   }
 
   function parseHours(eff) {
-    const m = String(eff || "").match(/(\d+(?:\.\d+)?)\s*h/i);
-    return m ? Number(m[1]) : null;
+    const m = String(eff || "").match(/([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*h(?:\b|$)/i);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return (Number.isFinite(n) && n >= 0) ? n : null;
+  }
+
+  function parseOptionHours(opt) {
+    if (opt && typeof opt.effort_h === "number" && Number.isFinite(opt.effort_h) && opt.effort_h >= 0) {
+      return opt.effort_h;
+    }
+    return parseHours(opt && opt.effort);
   }
 
   function pingActivity() {
@@ -2282,6 +2427,7 @@
   }
   function currentReady() {
     if (stepIdx >= cards.length) {
+      if (changeOpen && noteVal.trim().length > 0) return true;
       if (!allCardsReady()) return false;
       const amend = hasAmendments() || !REQ.can_seal_directly || !REQ.review_ref;
       if (!amend) {
@@ -2712,31 +2858,58 @@
 
   function parseOptionVector(opt) {
     const chips = Array.isArray(opt && opt.chips) ? opt.chips.map(String) : [];
-    const hm = String((opt && opt.effort) || "").match(/(\d+(?:\.\d+)?)\s*h/i);
-    const hours = hm ? Number(hm[1]) : null;
+    const hours = (opt && typeof opt.effort_h === "number" && Number.isFinite(opt.effort_h) && opt.effort_h >= 0)
+      ? opt.effort_h
+      : parseHours(opt && opt.effort);
     const rl = Number(opt && opt.risk_level) || 0;
     const risk = (rl >= 1 && rl <= 4) ? rl : null;
     const uLow = String((opt && opt.undo) || "").trim().toLowerCase();
     const undoRank = uLow === "easy" ? 1 : (uLow === "costly" ? 2 : (uLow === "one-way" ? 3 : null));
     let complexity = null, parity = null;
     const deps = [];
+    const seenDeps = new Set();
+    let hasDeps = false;
     for (const ch of chips) {
       if (/^complexity [1-4]\/4$/.test(ch)) complexity = Number(ch[11]);
       else if (ch === "parity same") parity = "same";
       else if (ch === "parity diverges") parity = "diverges";
-      else if (ch.startsWith("dependency ") && ch.length > 11) deps.push(ch.slice(11));
     }
-    return { hours, risk, undo: undoRank ? uLow : null, undoRank, complexity, parity, deps };
+    if (opt && opt.deps !== undefined) {
+      if (Array.isArray(opt.deps)) {
+        hasDeps = true;
+        for (const d of opt.deps) {
+          const s = String(d || "").trim();
+          if (s && !seenDeps.has(s)) {
+            seenDeps.add(s);
+            deps.push(s);
+          }
+        }
+      }
+    } else {
+      hasDeps = true;
+      for (const ch of chips) {
+        if (ch.startsWith("dependency ") && ch.length > 11) {
+          const s = ch.slice(11).trim();
+          if (s && !seenDeps.has(s)) {
+            seenDeps.add(s);
+            deps.push(s);
+          }
+        }
+      }
+    }
+    return { hours, risk, undo: undoRank ? uLow : null, undoRank, complexity, parity, deps, hasDeps };
   }
 
   function computeReferenceDelta(opt, refOpt, modeLabel) {
     if (!opt || !refOpt || opt.id === refOpt.id || isDominatedOption(refOpt)) return null;
     const a = parseOptionVector(opt), r = parseOptionVector(refOpt);
     const pros = [], cons = [];
-    if (a.hours !== null && r.hours !== null && a.hours !== r.hours) {
+    if (a.hours !== null && r.hours !== null) {
       const dh = Math.round((a.hours - r.hours) * 100) / 100;
-      if (dh < 0) pros.push(dh + "h effort");
-      else cons.push("+" + dh + "h effort");
+      if (dh !== 0) {
+        if (dh < 0) pros.push(dh + "h effort");
+        else cons.push("+" + dh + "h effort");
+      }
     }
     if (a.complexity !== null && r.complexity !== null && a.complexity !== r.complexity) {
       const txt = "complexity " + a.complexity + "/4 vs " + r.complexity + "/4";
@@ -2757,7 +2930,7 @@
       if (a.parity === "same") pros.push("preserves parity");
       else cons.push("parity diverges");
     }
-    if (a.deps.length !== r.deps.length) {
+    if (a.hasDeps && r.hasDeps && a.deps.length !== r.deps.length) {
       const dd = a.deps.length - r.deps.length;
       if (dd < 0) pros.push(dd + (dd === -1 ? " dep" : " deps"));
       else cons.push("+" + dd + (dd === 1 ? " dep" : " deps"));
@@ -2832,6 +3005,82 @@
     return details;
   }
 
+  function splitWhyLead(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return { lead: "", rest: "", full: "", collapsed: false };
+    const m = clean.match(/^(.+?[.!?])(?:\s+|$)/);
+    const lead = m ? m[1].trim() : clean;
+    const rest = (m && m[0].length < clean.length) ? clean.slice(m[0].length).trim() : "";
+    const collapsed = rest.length > 0;
+    return { lead: collapsed ? lead : clean, rest, full: clean, collapsed };
+  }
+
+  function shouldShowVoiPrompt(card) {
+    if (!card || card.card_kind === "question") return false;
+    const ev = String(card.evidence || "").trim().toLowerCase();
+    if (ev === "observed") return false;
+    const opts = Array.isArray(card.options) ? card.options : [];
+    const propId = String(card.proposed_pick || "").trim();
+    return opts.some(o => {
+      const isDom = isDominatedOption(o);
+      const isProp = Boolean(propId && o && o.id === propId);
+      const u = String((o && o.undo) || "").trim().toLowerCase();
+      return (!isDom || isProp) && (u === "costly" || u === "one-way");
+    });
+  }
+
+  function buildAltRequestTag(card) {
+    const cid = String((card && card.contract_id) || "").trim();
+    const cardId = String((card && card.card_id) || "").trim();
+    return "[alt-request " + cid + "#" + cardId + "]";
+  }
+
+  function requestOtherOptionsForCard(card) {
+    const tag = buildAltRequestTag(card);
+    changeOpen = true;
+    const cur = String(noteVal || "").trim();
+    if (!cur.includes(tag)) {
+      noteVal = cur ? (cur + "\n" + tag) : tag;
+    }
+    stepIdx = cards.length;
+    rearm();
+    renderAll(true);
+  }
+
+  function buildWaveForecastRow(wf) {
+    if (!wf || typeof wf !== "object") return null;
+    const n = Number(wf.n_contracts);
+    const m50 = Number(wf.m_p50);
+    const p10 = Number(wf.pred_p10);
+    const p50 = Number(wf.pred_p50);
+    const p90 = Number(wf.pred_p90);
+    if (![n, m50, p10, p50, p90].every(Number.isFinite) || n <= 0) return null;
+    const m50Txt = Number.isInteger(m50) ? String(m50) : m50.toFixed(1).replace(/\.0$/, "");
+    const line1 = "Wave forecast: " + n + " contracts × ~" + m50Txt + "m ≈ " + Math.round(p50) + "m (80%: " + Math.round(p10) + "–" + Math.round(p90) + "m) · calibrated";
+    const row = el("div", "ticket-row");
+    const det = el("details", "seal-exec-details");
+    det.style.width = "100%";
+    const sum = el("summary", "mono", line1);
+    sum.style.color = "var(--ink-body)";
+    sum.style.fontSize = "12px";
+    det.appendChild(sum);
+    const body = el("div", "seal-exec-why");
+    const wc = Number.isFinite(Number(wf.waves_complete)) ? Number(wf.waves_complete) : 0;
+    const wo = Number.isFinite(Number(wf.waves_censored)) ? Number(wf.waves_censored) : 0;
+    body.appendChild(el("div", "", n + " × " + m50Txt + "m · based on " + wc + " past waves (" + wo + " open)"));
+    body.appendChild(el("div", "", "80% band: " + Math.round(p10) + "–" + Math.round(p90) + "m (lead time: approve → first green gate)"));
+    const ra = wf.reapproval;
+    if (ra && typeof ra === "object" && [ra.x, ra.k, ra.rate, ra.ci80_lo, ra.ci80_hi].every(v => Number.isFinite(Number(v))) && Number(ra.k) > 0) {
+      const pct = Math.round(Number(ra.rate) * 100);
+      const lo = Math.round(Number(ra.ci80_lo) * 100);
+      const hi = Math.round(Number(ra.ci80_hi) * 100);
+      body.appendChild(el("div", "", "Re-approval (7d): " + Number(ra.x) + " of " + Number(ra.k) + " contracts (" + pct + "%, 80% CI " + lo + "–" + hi + "%)"));
+    }
+    det.appendChild(body);
+    row.appendChild(det);
+    return row;
+  }
+
   function renderStage(animate) {
     const stagePane = document.getElementById("stagePane");
     const specPane = document.getElementById("specPane");
@@ -2879,6 +3128,12 @@
 
       /* Eyebrow-free Bold Heading first, followed by rationale & interactive metadata chips */
       const openHdr = el("div", "open-header");
+      const intentStr = String(card.contract_intent || "").trim();
+      if (intentStr) {
+        const intentEl = el("div", "contract-intent-label", "Contract: " + intentStr);
+        intentEl.title = intentStr;
+        openHdr.appendChild(intentEl);
+      }
       const h1 = el("h1", "ask-heading", card.ask || humanizeSlug(card.card_id));
       h1.id = "activeAskHeading";
       h1.tabIndex = -1;
@@ -2904,7 +3159,17 @@
       if (!whyLine && Array.isArray(card.cases) && card.cases.length > 0) {
         whyLine = "Governs cases: " + card.cases.join(", ") + ".";
       }
-      if (whyLine) openHdr.appendChild(makeProseEl("context-why", whyLine));
+      if (whyLine) {
+        const whySplit = splitWhyLead(whyLine);
+        openHdr.appendChild(makeProseEl("context-why", whySplit.lead));
+        if (whySplit.collapsed) {
+          const wDet = el("details", "why-details");
+          const wSum = el("summary", "", "Show full rationale");
+          wDet.appendChild(wSum);
+          wDet.appendChild(makeProseEl("context-why why-full", whySplit.rest));
+          openHdr.appendChild(wDet);
+        }
+      }
 
       const metaBar = el("div", "context-meta-bar");
       if (card.contract_id) {
@@ -2941,7 +3206,17 @@
         });
         metaBar.appendChild(ic);
       }
+      if (card.card_kind !== "question") {
+        const altBtn = el("button", "alt-req-btn", "Request other options");
+        altBtn.type = "button";
+        altBtn.title = "Request alternative options for this decision without approving";
+        altBtn.addEventListener("click", () => requestOtherOptionsForCard(card));
+        metaBar.appendChild(altBtn);
+      }
       if (metaBar.children.length > 0) openHdr.appendChild(metaBar);
+      if (shouldShowVoiPrompt(card)) {
+        openHdr.appendChild(el("div", "voi-advisory", "Unverified assumption on costly/one-way choice — consider what cheap probe could change this pick."));
+      }
       addCascaded(openHdr);
 
       if (card.card_kind === "question" || !Array.isArray(card.options) || card.options.length === 0) {
@@ -2964,8 +3239,7 @@
         return;
       }
 
-      const hoursList = card.options.map(o => parseHours(o.effort)).filter(n => n !== null);
-      const minHours = hoursList.length > 0 ? Math.min.apply(null, hoursList) : null;
+      const hoursList = card.options.map(o => parseOptionHours(o)).filter(n => n !== null);
       const maxHours = hoursList.length > 0 ? Math.max.apply(null, hoursList) : null;
 
       const rg = el("div", "opt-group");
@@ -2974,12 +3248,14 @@
       rg.setAttribute("aria-label", card.ask || "Decision options");
 
       const refInfo = resolveReferenceOption(card, picks[stepIdx]);
+      const collapsedDomRows = [];
 
       card.options.forEach((opt, j) => {
         const chips = Array.isArray(opt.chips) ? opt.chips.map(String) : [];
         const domList = Array.isArray(opt.dominated_by) ? opt.dominated_by.map(String).filter(Boolean) : [];
         const isDom = domList.length > 0;
         const sel = picks[stepIdx] === opt.id;
+        const isProp = Boolean(card.proposed_pick && opt.id === card.proposed_pick);
         const lockKey = stepIdx + ":" + opt.id;
         const plinth = el("label", "opt-plinth" + (sel ? " selected" : "") + (isDom ? " dominated" : "") + (justLockedKey === lockKey ? " just-locked" : ""));
         plinth.appendChild(el("div", "opt-crown"));
@@ -3014,11 +3290,10 @@
         crestBar.appendChild(crest);
 
         const badges = el("div", "badge-row");
-        const isProp = Boolean(card.proposed_pick && opt.id === card.proposed_pick);
         const isRec = Boolean((card.recommended_option && opt.id === card.recommended_option) || opt.is_recommended);
-        if (isProp && isRec) badges.appendChild(makeBadge("mint", "optimal", "Optimal"));
+        if (isProp && isRec) badges.appendChild(makeBadge("copper", "diamond-fill", "Default · Pareto (declared)"));
         else {
-          if (isRec) badges.appendChild(makeBadge("mint", "optimal", "Recommended"));
+          if (isRec) badges.appendChild(makeBadge("neutral", "diamond-outline", "Pareto · declared"));
           if (isProp) badges.appendChild(makeBadge("copper", "diamond-fill", "Default"));
         }
         if (isDom) {
@@ -3056,11 +3331,8 @@
         pEff.appendChild(el("span", "stat-micro mono", "EFFORT"));
         const cEff = el("span", "ledger-cell");
         cEff.appendChild(makeClockIcon());
-        const hVal = parseHours(opt.effort);
+        const hVal = parseOptionHours(opt);
         cEff.appendChild(el("span", "ledger-val mono", opt.effort || "—"));
-        if (hVal !== null && minHours !== null && hVal > minHours) {
-          cEff.appendChild(el("span", "ledger-delta mono", "+" + (hVal - minHours) + "h"));
-        }
         pEff.appendChild(cEff);
         if (hVal !== null && maxHours !== null && maxHours > 0) {
           const eb = el("div", "effort-bar");
@@ -3106,8 +3378,20 @@
         entry.appendChild(plinth);
         const details = makeOptionDetails(chips, opt.id);
         if (details) entry.appendChild(details);
-        rg.appendChild(entry);
+        if (isDom && !sel && !isProp) {
+          const domDet = el("details", "dom-row");
+          const domSum = el("summary", "dom-row-summary");
+          domSum.appendChild(el("span", "opt-keycap mono", j + 1));
+          domSum.appendChild(el("span", "dom-row-id mono", opt.id));
+          domSum.appendChild(el("span", "dom-row-reason", "— dominated by " + domList.join(", ")));
+          domDet.appendChild(domSum);
+          domDet.appendChild(entry);
+          collapsedDomRows.push(domDet);
+        } else {
+          rg.appendChild(entry);
+        }
       });
+      collapsedDomRows.forEach(row => rg.appendChild(row));
       justLockedKey = "";
       addCascaded(rg);
       return;
@@ -3132,6 +3416,12 @@
     hText.lastChild.style.fontSize = "13.5px";
     hero.appendChild(hText);
     addCascaded(hero);
+
+    const gCard = buildGlanceDeltaCard();
+    if (gCard) addCascaded(gCard);
+
+    const pCard = buildPredictCard();
+    if (pCard) addCascaded(pCard);
 
     const ticket = el("div", "seal-ticket");
     ticket.appendChild(el("div", "ticket-crown"));
@@ -3247,6 +3537,9 @@
       r.appendChild(el("span", "", "All decisions settled in reviewed contracts."));
       ticket.appendChild(r);
     }
+
+    const wfRow = buildWaveForecastRow(REQ.wave_forecast);
+    if (wfRow) ticket.appendChild(wfRow);
 
     const stamp = el("div", "ticket-stamp");
     const stRef = el("span", "mono", REQ.review_ref ? ("Snapshot " + REQ.review_ref.slice(0, 32) + "…") : "Snapshot pending recomputation");
@@ -3696,10 +3989,249 @@
       if (amend) {
         setCtaGateContent(priBtn, "lead", "amend", "Send for re-review", "Ctrl+Enter");
       } else {
-        setCtaGateContent(priBtn, "lead", "approve", "Approve " + tCount + (tCount === 1 ? " contract" : " contracts"), "Ctrl+Enter");
+        const pkLabel = (REQ.passkey && REQ.passkey.enabled) ? " with Passkey" : "";
+        setCtaGateContent(priBtn, "lead", "approve", "Approve " + tCount + (tCount === 1 ? " contract" : " contracts") + pkLabel, "Ctrl+Enter");
       }
-      priBtn.disabled = !ready || submitting;
+      const noGroupsSelected = pktGroups.length > 1 && selectedGroupRefs.size === 0;
+      priBtn.disabled = !ready || submitting || (!amend && (passkeyUnavailableBlocked() || noGroupsSelected));
     }
+  }
+
+  const selectedGroupRefs = new Set();
+  const pktGroups = (REQ.packet && Array.isArray(REQ.packet.groups)) ? REQ.packet.groups : [];
+  if (pktGroups.length > 1) {
+    pktGroups.forEach(g => { if (g && g.review_ref) selectedGroupRefs.add(String(g.review_ref)); });
+  }
+
+  function passkeyUnavailableBlocked() {
+    const pk = REQ.passkey;
+    if (!pk || !pk.enabled || !pk.required) return false;
+    return !(typeof window !== "undefined" && window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
+  }
+
+  function b64urlToBuf(s) {
+    const pad = "=".repeat((4 - (s.length % 4)) % 4);
+    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bufToB64url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function buildGlanceDeltaCard() {
+    const gc = REQ.glance_card;
+    if (!gc || typeof gc !== "object") return null;
+    const ob = gc.obligations || {};
+    const ef = gc.effects || {};
+    const un = gc.uncertainty || {};
+    const da = gc.diff_anchor || {};
+    const wrap = el("section", "glance-card");
+    wrap.id = "glanceCard";
+    wrap.setAttribute("data-glance-card", "1");
+    wrap.setAttribute("aria-label", "GLANCE delta summary");
+
+    const head = el("div", "glance-head");
+    head.appendChild(el("span", "", "GLANCE · Delta Summary"));
+    const shortRef = da.review_ref ? String(da.review_ref).slice(0, 19) : "pending";
+    head.appendChild(el("span", "mono", shortRef));
+    wrap.appendChild(head);
+
+    const grid = el("div", "glance-grid");
+
+    // 1. Obligations & cases
+    const obBtn = el("button", "glance-tile" + ((Number(ob.relaxed) > 0 || Number(ob.cases_removed) > 0) ? " warn" : ""));
+    obBtn.type = "button";
+    obBtn.appendChild(el("span", "glance-k mono", "Obligations"));
+    const obLine = (Number(ob.targets) || 0) + " target(s) · " + (Number(ob.cases_active) || 0) + " active"
+      + (Number(ob.cases_added) > 0 ? " (+" + ob.cases_added + ")" : "")
+      + (Number(ob.cases_removed) > 0 ? " (-" + ob.cases_removed + ")" : "");
+    obBtn.appendChild(el("span", "glance-v", obLine));
+    const obSub = (Number(ob.relaxed) > 0 ? ob.relaxed + " relaxed · " : "0 relaxed · ")
+      + (Number(ob.invariants) || 0) + " inv · " + (Number(ob.budgets) || 0) + " budget · " + (Number(ob.formal) || 0) + " formal";
+    obBtn.appendChild(el("span", "glance-sub mono", obSub));
+    obBtn.addEventListener("click", () => { tabIdx = 0; setSpec(true); });
+    grid.appendChild(obBtn);
+
+    // 2. Effects & blast radius
+    const writes = Array.isArray(ef.writes) ? ef.writes : [];
+    const impacts = Array.isArray(ef.impacts) ? ef.impacts : [];
+    const indirect = Array.isArray(ef.indirect) ? ef.indirect : [];
+    const efBtn = el("button", "glance-tile" + ((writes.length > 0 || impacts.length > 0 || indirect.length > 0) ? " warn" : ""));
+    efBtn.type = "button";
+    efBtn.appendChild(el("span", "glance-k mono", "Effects & Impact"));
+    efBtn.appendChild(el("span", "glance-v", writes.length > 0 ? ("Writes: " + writes.slice(0, 3).join(", ") + (writes.length > 3 ? " +" + (writes.length - 3) : "")) : "Read-only (0 writes)"));
+    efBtn.appendChild(el("span", "glance-sub mono", (impacts.length > 0 ? "Impacts: " + impacts.slice(0, 3).join(", ") : "0 consumer impacts") + (indirect.length > 0 ? " · indirect: " + indirect.join(", ") : "")));
+    efBtn.addEventListener("click", () => { tabIdx = 1; setSpec(true); });
+    grid.appendChild(efBtn);
+
+    // 3. Uncertainty & coverage (click-to-expand inline)
+    const lims = Array.isArray(un.claim_limits) ? un.claim_limits : [];
+    const defW = Number(un.deferred_or_waived) || 0;
+    const nonObs = Number(un.non_observed_decisions) || 0;
+    const openQ = Number(un.open_questions) || 0;
+    const hasUnc = defW > 0 || nonObs > 0 || openQ > 0 || lims.length > 0;
+    const unBox = el("div", "glance-tile" + (hasUnc ? " warn" : ""));
+    unBox.appendChild(el("span", "glance-k mono", "Uncertainty & Coverage"));
+    unBox.appendChild(el("span", "glance-v", defW + " deferred/waived · " + nonObs + " assumed · " + openQ + " open"));
+    if (lims.length > 0) {
+      const det = el("details", "glance-det");
+      det.appendChild(el("summary", "", lims.length + " verification boundary note(s)"));
+      const ul = el("ul", "");
+      lims.forEach(l => ul.appendChild(el("li", "", l)));
+      det.appendChild(ul);
+      unBox.appendChild(det);
+    } else {
+      unBox.appendChild(el("span", "glance-sub", "No declared verification limits."));
+    }
+    grid.appendChild(unBox);
+
+    // 4. Diff & Snapshot anchor
+    const daBtn = el("button", "glance-tile");
+    daBtn.type = "button";
+    daBtn.appendChild(el("span", "glance-k mono", "Diff & Snapshot"));
+    const tList = Array.isArray(da.targets) ? da.targets : [];
+    daBtn.appendChild(el("span", "glance-v mono", tList.length + " pinned dr2b/dr2a target(s)"));
+    daBtn.appendChild(el("span", "glance-sub mono", da.diff_command || "Inspect snapshot in Apparatus"));
+    daBtn.addEventListener("click", () => { tabIdx = 2; setSpec(true); });
+    grid.appendChild(daBtn);
+
+    wrap.appendChild(grid);
+
+    if (pktGroups.length > 1) {
+      const fs = el("fieldset", "group-seal-box");
+      fs.appendChild(el("legend", "mono", "Partial group approval (" + pktGroups.length + " independent groups)"));
+      pktGroups.forEach(g => {
+        const gref = String(g.review_ref || "");
+        if (!gref) return;
+        const lbl = el("label", "group-seal-row mono");
+        const cb = el("input", "");
+        cb.type = "checkbox";
+        cb.checked = selectedGroupRefs.has(gref);
+        cb.addEventListener("change", () => {
+          if (cb.checked) selectedGroupRefs.add(gref);
+          else selectedGroupRefs.delete(gref);
+          syncFooter();
+        });
+        lbl.appendChild(cb);
+        lbl.appendChild(el("span", "", (g.group_id || "group") + " · " + (g.class || "C1") + " (" + ((g.targets || []).length) + " target)"));
+        fs.appendChild(lbl);
+      });
+      wrap.appendChild(fs);
+    }
+
+    if (REQ.passkey && REQ.passkey.enabled) {
+      const blocked = passkeyUnavailableBlocked();
+      const pb = el("div", "passkey-banner" + (blocked ? " blocked" : ""));
+      pb.setAttribute("role", "status");
+      pb.appendChild(el("span", "", blocked
+        ? "Passkey step-up required by policy, but WebAuthn is unavailable in this browser. Approval blocked (no silent downgrade)."
+        : ("Passkey step-up " + (REQ.passkey.required ? "required" : "opt-in") + " · RP " + (REQ.passkey.rp_id || "127.0.0.1") + " · UV required")));
+      wrap.appendChild(pb);
+    }
+    return wrap;
+  }
+
+  let predictState = null;
+
+  function buildPredictCard() {
+    const pp = REQ.predict_prompt;
+    if (!pp || typeof pp !== "object") return null;
+    const wrap = el("section", "predict-card");
+    wrap.id = "predictCard";
+    wrap.setAttribute("data-predict-card", "1");
+    wrap.setAttribute("aria-label", "Pre-reveal prediction");
+
+    const head = el("div", "glance-head");
+    head.appendChild(el("span", "", "PREDICT · Pre-Reveal Check"));
+    head.appendChild(el("span", "mono", String(pp.mode || "no_witness")));
+    wrap.appendChild(head);
+
+    const sc = pp.scope || {};
+    const src = pp.source || {};
+    const metaText = "Scope: " + (sc.subject_id || sc.contract_file || "review")
+      + (sc.domain ? (" · domain=" + sc.domain) : "")
+      + (sc.quantifier ? (" · quantifier=" + sc.quantifier) : "")
+      + " | Source: " + (src.kind || "none")
+      + (src.snapshot ? (" · " + String(src.snapshot).slice(0, 18)) : "");
+    wrap.appendChild(el("div", "predict-meta mono", metaText));
+    if (Array.isArray(src.limitations) && src.limitations.length > 0) {
+      wrap.appendChild(el("div", "predict-meta", "Limits: " + src.limitations.join(" · ")));
+    }
+    wrap.appendChild(el("div", "glance-v", String(pp.question || "")));
+
+    if (pp.when && typeof pp.when === "object" && Object.keys(pp.when).length > 0) {
+      wrap.appendChild(el("pre", "predict-draft-pre mono", "when: " + JSON.stringify(pp.when)));
+    }
+
+    const answerChoice = async (choiceId) => {
+      if (choiceId === "cancel") {
+        await submitGesture("cancel");
+        return;
+      }
+      try {
+        const res = await fetch("/api/predict/answer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Drift-Token": CSRF },
+          body: JSON.stringify({ choice_id: choiceId, note: noteVal.trim() })
+        });
+        if (!res.ok) return;
+        predictState = await res.json();
+        renderStage(false);
+        syncFooter();
+      } catch (_) {}
+    };
+
+    if (!predictState) {
+      const cList = Array.isArray(pp.choices) ? pp.choices : [];
+      if (cList.length > 0) {
+        const opts = el("div", "predict-choices");
+        cList.forEach(ch => {
+          const b = el("button", "predict-opt");
+          b.type = "button";
+          b.textContent = String(ch.label || ch.id);
+          b.addEventListener("click", () => answerChoice(String(ch.id)));
+          opts.appendChild(b);
+        });
+        wrap.appendChild(opts);
+      }
+      const acts = el("div", "predict-actions");
+      const und = el("button", "predict-opt");
+      und.type = "button";
+      und.textContent = "Undetermined (cannot tell from scope)";
+      und.addEventListener("click", () => answerChoice("undetermined"));
+      acts.appendChild(und);
+      const can = el("button", "predict-opt");
+      can.type = "button";
+      can.textContent = "Cancel review";
+      can.addEventListener("click", () => answerChoice("cancel"));
+      acts.appendChild(can);
+      wrap.appendChild(acts);
+    } else {
+      const rev = predictState.reveal || {};
+      const ct = rev.contrast || {};
+      const box = el("div", "predict-reveal");
+      box.setAttribute("data-predict-revealed", "1");
+      box.appendChild(el("div", "glance-k mono", "Revealed after prediction (" + String(predictState.prediction || "") + " · " + String(predictState.alignment || "") + ")"));
+      if (ct.head_claim) box.appendChild(el("div", "", "HEAD: " + String(ct.head_claim)));
+      if (ct.witness_observation) box.appendChild(el("div", "", "Witness: " + String(ct.witness_observation)));
+      if (ct.expected_source) box.appendChild(el("div", "predict-meta mono", "Expected source: " + String(ct.expected_source)));
+      if (predictState.draft_available && predictState.draft_toml) {
+        box.appendChild(el("pre", "predict-draft-pre mono", String(predictState.draft_toml)));
+        const expBtn = el("button", "predict-opt");
+        expBtn.type = "button";
+        expBtn.textContent = "Export draft [cases.*] for drift skill (0 approvals, no mutation)";
+        expBtn.addEventListener("click", () => submitGesture("predict_draft"));
+        box.appendChild(expBtn);
+      }
+      wrap.appendChild(box);
+    }
+    return wrap;
   }
 
   function renderAll(animate) {
@@ -3737,7 +4269,52 @@
     };
     if (isV2) {
       payload.confirmed_packet_ref = action === "approve" ? (REQ.packet_ref || "") : "";
-      payload.confirmed_groups = [];
+      payload.confirmed_groups = (action === "approve" && pktGroups.length > 1 && selectedGroupRefs.size < pktGroups.length)
+        ? Array.from(selectedGroupRefs).sort()
+        : [];
+    }
+    if (action === "approve" && REQ.passkey && REQ.passkey.enabled) {
+      if (passkeyUnavailableBlocked()) {
+        submitting = false;
+        rearm();
+        return;
+      }
+      if (window.PublicKeyCredential && navigator.credentials && navigator.credentials.get) {
+        try {
+          const cRes = await fetch("/api/passkey/challenge", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Drift-Token": CSRF },
+            body: JSON.stringify({
+              owner: ownerVal.trim(),
+              confirmed_groups: payload.confirmed_groups || [],
+              selections: sels
+            })
+          });
+          if (!cRes.ok) throw new Error("challenge_failed");
+          const cDoc = await cRes.json();
+          const allowCreds = (cDoc.allow_credentials || []).map(id => ({ type: "public-key", id: b64urlToBuf(id) }));
+          const cred = await navigator.credentials.get({
+            publicKey: {
+              challenge: b64urlToBuf(cDoc.challenge_b64url),
+              rpId: cDoc.rp_id,
+              allowCredentials: allowCreds,
+              userVerification: "required",
+              timeout: 60000
+            }
+          });
+          if (!cred || !cred.response) throw new Error("assertion_cancelled");
+          payload.passkey_assertion = {
+            credential_id: cred.id || bufToB64url(cred.rawId),
+            authenticator_data: bufToB64url(cred.response.authenticatorData),
+            client_data_json: bufToB64url(cred.response.clientDataJSON),
+            signature: bufToB64url(cred.response.signature)
+          };
+        } catch (_) {
+          submitting = false;
+          rearm();
+          return;
+        }
+      }
     }
     try {
       const res = await fetch("/api/gesture", {

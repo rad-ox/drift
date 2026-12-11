@@ -114,15 +114,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # `security-events: write` is used only when opt-in vars.DRIFT_UPLOAD_SARIF == 'true'
-      # (requires public repository or GitHub Advanced Security Code Scanning).
-      security-events: write
-      # Optional (private repos when enabling EITHER vars.DRIFT_UPLOAD_SARIF == 'true'
-      # OR vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true'):
-      # Uncomment `actions: read` below because `github/codeql-action/upload-sarif`
-      # queries the current Actions run to compute its analysis key, and the JUnit
-      # ratchet queries cross-run baseline provenance via the Actions REST API.
+      # Optional (private repos when enabling vars.DRIFT_ENABLE_JUNIT_RATCHET == 'true'):
+      # Uncomment `actions: read` below because the JUnit ratchet queries
+      # cross-run baseline provenance via the Actions REST API.
       # actions: read
+    outputs:
+      sarif_uploaded: ${{ steps.upload-sarif-artifact.outcome == 'success' }}
     steps:
       - name: Require protected default branch and pr-tests success
         id: preflight
@@ -195,9 +192,22 @@ jobs:
         #   `contracts: _head/.drift/contracts`,
         #   `signatures: _head/.drift/signatures`, `verify-time: <utc>`,
         #   `events: _work/events-only`.
+        env:
+          # Opt-in full 64-hex SHA-256 enforcement (default false).
+          # Enforces full 64-hex `sha256:` refs on contract `[approval]`
+          # (`behavior_ref`/`assurance_ref`) and grant/pact lock pins — NOT on
+          # `.drift/config.toml` `approval.ref` (compact 12-hex) or event
+          # digests. Enable `vars.DRIFT_STRICT_HEX = 'true'` only after
+          # migrating contract approvals and lock pins to full 64-hex refs.
+          STRICT_HEX: ${{ vars.DRIFT_STRICT_HEX || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p _work
+
+          case "${STRICT_HEX:-false}" in
+            true|false) ;;
+            *) echo "protected-verify: invalid DRIFT_STRICT_HEX '${STRICT_HEX}' (expected 'true' or 'false')" >&2; exit 2 ;;
+          esac
 
           if [ ! -f "_base/verifier/drift_verify.py" ]; then
             echo "protected-verify: signing setup error: missing pinned verifier _base/verifier/drift_verify.py" >&2
@@ -366,6 +376,9 @@ jobs:
             --events _work/events-only
             --json
           )
+          if [ "${STRICT_HEX:-false}" = "true" ]; then
+            verify_args+=(--strict-hex)
+          fi
 
           set +e
           python3 -B _base/verifier/drift_verify.py "${verify_args[@]}" > _work/drift-verdict.json
@@ -539,16 +552,43 @@ jobs:
           fi
           python3 -B _base/verifier/drift_junit_ratchet.py "${ratchet_args[@]}"
 
-      - name: Upload DRIFT SARIF report (opt-in; requires Code Scanning)
-        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_UPLOAD_SARIF == 'true' && hashFiles('_work/drift-gate.sarif') != '' }}
+      - name: Upload SARIF artifact for isolated upload-sarif job (opt-in)
+        id: upload-sarif-artifact
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_UPLOAD_SARIF == 'true' && (hashFiles('_work/drift-gate.sarif') != '' || hashFiles('_work/junit-ratchet.sarif') != '') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drift-protected-sarif
+          path: _work/*.sarif
+          if-no-files-found: error
+          retention-days: 7
+
+  upload-sarif:
+    name: Upload DRIFT SARIF (Optional)
+    needs: protected-verify
+    if: ${{ always() && !cancelled() && vars.DRIFT_UPLOAD_SARIF == 'true' && needs.protected-verify.outputs.sarif_uploaded == 'true' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    permissions:
+      security-events: write
+      # Optional (private repos): uncomment `actions: read` if GitHub Code Scanning
+      # requires run metadata lookup during upload-sarif.
+      # actions: read
+    steps:
+      - name: Download SARIF artifact from protected-verify (same run, zero checkout)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drift-protected-sarif
+          path: _sarif
+
+      - name: Upload DRIFT SARIF report (requires Code Scanning)
+        if: ${{ hashFiles('_sarif/drift-gate.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47 # v3.28.18
         with:
-          sarif_file: _work/drift-gate.sarif
+          sarif_file: _sarif/drift-gate.sarif
           category: drift-protected-gate
 
-      - name: Upload JUnit Ratchet SARIF report (opt-in; requires Code Scanning)
-        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && vars.DRIFT_UPLOAD_SARIF == 'true' && hashFiles('_work/junit-ratchet.sarif') != '' }}
+      - name: Upload JUnit Ratchet SARIF report (requires Code Scanning)
+        if: ${{ hashFiles('_sarif/junit-ratchet.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47 # v3.28.18
         with:
-          sarif_file: _work/junit-ratchet.sarif
+          sarif_file: _sarif/junit-ratchet.sarif
           category: drift-junit-ratchet

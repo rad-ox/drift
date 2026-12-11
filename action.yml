@@ -23,7 +23,7 @@ inputs:
     required: false
     default: 'verifier'
   cross-verify:
-    description: 'Cross-verify gate JSON against Action-bundled MIT verifier ("true"|"false")'
+    description: 'Cross-verify gate JSON against Action-bundled MIT verifier ("true"|"false"; independent cross-verification requires mode: "cli")'
     required: false
     default: 'false'
   pr-comment:
@@ -158,7 +158,8 @@ runs:
       run: |
         set -euo pipefail
         unset GITHUB_TOKEN GH_TOKEN INPUT_GITHUB_TOKEN DRIFT_ACTIONS_TOKEN
-        _to_posix() {
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _drift_p() {
           local p="$1" drv rest
           [ -n "$p" ] || return 0
           case "$p" in
@@ -166,133 +167,29 @@ runs:
               if [ -x /usr/bin/cygpath ]; then
                 /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
               fi
-              drv="${p:0:1}"
-              drv="${drv,,}"
-              rest="${p:2}"
-              rest="${rest//\\//}"
-              printf '/%s%s' "$drv" "$rest"
+              drv="${p:0:1}"; drv="${drv,,}"; rest="${p:2}"
+              printf '/%s%s' "$drv" "${rest//\\//}"
               ;;
-            *)
-              printf '%s' "${p//\\//}"
-              ;;
+            *) printf '%s' "${p//\\//}" ;;
           esac
         }
-        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
-        _abs_path() {
-          local p="$1"
-          [ -n "$p" ] || return 0
-          case "$p" in
-            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
-            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
-          esac
-        }
-        _sanitize_path() {
-          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
-          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
-          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
-            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
-          fi
-          _ad_to() {
-            local target="$1" x="$2" rp cur
-            [ -n "$x" ] || return 0
-            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            [ -d "$x" ] && [ -x "$x" ] || return 0
-            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
-            [ -n "$rp" ] || return 0
-            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
-            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
-            if [ "$target" = "py" ]; then
-              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
-              py_sp="${py_sp:+$py_sp:}$rp"
-            else
-              case ":$sp:" in *":$rp:"*) return 0 ;; esac
-              sp="${sp:+$sp:}$rp"
-            fi
-          }
-          pl_p="$(_to_posix "${pythonLocation:-}")"
-          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
-          if [ -n "$pl_p" ]; then
-            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
-              _ad_to py "$d"
-            done
-          fi
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
-              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
-              _ad_to py "$d"
-            done
-          fi
-          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
-            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
-            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
-            /c/hostedtoolcache/windows/Python/*/x64; do
-            _ad_to main "$d"
-          done
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/PowerShell/*/x64; do
-              _ad_to main "$d"
-            done
-          fi
-          if [ -n "$py_sp" ]; then
-            IFS=':' read -ra _py_arr <<< "$py_sp"
-            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
-              _ad_to main "$d"
-            done
-          fi
-          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
-        }
-        _sanitize_path
-        resolve_tool() {
-          local kind="$1" c d n t tp names search_dirs
-          if [ "$kind" = "python" ]; then
-            names=(python3 python python.exe)
-            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
-          else
-            names=(pwsh pwsh.exe)
-            search_dirs="${PATH:-}"
-          fi
-          [ -n "$search_dirs" ] || return 1
-          IFS=':' read -ra _pd <<< "$search_dirs"
-          for d in "${_pd[@]+"${_pd[@]}"}"; do
-            [ -n "$d" ] || continue
-            for n in "${names[@]}"; do
-              c="${d%/}/${n}"
-              [ -f "$c" ] && [ -x "$c" ] || continue
-              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
-              tp="${t%/*}"
-              [ -n "$tp" ] || tp="/"
-              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
-              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
-              if [ "$kind" = "python" ]; then
-                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
-              fi
-              printf '%s' "$c"
-              return 0
-            done
-          done
-          return 1
-        }
-        _enter_action_cwd() {
-          local act_p act_r
-          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
-          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
-            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
-            if [ -n "$act_r" ]; then
-              case "$act_r" in
-                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
-                *)
-                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
-                    cd -- "$act_r"
-                    return 0
-                  fi
-                  ;;
-              esac
-            fi
-          fi
-          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
-          cd -- "$_action_tmp_cwd"
-        }
+        _boot_ws="$(_drift_p "${GITHUB_WORKSPACE:-}")"
+        if [ -n "$_boot_ws" ] && [ -d "$_boot_ws" ]; then
+          _boot_ws="$(cd -P -- "$_boot_ws" 2>/dev/null && pwd || true)"
+        fi
+        _boot_ap="$(_drift_p "${GITHUB_ACTION_PATH:-}")"
+        while [ "${#_boot_ap}" -gt 1 ] && [ "${_boot_ap%/}" != "$_boot_ap" ]; do
+          _boot_ap="${_boot_ap%/}"
+        done
+        case "$_boot_ap" in /*|[A-Za-z]:/*) ;; *) echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2 ;; esac
+        [ ! -L "$_boot_ap" ] && [ -d "$_boot_ap" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        ACTION_DIR="$(cd -P -- "$_boot_ap" 2>/dev/null && pwd)" || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        case "$ACTION_DIR" in "$_ORIG_PWD"|"$_ORIG_PWD"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        if [ -n "$_boot_ws" ]; then
+          case "$ACTION_DIR" in "$_boot_ws"|"$_boot_ws"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        fi
+        [ ! -L "$ACTION_DIR/action" ] && [ -d "$ACTION_DIR/action" ] && [ ! -L "$ACTION_DIR/action/runtime.sh" ] && [ -f "$ACTION_DIR/action/runtime.sh" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        . "$ACTION_DIR/action/runtime.sh" 
         _action_tmp_cwd=""
         trap '[ -n "${_action_tmp_cwd:-}" ] && [ -d "$_action_tmp_cwd" ] && rm -rf "$_action_tmp_cwd"' EXIT
         py_bin="$(resolve_tool python)" || { echo "drift-action: Python 3.11+ required" >&2; exit 2; }
@@ -331,7 +228,8 @@ runs:
       run: |
         set -euo pipefail
         unset GITHUB_TOKEN GH_TOKEN INPUT_GITHUB_TOKEN DRIFT_ACTIONS_TOKEN
-        _to_posix() {
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _drift_p() {
           local p="$1" drv rest
           [ -n "$p" ] || return 0
           case "$p" in
@@ -339,133 +237,29 @@ runs:
               if [ -x /usr/bin/cygpath ]; then
                 /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
               fi
-              drv="${p:0:1}"
-              drv="${drv,,}"
-              rest="${p:2}"
-              rest="${rest//\\//}"
-              printf '/%s%s' "$drv" "$rest"
+              drv="${p:0:1}"; drv="${drv,,}"; rest="${p:2}"
+              printf '/%s%s' "$drv" "${rest//\\//}"
               ;;
-            *)
-              printf '%s' "${p//\\//}"
-              ;;
+            *) printf '%s' "${p//\\//}" ;;
           esac
         }
-        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
-        _abs_path() {
-          local p="$1"
-          [ -n "$p" ] || return 0
-          case "$p" in
-            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
-            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
-          esac
-        }
-        _sanitize_path() {
-          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
-          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
-          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
-            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
-          fi
-          _ad_to() {
-            local target="$1" x="$2" rp cur
-            [ -n "$x" ] || return 0
-            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            [ -d "$x" ] && [ -x "$x" ] || return 0
-            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
-            [ -n "$rp" ] || return 0
-            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
-            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
-            if [ "$target" = "py" ]; then
-              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
-              py_sp="${py_sp:+$py_sp:}$rp"
-            else
-              case ":$sp:" in *":$rp:"*) return 0 ;; esac
-              sp="${sp:+$sp:}$rp"
-            fi
-          }
-          pl_p="$(_to_posix "${pythonLocation:-}")"
-          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
-          if [ -n "$pl_p" ]; then
-            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
-              _ad_to py "$d"
-            done
-          fi
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
-              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
-              _ad_to py "$d"
-            done
-          fi
-          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
-            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
-            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
-            /c/hostedtoolcache/windows/Python/*/x64; do
-            _ad_to main "$d"
-          done
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/PowerShell/*/x64; do
-              _ad_to main "$d"
-            done
-          fi
-          if [ -n "$py_sp" ]; then
-            IFS=':' read -ra _py_arr <<< "$py_sp"
-            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
-              _ad_to main "$d"
-            done
-          fi
-          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
-        }
-        _sanitize_path
-        resolve_tool() {
-          local kind="$1" c d n t tp names search_dirs
-          if [ "$kind" = "python" ]; then
-            names=(python3 python python.exe)
-            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
-          else
-            names=(pwsh pwsh.exe)
-            search_dirs="${PATH:-}"
-          fi
-          [ -n "$search_dirs" ] || return 1
-          IFS=':' read -ra _pd <<< "$search_dirs"
-          for d in "${_pd[@]+"${_pd[@]}"}"; do
-            [ -n "$d" ] || continue
-            for n in "${names[@]}"; do
-              c="${d%/}/${n}"
-              [ -f "$c" ] && [ -x "$c" ] || continue
-              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
-              tp="${t%/*}"
-              [ -n "$tp" ] || tp="/"
-              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
-              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
-              if [ "$kind" = "python" ]; then
-                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
-              fi
-              printf '%s' "$c"
-              return 0
-            done
-          done
-          return 1
-        }
-        _enter_action_cwd() {
-          local act_p act_r
-          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
-          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
-            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
-            if [ -n "$act_r" ]; then
-              case "$act_r" in
-                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
-                *)
-                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
-                    cd -- "$act_r"
-                    return 0
-                  fi
-                  ;;
-              esac
-            fi
-          fi
-          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
-          cd -- "$_action_tmp_cwd"
-        }
+        _boot_ws="$(_drift_p "${GITHUB_WORKSPACE:-}")"
+        if [ -n "$_boot_ws" ] && [ -d "$_boot_ws" ]; then
+          _boot_ws="$(cd -P -- "$_boot_ws" 2>/dev/null && pwd || true)"
+        fi
+        _boot_ap="$(_drift_p "${GITHUB_ACTION_PATH:-}")"
+        while [ "${#_boot_ap}" -gt 1 ] && [ "${_boot_ap%/}" != "$_boot_ap" ]; do
+          _boot_ap="${_boot_ap%/}"
+        done
+        case "$_boot_ap" in /*|[A-Za-z]:/*) ;; *) echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2 ;; esac
+        [ ! -L "$_boot_ap" ] && [ -d "$_boot_ap" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        ACTION_DIR="$(cd -P -- "$_boot_ap" 2>/dev/null && pwd)" || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        case "$ACTION_DIR" in "$_ORIG_PWD"|"$_ORIG_PWD"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        if [ -n "$_boot_ws" ]; then
+          case "$ACTION_DIR" in "$_boot_ws"|"$_boot_ws"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        fi
+        [ ! -L "$ACTION_DIR/action" ] && [ -d "$ACTION_DIR/action" ] && [ ! -L "$ACTION_DIR/action/runtime.sh" ] && [ -f "$ACTION_DIR/action/runtime.sh" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        . "$ACTION_DIR/action/runtime.sh" 
         _action_tmp_cwd=""
         trap '[ -n "${_action_tmp_cwd:-}" ] && [ -d "$_action_tmp_cwd" ] && rm -rf "$_action_tmp_cwd" || true' EXIT
         py_bin="$(resolve_tool python)" || { echo "drift-action: Python 3.11+ required" >&2; exit 2; }
@@ -589,7 +383,9 @@ runs:
         DRIFT_WIN_CLI_PREFIX: ${{ steps.win-cli.outputs.cli-prefix }}
       run: |
         set -euo pipefail
-        _to_posix() {
+        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _drift_p() {
           local p="$1" drv rest
           [ -n "$p" ] || return 0
           case "$p" in
@@ -597,140 +393,29 @@ runs:
               if [ -x /usr/bin/cygpath ]; then
                 /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
               fi
-              drv="${p:0:1}"
-              drv="${drv,,}"
-              rest="${p:2}"
-              rest="${rest//\\//}"
-              printf '/%s%s' "$drv" "$rest"
+              drv="${p:0:1}"; drv="${drv,,}"; rest="${p:2}"
+              printf '/%s%s' "$drv" "${rest//\\//}"
               ;;
-            *)
-              printf '%s' "${p//\\//}"
-              ;;
+            *) printf '%s' "${p//\\//}" ;;
           esac
         }
-        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
-        _abs_path() {
-          local p="$1"
-          [ -n "$p" ] || return 0
-          case "$p" in
-            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
-            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
-          esac
-        }
-        _sanitize_path() {
-          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
-          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
-          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
-            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
-          fi
-          _ad_to() {
-            local target="$1" x="$2" rp cur
-            [ -n "$x" ] || return 0
-            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            [ -d "$x" ] && [ -x "$x" ] || return 0
-            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
-            [ -n "$rp" ] || return 0
-            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
-            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
-            if [ "$target" = "py" ]; then
-              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
-              py_sp="${py_sp:+$py_sp:}$rp"
-            else
-              case ":$sp:" in *":$rp:"*) return 0 ;; esac
-              sp="${sp:+$sp:}$rp"
-            fi
-          }
-          pl_p="$(_to_posix "${pythonLocation:-}")"
-          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
-          if [ -n "$pl_p" ]; then
-            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
-              _ad_to py "$d"
-            done
-          fi
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
-              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
-              _ad_to py "$d"
-            done
-          fi
-          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
-            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
-            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
-            /c/hostedtoolcache/windows/Python/*/x64; do
-            _ad_to main "$d"
-          done
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/PowerShell/*/x64; do
-              _ad_to main "$d"
-            done
-          fi
-          if [ -n "$py_sp" ]; then
-            IFS=':' read -ra _py_arr <<< "$py_sp"
-            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
-              _ad_to main "$d"
-            done
-          fi
-          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
-        }
-        _sanitize_path
-        resolve_tool() {
-          local kind="$1" c d n t tp names search_dirs
-          if [ "$kind" = "python" ]; then
-            names=(python3 python python.exe)
-            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
-          else
-            names=(pwsh pwsh.exe)
-            search_dirs="${PATH:-}"
-          fi
-          [ -n "$search_dirs" ] || return 1
-          IFS=':' read -ra _pd <<< "$search_dirs"
-          for d in "${_pd[@]+"${_pd[@]}"}"; do
-            [ -n "$d" ] || continue
-            for n in "${names[@]}"; do
-              c="${d%/}/${n}"
-              [ -f "$c" ] && [ -x "$c" ] || continue
-              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
-              tp="${t%/*}"
-              [ -n "$tp" ] || tp="/"
-              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
-              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
-              if [ "$kind" = "python" ]; then
-                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
-              fi
-              printf '%s' "$c"
-              return 0
-            done
-          done
-          return 1
-        }
-        _enter_action_cwd() {
-          local act_p act_r
-          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
-          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
-            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
-            if [ -n "$act_r" ]; then
-              case "$act_r" in
-                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
-                *)
-                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
-                    cd -- "$act_r"
-                    return 0
-                  fi
-                  ;;
-              esac
-            fi
-          fi
-          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
-          cd -- "$_action_tmp_cwd"
-        }
-        _check_action_helper() {
-          local p="$act_path/action" ws="${_SAFE_WS:-$_SAFE_CWD}" dir
-          case "$act_path" in /*|[A-Za-z]:/*) ;; *) fail "invalid Action path" ;; esac
-          [ ! -L "$p" ] && [ ! -L "$p/$1" ] && [ -f "$p/$1" ] || fail "unsafe Action helper: $1"
-          dir="$(cd -P -- "$p" && pwd)" || fail "invalid Action helper path"
-          case "$dir" in "$_SAFE_CWD"|"$_SAFE_CWD"/*|"$ws"|"$ws"/*) fail "Action helper inside checkout" ;; esac
-        }
+        _boot_ws="$(_drift_p "${GITHUB_WORKSPACE:-}")"
+        if [ -n "$_boot_ws" ] && [ -d "$_boot_ws" ]; then
+          _boot_ws="$(cd -P -- "$_boot_ws" 2>/dev/null && pwd || true)"
+        fi
+        _boot_ap="$(_drift_p "${GITHUB_ACTION_PATH:-}")"
+        while [ "${#_boot_ap}" -gt 1 ] && [ "${_boot_ap%/}" != "$_boot_ap" ]; do
+          _boot_ap="${_boot_ap%/}"
+        done
+        case "$_boot_ap" in /*|[A-Za-z]:/*) ;; *) echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2 ;; esac
+        [ ! -L "$_boot_ap" ] && [ -d "$_boot_ap" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        ACTION_DIR="$(cd -P -- "$_boot_ap" 2>/dev/null && pwd)" || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        case "$ACTION_DIR" in "$_ORIG_PWD"|"$_ORIG_PWD"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        if [ -n "$_boot_ws" ]; then
+          case "$ACTION_DIR" in "$_boot_ws"|"$_boot_ws"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        fi
+        [ ! -L "$ACTION_DIR/action" ] && [ -d "$ACTION_DIR/action" ] && [ ! -L "$ACTION_DIR/action/runtime.sh" ] && [ -f "$ACTION_DIR/action/runtime.sh" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        . "$ACTION_DIR/action/runtime.sh" 
         report_json="" cross_json="" norm_json="" pnorm_json="" summary_md="" drift_prefix="" _action_tmp_cwd=""
         cleanup() {
           rm -f "${report_json:-}" "${cross_json:-}" "${norm_json:-}" "${pnorm_json:-}" "${summary_md:-}"
@@ -742,7 +427,6 @@ runs:
           fi
         }
         trap cleanup EXIT
-        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN
         fail() { echo "drift-action: $1" >&2; exit 2; }
         case "${INPUT_MODE-}" in
           verifier|cli) ;;
@@ -945,8 +629,8 @@ runs:
         pnorm_rc=$?
         set -e
 
-        parity_note=""
-        if [ "${INPUT_CROSS_VERIFY}" = "true" ]; then
+        parity_note="" cross_verify_note=""
+        if [ "${INPUT_CROSS_VERIFY}" = "true" ] && [ "${INPUT_MODE}" = "cli" ]; then
           set +e
           "$py_bin" -I -B "${act_path}/verifier/drift_verify.py" \
             "$abs_contracts" --config "$abs_config" --events "$abs_events" \
@@ -962,6 +646,10 @@ runs:
             parity_note="> **Cross-Verify Disagreement (exit 2):** Primary (rc=${orig_gate_rc}, valid=${pnorm_rc}) and verifier (rc=${cross_rc}) disagreed."
           fi
         else
+          if [ "${INPUT_CROSS_VERIFY}" = "true" ] && [ "${INPUT_MODE}" = "verifier" ]; then
+            cross_verify_note="Independent cross-verification was not run under mode: verifier (single MIT verifier run); set mode: cli to cross-verify against the MIT verifier."
+            echo "drift-action: $cross_verify_note" >&2
+          fi
           norm_rc="$pnorm_rc"
           [ "$norm_rc" -eq 0 ] && cp "$pnorm_json" "$norm_json"
         fi
@@ -995,8 +683,12 @@ runs:
             printf 'error=%s\n' "$gate_err" >> "$GITHUB_OUTPUT"
           fi
           [ -n "$parity_note" ] && printf 'note=%s\n' "$parity_note" >> "$GITHUB_OUTPUT"
-        elif [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_md" ]; then
-          cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$cross_verify_note" ] && printf 'cross_verify_note=%s\n' "$cross_verify_note" >> "$GITHUB_OUTPUT"
+        else
+          [ -n "$cross_verify_note" ] && printf '\n> **Cross-Verify (not run):** %s\n' "$cross_verify_note" >> "$summary_md"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_md" ]; then
+            cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
+          fi
         fi
         exit "$gate_rc"
 
@@ -1013,9 +705,24 @@ runs:
         DRIFT_GATE_REPORT: ${{ steps.gate.outputs.report }}
         DRIFT_GATE_ERROR: ${{ steps.gate.outputs.error }}
         DRIFT_GATE_NOTE: ${{ steps.gate.outputs.note }}
+        DRIFT_CROSS_VERIFY_NOTE: ${{ steps.gate.outputs.cross_verify_note }}
       run: |
         set -euo pipefail
-        _to_posix() {
+        if [ "${INPUT_PR_COMMENT:-false}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ]; then
+          echo "drift-action: security error: pr-comment=true forbidden under pull_request_target (docs/workflows/github-actions.md)" >&2
+          exit 2
+        fi
+        _ti="${INPUT_GITHUB_TOKEN:-}"
+        _te="${GITHUB_TOKEN:-}"
+        _tb="${DRIFT_ACTIONS_TOKEN:-}"
+        _post_tok="${_ti:-$_te}"
+        _post_builtin="0"
+        if [ -n "$_tb" ] && [ -n "$_post_tok" ] && [ "$_post_tok" = "$_tb" ]; then
+          _post_builtin="1"
+        fi
+        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN _ti _te _tb
+        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
+        _drift_p() {
           local p="$1" drv rest
           [ -n "$p" ] || return 0
           case "$p" in
@@ -1023,140 +730,29 @@ runs:
               if [ -x /usr/bin/cygpath ]; then
                 /usr/bin/cygpath -u -- "$p" 2>/dev/null && return 0
               fi
-              drv="${p:0:1}"
-              drv="${drv,,}"
-              rest="${p:2}"
-              rest="${rest//\\//}"
-              printf '/%s%s' "$drv" "$rest"
+              drv="${p:0:1}"; drv="${drv,,}"; rest="${p:2}"
+              printf '/%s%s' "$drv" "${rest//\\//}"
               ;;
-            *)
-              printf '%s' "${p//\\//}"
-              ;;
+            *) printf '%s' "${p//\\//}" ;;
           esac
         }
-        _ORIG_PWD="$(cd -P . 2>/dev/null && pwd)" || _ORIG_PWD="$PWD"
-        _abs_path() {
-          local p="$1"
-          [ -n "$p" ] || return 0
-          case "$p" in
-            /*|[A-Za-z]:/*|[A-Za-z]:\\*) printf '%s' "$p" ;;
-            *) printf '%s/%s' "${_ORIG_PWD%/}" "$p" ;;
-          esac
-        }
-        _sanitize_path() {
-          local cr="$_ORIG_PWD" wr="" sp="" py_sp="" d ws_p pl_p tc_p
-          ws_p="$(_to_posix "${GITHUB_WORKSPACE:-}")"
-          if [ -n "$ws_p" ] && [ -d "$ws_p" ]; then
-            wr="$(cd -P -- "$ws_p" 2>/dev/null && pwd || true)"
-          fi
-          _ad_to() {
-            local target="$1" x="$2" rp cur
-            [ -n "$x" ] || return 0
-            case "$x" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            [ -d "$x" ] && [ -x "$x" ] || return 0
-            rp="$(cd -P -- "$x" 2>/dev/null && pwd)" || return 0
-            [ -n "$rp" ] || return 0
-            case "$rp" in /*|[A-Za-z]:/*) ;; *) return 0 ;; esac
-            case "$rp" in "$cr"|"$cr"/*) return 0 ;; esac
-            [ -n "$wr" ] && case "$rp" in "$wr"|"$wr"/*) return 0 ;; esac
-            if [ "$target" = "py" ]; then
-              case ":$py_sp:" in *":$rp:"*) return 0 ;; esac
-              py_sp="${py_sp:+$py_sp:}$rp"
-            else
-              case ":$sp:" in *":$rp:"*) return 0 ;; esac
-              sp="${sp:+$sp:}$rp"
-            fi
-          }
-          pl_p="$(_to_posix "${pythonLocation:-}")"
-          tc_p="$(_to_posix "${RUNNER_TOOL_CACHE:-}")"
-          if [ -n "$pl_p" ]; then
-            for d in "${pl_p%/}/bin" "${pl_p%/}"; do
-              _ad_to py "$d"
-            done
-          fi
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/Python/*/x64/bin "${tc_p%/}"/Python/*/x64 \
-              "${tc_p%/}"/Python/*/arm64/bin "${tc_p%/}"/Python/*/arm64; do
-              _ad_to py "$d"
-            done
-          fi
-          for d in /usr/bin /bin /usr/sbin /sbin /usr/local/bin /opt/homebrew/bin \
-            /mingw64/bin "/c/Program Files/Git/usr/bin" "/c/Program Files/Git/mingw64/bin" \
-            "/c/Program Files/PowerShell/7" /c/Windows/System32 /c/Windows/System32/OpenSSH \
-            /c/hostedtoolcache/windows/Python/*/x64; do
-            _ad_to main "$d"
-          done
-          if [ -n "$tc_p" ]; then
-            for d in "${tc_p%/}"/PowerShell/*/x64; do
-              _ad_to main "$d"
-            done
-          fi
-          if [ -n "$py_sp" ]; then
-            IFS=':' read -ra _py_arr <<< "$py_sp"
-            for d in "${_py_arr[@]+"${_py_arr[@]}"}"; do
-              _ad_to main "$d"
-            done
-          fi
-          export PATH="$sp" _SAFE_CWD="$cr" _SAFE_WS="$wr" _SAFE_PY_DIRS="$py_sp" NoDefaultCurrentDirectoryInExePath=1
-        }
-        _sanitize_path
-        resolve_tool() {
-          local kind="$1" c d n t tp names search_dirs
-          if [ "$kind" = "python" ]; then
-            names=(python3 python python.exe)
-            search_dirs="${_SAFE_PY_DIRS:+${_SAFE_PY_DIRS}:}${PATH:-}"
-          else
-            names=(pwsh pwsh.exe)
-            search_dirs="${PATH:-}"
-          fi
-          [ -n "$search_dirs" ] || return 1
-          IFS=':' read -ra _pd <<< "$search_dirs"
-          for d in "${_pd[@]+"${_pd[@]}"}"; do
-            [ -n "$d" ] || continue
-            for n in "${names[@]}"; do
-              c="${d%/}/${n}"
-              [ -f "$c" ] && [ -x "$c" ] || continue
-              t="$(readlink -f -- "$c" 2>/dev/null || printf '%s' "$c")"
-              tp="${t%/*}"
-              [ -n "$tp" ] || tp="/"
-              case "$tp" in "$_SAFE_CWD"|"$_SAFE_CWD"/*) continue ;; esac
-              [ -n "$_SAFE_WS" ] && case "$tp" in "$_SAFE_WS"|"$_SAFE_WS"/*) continue ;; esac
-              if [ "$kind" = "python" ]; then
-                "$c" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 || continue
-              fi
-              printf '%s' "$c"
-              return 0
-            done
-          done
-          return 1
-        }
-        _enter_action_cwd() {
-          local act_p act_r
-          act_p="$(_to_posix "${GITHUB_ACTION_PATH:-}")"
-          if [ -n "$act_p" ] && [ -d "$act_p" ]; then
-            act_r="$(cd -P -- "$act_p" 2>/dev/null && pwd || true)"
-            if [ -n "$act_r" ]; then
-              case "$act_r" in
-                "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
-                *)
-                  if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
-                    cd -- "$act_r"
-                    return 0
-                  fi
-                  ;;
-              esac
-            fi
-          fi
-          _action_tmp_cwd="$(mktemp -d "${RUNNER_TEMP:-/tmp}/drift-action-cwd.XXXXXX")"
-          cd -- "$_action_tmp_cwd"
-        }
-        _check_action_helper() {
-          local p="$act_path/action" ws="${_SAFE_WS:-$_SAFE_CWD}" dir
-          case "$act_path" in /*|[A-Za-z]:/*) ;; *) fail "invalid Action path" ;; esac
-          [ ! -L "$p" ] && [ ! -L "$p/$1" ] && [ -f "$p/$1" ] || fail "unsafe Action helper: $1"
-          dir="$(cd -P -- "$p" && pwd)" || fail "invalid Action helper path"
-          case "$dir" in "$_SAFE_CWD"|"$_SAFE_CWD"/*|"$ws"|"$ws"/*) fail "Action helper inside checkout" ;; esac
-        }
+        _boot_ws="$(_drift_p "${GITHUB_WORKSPACE:-}")"
+        if [ -n "$_boot_ws" ] && [ -d "$_boot_ws" ]; then
+          _boot_ws="$(cd -P -- "$_boot_ws" 2>/dev/null && pwd || true)"
+        fi
+        _boot_ap="$(_drift_p "${GITHUB_ACTION_PATH:-}")"
+        while [ "${#_boot_ap}" -gt 1 ] && [ "${_boot_ap%/}" != "$_boot_ap" ]; do
+          _boot_ap="${_boot_ap%/}"
+        done
+        case "$_boot_ap" in /*|[A-Za-z]:/*) ;; *) echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2 ;; esac
+        [ ! -L "$_boot_ap" ] && [ -d "$_boot_ap" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        ACTION_DIR="$(cd -P -- "$_boot_ap" 2>/dev/null && pwd)" || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        case "$ACTION_DIR" in "$_ORIG_PWD"|"$_ORIG_PWD"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        if [ -n "$_boot_ws" ]; then
+          case "$ACTION_DIR" in "$_boot_ws"|"$_boot_ws"/*) echo "drift-action: Action helper inside checkout" >&2; exit 2 ;; esac
+        fi
+        [ ! -L "$ACTION_DIR/action" ] && [ -d "$ACTION_DIR/action" ] && [ ! -L "$ACTION_DIR/action/runtime.sh" ] && [ -f "$ACTION_DIR/action/runtime.sh" ] || { echo "drift-action: unsafe Action helper: runtime.sh" >&2; exit 2; }
+        . "$ACTION_DIR/action/runtime.sh" 
         receipt_md="" _action_tmp_cwd=""
         cleanup() {
           rm -f "${receipt_md:-}" || true
@@ -1170,19 +766,6 @@ runs:
           fi
         }
         trap cleanup EXIT
-        fail() { echo "drift-action: $1" >&2; exit 2; }
-        if [ "${INPUT_PR_COMMENT:-false}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ]; then
-          fail "security error: pr-comment=true forbidden under pull_request_target (docs/workflows/github-actions.md)"
-        fi
-        _ti="${INPUT_GITHUB_TOKEN:-}"
-        _te="${GITHUB_TOKEN:-}"
-        _tb="${DRIFT_ACTIONS_TOKEN:-}"
-        _post_tok="${_ti:-$_te}"
-        _post_builtin="0"
-        if [ -n "$_tb" ] && [ -n "$_post_tok" ] && [ "$_post_tok" = "$_tb" ]; then
-          _post_builtin="1"
-        fi
-        unset INPUT_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN DRIFT_ACTIONS_TOKEN _ti _te _tb
         py_bin="$(resolve_tool python)" || fail "Python 3.11+ required"
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           GITHUB_STEP_SUMMARY="$(_abs_path "$GITHUB_STEP_SUMMARY")"
@@ -1202,6 +785,7 @@ runs:
         [ -n "${DRIFT_GATE_REPORT:-}" ] && [ -f "$DRIFT_GATE_REPORT" ] && compose_args+=(--gate-json "$DRIFT_GATE_REPORT") || true
         [ -n "${DRIFT_GATE_ERROR:-}" ] && compose_args+=(--gate-error "$DRIFT_GATE_ERROR") || true
         [ -n "${DRIFT_GATE_NOTE:-}" ] && compose_args+=(--parity-note "$DRIFT_GATE_NOTE") || true
+        [ -n "${DRIFT_CROSS_VERIFY_NOTE:-}" ] && compose_args+=(--cross-verify-note "$DRIFT_CROSS_VERIFY_NOTE") || true
         [ -n "${DRIFT_JUNIT_REPORT:-}" ] && [ -f "$DRIFT_JUNIT_REPORT" ] && compose_args+=(--junit-json "$DRIFT_JUNIT_REPORT") || true
         [ -n "${DRIFT_REPLAY_REPORT:-}" ] && [ -f "$DRIFT_REPLAY_REPORT" ] && compose_args+=(--replay-json "$DRIFT_REPLAY_REPORT") || true
         [ -n "${GITHUB_SHA:-}" ] && compose_args+=(--commit-sha "$GITHUB_SHA") || true

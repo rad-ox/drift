@@ -1,0 +1,23 @@
+drift = "0.3"
+profile = "durability-recovery@1"
+
+[requires]
+proof = "verified"
+
+[params]
+fault_model = { type = "string", enum = ["power_loss", "process_crash", "disk_flush_reorder", "fs_torn_write"] }
+backend_class = { type = "string", enum = ["isolated_sacrificial_fs", "isolated_sacrificial_kv", "isolated_sacrificial_wal"] }
+fixture_id = "string"
+recovery_oracle = "string"
+
+[schema.when]
+fault_point = { type = "string", len = { min = 1 } }
+acked_writes = { type = "int", min = 0 }
+window_id = { type = "string", len = { min = 1 } }
+sacrificial_target = { type = "bool" }
+
+[schema.then]
+recovered_acked_writes = { type = "int", min = 0, ptr = "/recovered_acked_writes" }
+false_ack_count = { type = "int", min = 0, ptr = "/false_ack_count" }
+recovery_state = { type = "string", enum = ["recovered", "false_ack", "recovery_interrupted", "uncovered_domain"], ptr = "/recovery_state" }
+oracle_status = { type = "string", enum = ["consistent", "diverged", "unavailable"], ptr = "/oracle_status" }

@@ -1,0 +1,62 @@
+{
+  "description": "MIT-licensed independent golden fixtures for symmetry-matrix@1 (A16, A17, A19) and distinct non-SYMMETRY control A18. Raw public test-vector bytes never appear in contracts, events, or receipts.",
+  "license": "MIT",
+  "matrices": {
+    "a16-canonical-id": {
+      "authority_kind": "opaque",
+      "contract": "a16-canonical-id.toml",
+      "expected": {
+        "a0": "acc4c68c799a1fd21bf54f1fc44ec08d9ce16ab13cb284c1021302ca3ff8d270",
+        "a1": "881dee7afabdfb0b39ab7def2b9e6fc9eab4ec27931d9ee0bb6e116b106b6aea"
+      },
+      "fixture_version": "sym-a16-v1",
+      "profile": "symmetry-matrix@1",
+      "symmetry_covered": true
+    },
+    "a17-keyed-hmac": {
+      "authority_kind": "secret",
+      "contract": "a17-keyed-hmac.toml",
+      "expected": {
+        "a0": "digest:e7ff6f0c4d61d8a0e0f966bbdfe1d83e2726e85849fd6ce88703b11417814277",
+        "a1": "digest:eaae7f1b1c105f742c5492cf5565141a644efee59a555c07217fa627d6488e63",
+        "unkeyed_forbidden": "digest:c98e85f249002f03068e2a61e1a1df5c0db035d6cdf41d00ff6056ed63060947"
+      },
+      "fixture_version": "sym-a17-v1",
+      "forbidden_log_substrings": [
+        "public-test-vector-k0",
+        "public-test-vector-k1"
+      ],
+      "nonce_context": "fixture/v1:hmac",
+      "profile": "symmetry-matrix@1",
+      "secret_commitment": "sha256:7bd4ecb99a0a6a08e842140fd583a506fc531533c8413dd78849b63bc90a6be8",
+      "symmetry_covered": true
+    },
+    "a19-configured-slot": {
+      "authority_kind": "nonce",
+      "contract": "a19-configured-slot.toml",
+      "expected": {
+        "a0": "configured-slot-a",
+        "a1": "configured-slot-b",
+        "decoys_forbidden": [
+          "caller-slot-decoy-0",
+          "caller-slot-decoy-1"
+        ]
+      },
+      "fixture_version": "sym-a19-v1",
+      "nonce_context": "slot-select/v1",
+      "profile": "symmetry-matrix@1",
+      "symmetry_covered": true
+    }
+  },
+  "schema": "drift.symmetry-vectors/1",
+  "separate_controls": {
+    "a18-independent-rounding": {
+      "contract": "a18-independent-rounding.toml",
+      "expected_output": "1.24",
+      "forbidden_circular_output": "1.23",
+      "input": "1.239",
+      "profile": "library-api@1",
+      "symmetry_covered": false
+    }
+  }
+}

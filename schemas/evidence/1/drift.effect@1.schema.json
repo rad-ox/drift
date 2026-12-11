@@ -1,0 +1,109 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.effect@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for correlated process-attempt and separately administered sink-acceptance effect witness evidence (07 WITNESS, D534).",
+  "properties": {
+    "context": {
+      "properties": {
+        "execution": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "envelope.schema.json#/$defs/sha256" }
+          ]
+        }
+      }
+    },
+    "native": {
+      "allOf": [
+        {
+          "contains": {
+            "properties": { "role": { "const": "attempt" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "sink" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "verdict" } },
+            "required": ["role"]
+          }
+        }
+      ],
+      "items": {
+        "properties": {
+          "media_type": { "const": "application/json" }
+        }
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "profile": { "const": "drift.effect@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "authority_independent": { "type": "boolean" },
+        "checked_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "effect_commitment": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "epoch": { "minimum": 1, "type": "integer" },
+        "observability_complete": { "type": "boolean" },
+        "observed_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "sink_accepted": { "type": "boolean" },
+        "sink_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "sink_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "sink_sequence": { "minimum": 1, "type": "integer" },
+        "status": {
+          "enum": [
+            "verified",
+            "sink_denied",
+            "duplicate_attempt",
+            "out_of_order",
+            "correlation_mismatch",
+            "origin_not_independent",
+            "observability_lost",
+            "attempt_missing",
+            "sink_missing",
+            "signature_invalid"
+          ]
+        },
+        "target_snapshot": { "$ref": "envelope.schema.json#/$defs/snapshot" },
+        "test_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" }
+      },
+      "required": [
+        "attempt_id",
+        "authority_independent",
+        "checked_at",
+        "effect_commitment",
+        "epoch",
+        "observability_complete",
+        "observed_at",
+        "sink_accepted",
+        "sink_at",
+        "sink_id",
+        "sink_sequence",
+        "status",
+        "target_snapshot",
+        "test_id"
+      ],
+      "type": "object"
+    },
+    "subject": {
+      "properties": {
+        "scope": {
+          "properties": {
+            "quantifier": {
+              "enum": ["single", "tested_cases", "bounded"]
+            }
+          }
+        }
+      }
+    }
+  },
+  "title": "DRIFT correlated process-attempt and sink-acceptance effect witness evidence"
+}

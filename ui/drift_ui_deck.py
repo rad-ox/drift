@@ -4,6 +4,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import base64
+import importlib.util
 import inspect
 import json
 import os
@@ -19,6 +20,20 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+
+
+def _load_webauthn_module(mod_name: str = "drift_webauthn"):
+    here = Path(__file__).resolve().parent
+    fn = f"{mod_name}.py"
+    for cand in (here.parent / "verifier" / fn, here.parent.parent / "scripts" / fn, Path.home() / ".local" / "share" / "drift" / "verifier" / fn):
+        if cand.is_file() and not cand.is_symlink():
+            if str(cand.parent) not in sys.path:
+                sys.path.insert(0, str(cand.parent))
+            spec = importlib.util.spec_from_file_location(mod_name, str(cand))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise FileNotFoundError(f"{fn} not found")
 
 
 def _load_loopback_helpers():
@@ -112,6 +127,9 @@ class DeckState:
         self.last_heartbeat_mono = now_m
         self.last_input_mono = now_m
         self.result_gesture = None
+        self.active_challenge = None
+        self.predict_sealed = self.req_doc.pop("_predict_sealed", None)
+        self.predict_result = None
         self.done_event = threading.Event()
         self.lock = threading.Lock()
 
@@ -124,6 +142,17 @@ def make_handler(state: DeckState):
         def check_host(self) -> bool:
             h = (self.headers.get("Host") or "").strip()
             return h == f"127.0.0.1:{state.port}"
+
+        def _empty(self, code: int):
+            self.send_response(code)
+            self.end_headers()
+
+        def _json(self, body: bytes):
+            self.send_response(200)
+            self.send_security_headers("application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def has_valid_cookie(self) -> bool:
             raw = self.headers.get("Cookie") or ""
@@ -256,55 +285,66 @@ def make_handler(state: DeckState):
 
             hdr_tok = self.headers.get("X-Drift-Token") or ""
             if not self.has_valid_cookie() or not hdr_tok or not secrets.compare_digest(hdr_tok, state.csrf_token):
-                self.send_response(403)
-                self.end_headers()
-                return
+                return self._empty(403)
 
-            if parsed.path == "/api/heartbeat":
-                with state.lock:
-                    state.last_heartbeat_mono = time.monotonic()
-                self.send_response(204)
-                self.end_headers()
-                return
-
-            if parsed.path == "/api/activity":
+            if parsed.path in ("/api/heartbeat", "/api/activity"):
                 with state.lock:
                     now = time.monotonic()
                     state.last_heartbeat_mono = now
-                    state.last_input_mono = now
-                self.send_response(204)
-                self.end_headers()
-                return
+                    if parsed.path == "/api/activity":
+                        state.last_input_mono = now
+                return self._empty(204)
+
+            if parsed.path in ("/api/passkey/challenge", "/api/predict/answer"):
+                try:
+                    req_b = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    if parsed.path == "/api/passkey/challenge":
+                        val, resp_b = _load_webauthn_module().issue_deck_passkey_challenge(state.req_doc, req_b, state.port)
+                        with state.lock:
+                            state.active_challenge = val
+                    else:
+                        with state.lock:
+                            if state.predict_result is not None:
+                                return self._empty(409)
+                        val, resp_b = _load_webauthn_module("drift_predict").answer_deck_prediction(state.req_doc, state.predict_sealed, req_b)
+                        with state.lock:
+                            if state.predict_result is not None:
+                                return self._empty(409)
+                            state.predict_result = val
+                            state.predict_sealed = None
+                    return self._json(resp_b)
+                except Exception:
+                    return self._empty(400)
 
             if parsed.path == "/api/gesture":
                 try:
                     gest = json.loads(raw_body.decode("utf-8"))
                 except Exception:
-                    self.send_response(400)
-                    self.end_headers()
-                    return
+                    return self._empty(400)
                 act = str(gest.get("action") or "cancel")
                 with state.lock:
                     if state.result_gesture is not None:
-                        self.send_response(409)
-                        self.end_headers()
-                        return
+                        return self._empty(409)
                     now = time.monotonic()
-                    if act in ("approve", "amend", "self_test_ok"):
-                        if state.first_render_mono == 0.0 or (now - state.first_render_mono) < state.quiet_arm_s:
-                            self.send_response(409)
-                            self.end_headers()
-                            return
+                    if act in ("approve", "amend", "self_test_ok") and (state.first_render_mono == 0.0 or (now - state.first_render_mono) < state.quiet_arm_s):
+                        return self._empty(409)
+                    if act == "predict_draft":
+                        if not isinstance(state.predict_result, dict) or not isinstance(state.predict_result.get("draft"), dict):
+                            return self._empty(409)
+                        gest["predict_result"] = state.predict_result
+                    pk_cfg = state.req_doc.get("passkey") or {}
+                    if act == "approve" and pk_cfg.get("enabled"):
+                        if not isinstance(gest.get("passkey_assertion"), dict) or state.active_challenge is None:
+                            if pk_cfg.get("required"):
+                                return self._empty(409)
+                        else:
+                            gest["passkey_challenge"] = state.active_challenge
+                    state.active_challenge = None
                     state.result_gesture = gest
                     state.done_event.set()
-                self.send_response(200)
-                self.send_security_headers("application/json")
-                self.end_headers()
-                self.wfile.write(b'{"ok":true}')
-                return
+                return self._json(b'{"ok":true}')
 
-            self.send_response(404)
-            self.end_headers()
+            return self._empty(404)
 
     return DeckHandler
 

@@ -1,0 +1,125 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.recovery@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for external crash-recovery durability verification on sacrificial fixtures and isolated authorized backends (09 BLACKOUT, D536).",
+  "properties": {
+    "context": {
+      "properties": {
+        "execution": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "envelope.schema.json#/$defs/sha256" }
+          ]
+        }
+      }
+    },
+    "native": {
+      "allOf": [
+        {
+          "contains": {
+            "properties": { "role": { "const": "crash_trace" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "oracle" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "verdict" } },
+            "required": ["role"]
+          }
+        }
+      ],
+      "items": {
+        "properties": {
+          "media_type": { "const": "application/json" }
+        }
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "profile": { "const": "drift.recovery@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "acked_count": { "minimum": 0, "type": "integer" },
+        "backend_authorized": { "type": "boolean" },
+        "backend_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "checked_at": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "domain_covered": { "type": "boolean" },
+        "false_ack_count": { "minimum": 0, "type": "integer" },
+        "fault_model": {
+          "enum": [
+            "power_loss",
+            "process_crash",
+            "disk_flush_reorder",
+            "fs_torn_write"
+          ]
+        },
+        "oracle_consistent": { "type": "boolean" },
+        "oracle_independent": { "type": "boolean" },
+        "persisted_acked_count": { "minimum": 0, "type": "integer" },
+        "recovery_completed": { "type": "boolean" },
+        "sacrificial_fixture": { "type": "boolean" },
+        "status": {
+          "enum": [
+            "recovered",
+            "false_ack",
+            "recovery_interrupted",
+            "uncovered_domain",
+            "oracle_diverged",
+            "oracle_not_independent",
+            "backend_unauthorized",
+            "non_sacrificial_target",
+            "trace_missing",
+            "oracle_missing",
+            "signature_invalid"
+          ]
+        },
+        "target_snapshot": { "$ref": "envelope.schema.json#/$defs/snapshot" },
+        "unacked_dropped_count": { "minimum": 0, "type": "integer" },
+        "window_end": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "window_start": { "$ref": "envelope.schema.json#/$defs/utc" },
+        "writes_attempted": { "minimum": 0, "type": "integer" }
+      },
+      "required": [
+        "acked_count",
+        "backend_authorized",
+        "backend_id",
+        "checked_at",
+        "domain_covered",
+        "false_ack_count",
+        "fault_model",
+        "oracle_consistent",
+        "oracle_independent",
+        "persisted_acked_count",
+        "recovery_completed",
+        "sacrificial_fixture",
+        "status",
+        "target_snapshot",
+        "unacked_dropped_count",
+        "window_end",
+        "window_start",
+        "writes_attempted"
+      ],
+      "type": "object"
+    },
+    "subject": {
+      "properties": {
+        "scope": {
+          "properties": {
+            "quantifier": {
+              "enum": ["single", "tested_cases", "bounded"]
+            }
+          }
+        }
+      }
+    }
+  },
+  "title": "DRIFT crash-recovery durability verification evidence"
+}

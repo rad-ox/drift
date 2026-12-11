@@ -113,7 +113,7 @@ function Remove-Safely([string]$Path, [string]$Suffix) {
 
 function Test-Skill([string]$Dir) {
     $f = Join @($Dir, 'SKILL.md')
-    (Test-Path -LiteralPath $f) -and [bool](Select-String -LiteralPath $f -Pattern '^name: drift$' -Quiet)
+    (Test-Path -LiteralPath $f) -and [bool](Select-String -LiteralPath $f -Pattern '^name: (drift|drift-review|drift-fleet|drift-recall|drift-pro|drift-enterprise)$' -Quiet)
 }
 
 function Get-UserPath {
@@ -296,7 +296,7 @@ try {
                 'skill' {
                     if (Test-Skill $path) {
                         $sLeaf = Split-Path -Leaf $path
-                        if ($sLeaf -in @('drift')) {
+                        if ($sLeaf -in @('drift', 'drift-review', 'drift-fleet', 'drift-recall', 'drift-pro', 'drift-enterprise')) {
                             Remove-Safely $path $sLeaf
                         }
                         foreach ($up in @((Split-Path $path), (Split-Path (Split-Path $path)))) {
@@ -734,7 +734,7 @@ try {
 
     $newSkills = [System.Collections.Generic.List[string]]::new()
     function Install-SkillTo([string]$TargetSkillsRoot) {
-        foreach ($sName in @('drift')) {
+        foreach ($sName in @('drift', 'drift-review')) {
             $srcSkill = Join @($here, 'skill', $sName)
             if (-not (Test-Path -LiteralPath $srcSkill)) { continue }
             $targetSkill = Join @($TargetSkillsRoot, $sName)
@@ -778,7 +778,7 @@ try {
         $normOld = [Environment]::ExpandEnvironmentVariables($sOld).Trim().TrimEnd('\')
         if (-not $newSkillsSet.Contains($normOld) -and (Test-Skill $sOld)) {
             $sLeaf = Split-Path -Leaf $sOld
-            if ($sLeaf -in @('drift')) {
+            if ($sLeaf -in @('drift', 'drift-review', 'drift-fleet', 'drift-recall', 'drift-pro', 'drift-enterprise')) {
                 Remove-Safely $sOld $sLeaf
             }
             foreach ($up in @((Split-Path $sOld), (Split-Path (Split-Path $sOld)))) {

@@ -1,0 +1,32 @@
+{
+  "assumptions": [
+    "Synthetic café scenario."
+  ],
+  "context": {
+    "execution": "dr2x:sha256:a402c4336ebfd78227dea06341f394c60ab50d13d841cedf38df329afe4a304e",
+    "policy": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+  },
+  "deps": [],
+  "issuer": "conformance@example.invalid",
+  "limitations": [
+    "Scope is limited to tested cases."
+  ],
+  "native": [],
+  "observed_at": "2026-11-01T00:00:00Z",
+  "origins": [
+    "ci:runner-1"
+  ],
+  "profile": "claim.verdict@1",
+  "result": {},
+  "schema": "evidence/1",
+  "subject": {
+    "id": "checkout.total",
+    "scope": {
+      "domain": "checkout",
+      "environment": "ci",
+      "quantifier": "tested_cases"
+    },
+    "snapshot": "git:sha1:1111111111111111111111111111111111111111"
+  },
+  "valid_until": "2027-01-01T00:00:00Z"
+}

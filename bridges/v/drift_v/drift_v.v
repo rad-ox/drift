@@ -4,8 +4,8 @@ import crypto.sha256
 import os
 import x.json2 { Any }
 
-pub const adapter_id = 'drift_v.v@0.14.1'
-pub const bridge_version = '0.14.1'
+pub const adapter_id = 'drift_v.v@0.15.0'
+pub const bridge_version = '0.15.0'
 pub const bridge_runtime_baseline = 'v-0.5.3'
 pub const bridge_capabilities_list = ['allowed_keys', 'case_frames', 'counterexample_replay',
 	'forbid_keys', 'inventory_sidecar', 'mutants', 'not_in', 'predicates', 'projections',
@@ -101,7 +101,7 @@ fn resolve_env_map() !map[string]Any {
 		'drift':     Any(bridge_version)
 		'policy':    Any('core@1')
 		'runner':    Any('v-test')
-		'toolchain': Any('v@0.14.1')
+		'toolchain': Any('v@0.15.0')
 	}
 	if raw != '' {
 		doc := json2.decode[Any](raw) or { return error('DRIFT_ENV must be valid JSON') }

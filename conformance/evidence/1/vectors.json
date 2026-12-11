@@ -1,0 +1,490 @@
+{
+  "description": "Fixture paths are relative to this manifest. Signature IDs select detached armor from sshsigs and trust root labels select exact allowed_signers file contents. Expected outcomes are assertions on named inputs or synthetic graph nodes, not an exhaustive response. An invalid duplicate-key receipt has no canonical ID. Graph-only nodes bypass receipt parsing and ID computation at the test seam only.",
+  "license": "MIT",
+  "receipts": {
+    "countergreen_partial_non_positive": {
+      "fixture": "fixtures/countergreen_partial_non_positive.json",
+      "id": "sha256:17f4e0fe2a340ceefaf0add482e85a6b18b39761768fe67689a27ac901bdb406"
+    },
+    "duplicate_json_key": {
+      "fixture": "fixtures/duplicate_json_key.json",
+      "id": null
+    },
+    "empty_origins": {
+      "fixture": "fixtures/empty_origins.json",
+      "id": "sha256:d4af79b5777dbf0ce0621fb9236f09f2b01099d639a0132941b602cbbda52949"
+    },
+    "expiry_boundary": {
+      "fixture": "fixtures/expiry_boundary.json",
+      "id": "sha256:e0a3a72b794a0d3b4ca6ca801251e00c7f4a26613d75d328b7b55db251969c48"
+    },
+    "invalid_clock": {
+      "fixture": "fixtures/invalid_clock.json",
+      "id": "sha256:615940aa32f7f8301c197d7faec4de02803614682698cbe83c399827b3bc7d7f"
+    },
+    "obligation_mismatch": {
+      "fixture": "fixtures/obligation_mismatch.json",
+      "id": "sha256:dc7ee0f69db652b72807f65916472cadb6f0ee343115ecfbb6e778148a808ec9"
+    },
+    "reserved_profile_claim_verdict": {
+      "fixture": "fixtures/reserved_profile_claim_verdict.json",
+      "id": "sha256:2128ece5f8be6bb991cf1ecb84b2bc3451e7acc924233263846b5af7aecfd8fe"
+    },
+    "reserved_profile_evidence_change": {
+      "fixture": "fixtures/reserved_profile_evidence_change.json",
+      "id": "sha256:439304ab8e4d2ba1acc3a843a92c7253a35bac187145375b33aa009e800c4fbf"
+    },
+    "revoker": {
+      "fixture": "fixtures/revoker.json",
+      "id": "sha256:eee78cd7f80e0cebfbdb1ed38fe40e436cee5bf59ceb4bf817360efa91689b2b"
+    },
+    "shared_origins": {
+      "fixture": "fixtures/shared_origins.json",
+      "id": "sha256:d0e9c46806495c7c6633d2d5fe02c4de362ba53f8e411fe632b35c4d566012b5"
+    },
+    "snapshot_mismatch": {
+      "fixture": "fixtures/snapshot_mismatch.json",
+      "id": "sha256:2f969ccb7e2821f493040f7e17dbbdb376bff33957a67a34d54f265a504c04d0"
+    },
+    "tampered_byte": {
+      "fixture": "fixtures/tampered_byte.json",
+      "id": "sha256:5981f6f4c9ef5126eb54ee72155dc549a2e63992ce7167ade93c95343393dfeb"
+    },
+    "unknown_profile": {
+      "fixture": "fixtures/unknown_profile.json",
+      "id": "sha256:64f8933bb20bfa0dfa1a031cfa37397ee1e48e07ac6a8fcfbb339881a882b80a"
+    },
+    "valid_countergreen_replay": {
+      "fixture": "fixtures/valid_countergreen_replay.json",
+      "id": "sha256:a506be2af900931a8ecad0d03a68307d4668ca83d40f6a4ba7c44ee3d242ec10"
+    },
+    "valid_drift_gate": {
+      "fixture": "fixtures/valid_drift_gate.json",
+      "id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b"
+    }
+  },
+  "schema": "evidence.vectors/1",
+  "sshsigs": {
+    "sha256:17f4e0fe2a340ceefaf0add482e85a6b18b39761768fe67689a27ac901bdb406": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEA5m4u9fT/v7qNSpbUktmORpheNr83mLWlvlR1rKZOXfQbkYWIHKimxWQ\naUaTA1uQnTANeWzmywzGhGXoSAOIkJ\n-----END SSH SIGNATURE-----\n",
+    "sha256:2128ece5f8be6bb991cf1ecb84b2bc3451e7acc924233263846b5af7aecfd8fe": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEAwEM3OEzUUaCPSedyHFQEi9G4Sq37WBRXYOp02NhIXpwBKV7aMuECawM\nQA6PKar5jw12KxM1D9CwK0cgeT1b8N\n-----END SSH SIGNATURE-----\n",
+    "sha256:2f969ccb7e2821f493040f7e17dbbdb376bff33957a67a34d54f265a504c04d0": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEDZ/f7ToFIbR60doC7wSIpR5Dz+uU6EGwcC5OEssMY9biGuK4nji4ZYRY\nTzwBHJf9RBGROBHtq01LD3J3bvpEYK\n-----END SSH SIGNATURE-----\n",
+    "sha256:439304ab8e4d2ba1acc3a843a92c7253a35bac187145375b33aa009e800c4fbf": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEAczXQ1RR4AQXSTnQPwlqxkJT0Du8JUe7dV4Ws+FXR64Jo11ogPyMZuUY\nR9K2rXbVWHclWppoalhVq7dg2OKtcF\n-----END SSH SIGNATURE-----\n",
+    "sha256:615940aa32f7f8301c197d7faec4de02803614682698cbe83c399827b3bc7d7f": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEAmhFeFpUGhJLX1lB+3xbqaHA/XeaPxGo46oUJ3xzNr9EtbW3bDSNDVHj\nm5i1Gem6L1slmM0Rt44DDPxXzGMukK\n-----END SSH SIGNATURE-----\n",
+    "sha256:64f8933bb20bfa0dfa1a031cfa37397ee1e48e07ac6a8fcfbb339881a882b80a": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEA3RUbpQx6ukkO9IB9wOMeiTEd9muId0XBqDkCXG6MyLYaKmjds9Q4DjO\nSODuCeEmgi2gKKasyXdQqVHULLPn4P\n-----END SSH SIGNATURE-----\n",
+    "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEAMgwujod8Matr/I03ifMMTyQY0MdWDllGT0L/jPDltlDHBHz0YLi1MRc\nidL/NSeMDuOw314bu3MLl6JBA5gD8O\n-----END SSH SIGNATURE-----\n",
+    "sha256:a506be2af900931a8ecad0d03a68307d4668ca83d40f6a4ba7c44ee3d242ec10": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEABaxqfgRqivUyvIBDJbR3oZEIIhBTKEFozvuejI1uaQQVR0upGPJ1bG1\nghM79H0KFqXLmnI3uXQCHUAXL0vz0F\n-----END SSH SIGNATURE-----\n",
+    "sha256:d0e9c46806495c7c6633d2d5fe02c4de362ba53f8e411fe632b35c4d566012b5": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEA36qLez2IY8VBXabyYTtDokP+Igrgxgjc9uEzToO0rj0lRWE4As908kM\nYqPJRFvRUxLLASotA0clgkSeqmCqML\n-----END SSH SIGNATURE-----\n",
+    "sha256:d4af79b5777dbf0ce0621fb9236f09f2b01099d639a0132941b602cbbda52949": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEBGKbYRZlf+bqomzda85IxDk9v1pIPIB/lw48ZYI+40WrxqZ3yK4gDtJZ\nXbcD09vB+MDdavCy0bsGGwqY1CCHsL\n-----END SSH SIGNATURE-----\n",
+    "sha256:dc7ee0f69db652b72807f65916472cadb6f0ee343115ecfbb6e778148a808ec9": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEBIWcgXy8gx4p1u4fNTn4RWVYL1HzpJRK5e1MkXXPGHcJineYzWYAPKwU\nDPOPoxhVX4s91+gOba1IXRVwv5MjAO\n-----END SSH SIGNATURE-----\n",
+    "sha256:e0a3a72b794a0d3b4ca6ca801251e00c7f4a26613d75d328b7b55db251969c48": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEDkn3f5g1j64UIoz8TQnoPc6mkrVHCighRUCZeTIXxS3Jsz/j1sst74Ck\nFS+ozxN3S+4Vg76P7FanZe8qZ+Ho4H\n-----END SSH SIGNATURE-----\n",
+    "sha256:eee78cd7f80e0cebfbdb1ed38fe40e436cee5bf59ceb4bf817360efa91689b2b": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgfwJ0IQYtywqJy9edRCPkkMzUcA\nqLOsMpesMMJ944vnoAAAAKZXZpZGVuY2UvMQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt\nZWQyNTUxOQAAAEBP7gC+yxy9gFLko/ET5UEeccUHQuiRY/WERmYKaBKVzca/K0AbDjMiC9\nqxzDUyunSzKAfkieio8LmwQCimPscA\n-----END SSH SIGNATURE-----\n"
+  },
+  "trust_roots": {
+    "authorized": "conformance@example.invalid namespaces=\"evidence/1\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH8CdCEGLcsKicvXnUQj5JDM1HAKizrDKXrDDCfeOL56\n",
+    "wrong_key": "conformance@example.invalid namespaces=\"evidence/1\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDV0gpuLDlf4iaC9makyi4hbxFB6oz7q1/MX/yP7TCrA\n"
+  },
+  "vectors": [
+    {
+      "name": "valid_drift_gate",
+      "runs": [
+        {
+          "expected": {
+            "valid_drift_gate": {
+              "diagnostics": [
+                "evidence.unauthenticated"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate"
+            }
+          ]
+        },
+        {
+          "expected": {
+            "valid_drift_gate": {
+              "diagnostics": [],
+              "status": "admissible"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "valid_countergreen_replay",
+      "runs": [
+        {
+          "expected": {
+            "valid_countergreen_replay": {
+              "diagnostics": [
+                "evidence.unauthenticated"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_countergreen_replay"
+            }
+          ]
+        },
+        {
+          "expected": {
+            "valid_countergreen_replay": {
+              "diagnostics": [],
+              "status": "admissible"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_countergreen_replay",
+              "signature_id": "sha256:a506be2af900931a8ecad0d03a68307d4668ca83d40f6a4ba7c44ee3d242ec10",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "countergreen_partial_non_positive",
+      "runs": [
+        {
+          "expected": {
+            "countergreen_partial_non_positive": {
+              "diagnostics": [
+                "evidence.non_positive_status"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "countergreen_partial_non_positive",
+              "signature_id": "sha256:17f4e0fe2a340ceefaf0add482e85a6b18b39761768fe67689a27ac901bdb406",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tampered_byte",
+      "runs": [
+        {
+          "expected": {
+            "tampered_byte": {
+              "diagnostics": [
+                "evidence.signature_invalid"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "tampered_byte",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wrong_trust_root",
+      "runs": [
+        {
+          "expected": {
+            "valid_drift_gate": {
+              "diagnostics": [
+                "evidence.signer_unauthorized"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "wrong_key"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "snapshot_mismatch",
+      "runs": [
+        {
+          "expected": {
+            "snapshot_mismatch": {
+              "diagnostics": [
+                "evidence.schema_invalid"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "snapshot_mismatch",
+              "signature_id": "sha256:2f969ccb7e2821f493040f7e17dbbdb376bff33957a67a34d54f265a504c04d0",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "obligation_mismatch",
+      "runs": [
+        {
+          "expected": {
+            "obligation_mismatch": {
+              "diagnostics": [
+                "evidence.schema_invalid"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "obligation_mismatch",
+              "signature_id": "sha256:dc7ee0f69db652b72807f65916472cadb6f0ee343115ecfbb6e778148a808ec9",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unknown_profile",
+      "runs": [
+        {
+          "expected": {
+            "unknown_profile": {
+              "diagnostics": [
+                "evidence.profile_unknown"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "unknown_profile",
+              "signature_id": "sha256:64f8933bb20bfa0dfa1a031cfa37397ee1e48e07ac6a8fcfbb339881a882b80a",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reserved_profile_claim_verdict",
+      "runs": [
+        {
+          "expected": {
+            "reserved_profile_claim_verdict": {
+              "diagnostics": [
+                "evidence.profile_reserved"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "reserved_profile_claim_verdict",
+              "signature_id": "sha256:2128ece5f8be6bb991cf1ecb84b2bc3451e7acc924233263846b5af7aecfd8fe",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reserved_profile_evidence_change",
+      "runs": [
+        {
+          "expected": {
+            "reserved_profile_evidence_change": {
+              "diagnostics": [
+                "evidence.profile_reserved"
+              ],
+              "status": "advisory"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "reserved_profile_evidence_change",
+              "signature_id": "sha256:439304ab8e4d2ba1acc3a843a92c7253a35bac187145375b33aa009e800c4fbf",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "duplicate_json_key",
+      "runs": [
+        {
+          "expected": {
+            "duplicate_json_key": {
+              "diagnostics": [
+                "evidence.duplicate_key"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "duplicate_json_key"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "shared_and_empty_origins",
+      "runs": [
+        {
+          "expected_independence": {
+            "diagnostics": [
+              "evidence.origin_not_independent"
+            ],
+            "independent": false
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "authorized"
+            },
+            {
+              "receipt": "empty_origins",
+              "signature_id": "sha256:d4af79b5777dbf0ce0621fb9236f09f2b01099d639a0132941b602cbbda52949",
+              "trust_root": "authorized"
+            }
+          ]
+        },
+        {
+          "expected_independence": {
+            "diagnostics": [
+              "evidence.origin_not_independent"
+            ],
+            "independent": false
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "authorized"
+            },
+            {
+              "receipt": "shared_origins",
+              "signature_id": "sha256:d0e9c46806495c7c6633d2d5fe02c4de362ba53f8e411fe632b35c4d566012b5",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dependency_cycle_and_self_support",
+      "runs": [
+        {
+          "expected": {
+            "sha256:6394d04b405ad8bd481bc675a5931daa417df4a92c6dd2b94c85bae21c902ba3": {
+              "diagnostics": [
+                "evidence.dependency_cycle"
+              ],
+              "status": "rejected"
+            },
+            "sha256:9c570f8a2150103596ddf0e6fd3f3df1eca2b1180a0a69fba2e888a1cb79b5ea": {
+              "diagnostics": [
+                "evidence.self_support"
+              ],
+              "status": "rejected"
+            },
+            "sha256:dcd7edb206015ed3fb711d2ab77caf5b3739e0d09dc12dc242b3e36e88eb2e40": {
+              "diagnostics": [
+                "evidence.dependency_cycle"
+              ],
+              "status": "rejected"
+            }
+          },
+          "graph_fixture": "fixtures/graph_nodes.json",
+          "stage": "graph_only"
+        }
+      ]
+    },
+    {
+      "name": "revocation_and_expiry",
+      "runs": [
+        {
+          "expected": {
+            "valid_drift_gate": {
+              "diagnostics": [
+                "evidence.revoked"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "valid_drift_gate",
+              "signature_id": "sha256:7165fcb30456d34b36f72bd9b1ac9c9ddc9fe9cbaf7729a8379279fb851f255b",
+              "trust_root": "authorized"
+            },
+            {
+              "receipt": "revoker",
+              "signature_id": "sha256:eee78cd7f80e0cebfbdb1ed38fe40e436cee5bf59ceb4bf817360efa91689b2b",
+              "trust_root": "authorized"
+            }
+          ]
+        },
+        {
+          "expected": {
+            "expiry_boundary": {
+              "diagnostics": [
+                "evidence.expired"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "expiry_boundary",
+              "signature_id": "sha256:e0a3a72b794a0d3b4ca6ca801251e00c7f4a26613d75d328b7b55db251969c48",
+              "trust_root": "authorized"
+            }
+          ]
+        },
+        {
+          "expected": {
+            "invalid_clock": {
+              "diagnostics": [
+                "evidence.clock_invalid"
+              ],
+              "status": "rejected"
+            }
+          },
+          "inputs": [
+            {
+              "receipt": "invalid_clock",
+              "signature_id": "sha256:615940aa32f7f8301c197d7faec4de02803614682698cbe83c399827b3bc7d7f",
+              "trust_root": "authorized"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "verify_time": "2026-12-01T00:00:00Z"
+}

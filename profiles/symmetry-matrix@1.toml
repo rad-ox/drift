@@ -1,0 +1,26 @@
+drift = "0.3"
+profile = "symmetry-matrix@1"
+
+[requires]
+proof = "verified"
+
+[params]
+authority_kind = { type = "string", enum = ["opaque", "secret", "nonce"] }
+fixture_version = "string"
+secret_commitment = "string"
+nonce_context = "string"
+
+[schema.when]
+authority_slot = { type = "string", enum = ["a0", "a1"] }
+decoy_slot = { type = "string", enum = ["decoy_0", "decoy_1"] }
+authority_ref = { type = "string", len = { min = 1 } }
+decoy_input = { type = "string", len = { min = 1 } }
+nonce_epoch = { type = "string", len = { min = 1 } }
+
+[schema.then]
+output = { type = "string", len = { min = 1 }, ptr = "/output" }
+nonce_bound = { type = "string", len = { min = 1 }, ptr = "/nonce_bound" }
+log_fields = { type = "map", ptr = "/log_fields" }
+
+[invariants]
+log_fields = { keys = { forbid = ["raw_secret", "secret_key", "private_key", "secret_bytes"] } }

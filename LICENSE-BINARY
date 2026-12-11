@@ -6,7 +6,8 @@ DRIFT is distributed under a dual-surface license model:
    test bridges (`bridges/`), the independent reference proof
    verifier and CI companions (`verifier/`), editor and Git hooks (`hooks/`), local review and flow UIs (`ui/`, `map-ui/`), release verification helpers and trust roots
    (`release/`, `release-component.sh`, `configure-pi.py`),
-   JSON schemas (`schemas/`), starter profiles (`profiles/`), agent skill definitions (`skill/drift/`, `skills/drift/`), example areas (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`),
+   JSON schemas (`schemas/`), conformance fixtures (`conformance/`), starter
+   profiles (`profiles/`), Free agent skill definitions (see Part I), example areas (`example/`), standalone AI-agent benchmark fixtures (`benchmarks/`),
    CI and governance templates (`templates/`), Codespaces container
    definitions (`.devcontainer/`), GitHub Action manifest and helpers
    (`action.yml`, `action/`), Python packaging (`pyproject.toml`), live
@@ -20,8 +21,8 @@ DRIFT is distributed under a dual-surface license model:
    Free Edition License** in Part II below.
 3. **DRIFT Pro & Enterprise Editions (`drift-pro`, `drift-enterprise`)** — The
    `drift-pro` (`drift-pro.exe`) and `drift-enterprise` (`drift-enterprise.exe`)
-   executables and the companion Pro, Enterprise, and `drift-recall` agent
-   skills are proprietary commercial software governed by Part III below.
+   executables and companion commercial agent skills and aliases listed in
+   Part III below are proprietary commercial software.
 
 ---
 
@@ -29,6 +30,9 @@ DRIFT is distributed under a dual-surface license model:
 
 All Open Integration Surface files listed above are governed by the standard
 SPDX **MIT License** in [`LICENSE`](LICENSE) (`Copyright (c) 2026 Lukasz Radkiewicz (rad-ox)`).
+
+The Free agent skills live in `skill/drift/`, `skill/drift-review/`,
+`skills/drift/`, and `skills/drift-review/`.
 
 ---
 
@@ -60,7 +64,8 @@ Copyright (c) 2026 Lukasz Radkiewicz (rad-ox). All rights reserved.
 
 1. **Commercial License Required.** The `drift-pro` (`drift-pro.exe`) and
    `drift-enterprise` (`drift-enterprise.exe`) executables, together with the
-   `drift-pro`, `drift-enterprise`, and `drift-recall` agent skill packages,
+   `drift-fleet` and `drift-recall` agent skills and the `drift-pro` and
+   `drift-enterprise` compatibility aliases,
    are proprietary commercial software. Copying, installing, or executing them
    in local development or CI/CD environments requires an active DRIFT Pro or
    DRIFT Enterprise commercial license, an Open-Source Maintainer Grant under

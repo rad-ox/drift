@@ -1,0 +1,17 @@
+drift = "0.3"
+id = "a18-independent-rounding"
+intent = "Verify independent golden decimal rounding as separate evidence outside symmetry-matrix@1."
+
+[use]
+profile = "library-api@1"
+
+[scope]
+surface = "decimal-rounding"
+writes = []
+reads = []
+indirect = "none"
+
+[cases.round-half-up-golden]
+at = ["unit"]
+when.input = "1.239"
+then.output = { eq = "1.24", not_in = ["1.23"] }

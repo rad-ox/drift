@@ -1,0 +1,48 @@
+drift = "0.3"
+id = "a16-canonical-id"
+intent = "Verify distinct canonical state IDs across A0/A1 and invariance across decoy key orderings."
+
+[use]
+profile = "symmetry-matrix@1"
+authority_kind = "opaque"
+fixture_version = "sym-a16-v1"
+secret_commitment = "none"
+nonce_context = "none"
+
+[scope]
+surface = "canonical-id"
+writes = []
+reads = []
+indirect = "none"
+
+[cases.a0-decoy0]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_0"
+when.authority_ref = '{"id":1,"rev":2}'
+when.decoy_input = "order:canonical"
+then.output = { eq = "acc4c68c799a1fd21bf54f1fc44ec08d9ce16ab13cb284c1021302ca3ff8d270", not_in = ["881dee7afabdfb0b39ab7def2b9e6fc9eab4ec27931d9ee0bb6e116b106b6aea"] }
+
+[cases.a0-decoy1]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_1"
+when.authority_ref = '{"rev":2,"id":1}'
+when.decoy_input = "order:reversed"
+then.output = { eq = "acc4c68c799a1fd21bf54f1fc44ec08d9ce16ab13cb284c1021302ca3ff8d270", not_in = ["881dee7afabdfb0b39ab7def2b9e6fc9eab4ec27931d9ee0bb6e116b106b6aea"] }
+
+[cases.a1-decoy0]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_0"
+when.authority_ref = '{"id":1,"rev":3}'
+when.decoy_input = "order:canonical"
+then.output = { eq = "881dee7afabdfb0b39ab7def2b9e6fc9eab4ec27931d9ee0bb6e116b106b6aea", not_in = ["acc4c68c799a1fd21bf54f1fc44ec08d9ce16ab13cb284c1021302ca3ff8d270"] }
+
+[cases.a1-decoy1]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_1"
+when.authority_ref = '{"rev":3,"id":1}'
+when.decoy_input = "order:reversed"
+then.output = { eq = "881dee7afabdfb0b39ab7def2b9e6fc9eab4ec27931d9ee0bb6e116b106b6aea", not_in = ["acc4c68c799a1fd21bf54f1fc44ec08d9ce16ab13cb284c1021302ca3ff8d270"] }

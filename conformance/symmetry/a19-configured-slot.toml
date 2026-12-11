@@ -1,0 +1,56 @@
+drift = "0.3"
+id = "a19-configured-slot"
+intent = "Verify configured key-slot selection stays invariant under caller decoy slots with distinct epoch nonces."
+
+[use]
+profile = "symmetry-matrix@1"
+authority_kind = "nonce"
+fixture_version = "sym-a19-v1"
+secret_commitment = "none"
+nonce_context = "slot-select/v1"
+
+[scope]
+surface = "configured-slot"
+writes = []
+reads = []
+indirect = "none"
+
+[cases.a0-decoy0]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_0"
+when.authority_ref = "configured-slot-a"
+when.decoy_input = "caller-slot-decoy-0"
+when.nonce_epoch = "slot-ep-a0-d0"
+then.output = { eq = "configured-slot-a", not_in = ["configured-slot-b", "caller-slot-decoy-0", "caller-slot-decoy-1"] }
+then.nonce_bound = { eq = "slot-ep-a0-d0", not_in = ["slot-ep-a0-d1", "slot-ep-a1-d0", "slot-ep-a1-d1"] }
+
+[cases.a0-decoy1]
+at = ["unit"]
+when.authority_slot = "a0"
+when.decoy_slot = "decoy_1"
+when.authority_ref = "configured-slot-a"
+when.decoy_input = "caller-slot-decoy-1"
+when.nonce_epoch = "slot-ep-a0-d1"
+then.output = { eq = "configured-slot-a", not_in = ["configured-slot-b", "caller-slot-decoy-0", "caller-slot-decoy-1"] }
+then.nonce_bound = { eq = "slot-ep-a0-d1", not_in = ["slot-ep-a0-d0", "slot-ep-a1-d0", "slot-ep-a1-d1"] }
+
+[cases.a1-decoy0]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_0"
+when.authority_ref = "configured-slot-b"
+when.decoy_input = "caller-slot-decoy-0"
+when.nonce_epoch = "slot-ep-a1-d0"
+then.output = { eq = "configured-slot-b", not_in = ["configured-slot-a", "caller-slot-decoy-0", "caller-slot-decoy-1"] }
+then.nonce_bound = { eq = "slot-ep-a1-d0", not_in = ["slot-ep-a0-d0", "slot-ep-a0-d1", "slot-ep-a1-d1"] }
+
+[cases.a1-decoy1]
+at = ["unit"]
+when.authority_slot = "a1"
+when.decoy_slot = "decoy_1"
+when.authority_ref = "configured-slot-b"
+when.decoy_input = "caller-slot-decoy-1"
+when.nonce_epoch = "slot-ep-a1-d1"
+then.output = { eq = "configured-slot-b", not_in = ["configured-slot-a", "caller-slot-decoy-0", "caller-slot-decoy-1"] }
+then.nonce_bound = { eq = "slot-ep-a1-d1", not_in = ["slot-ep-a0-d0", "slot-ep-a0-d1", "slot-ep-a1-d0"] }

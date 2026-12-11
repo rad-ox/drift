@@ -21,8 +21,8 @@ use std::{
     path::Path, process::{self, Command}, sync::{Mutex, OnceLock},
 };
 
-pub const ADAPTER_ID: &str = "drift_rust@0.14.1";
-pub const BRIDGE_VERSION: &str = "0.14.1";
+pub const ADAPTER_ID: &str = "drift_rust@0.15.0";
+pub const BRIDGE_VERSION: &str = "0.15.0";
 
 const ENV_KEYS: &[&str] = &[
     "adapter",

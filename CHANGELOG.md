@@ -2,6 +2,24 @@
 
 User-visible changes and capabilities by release.
 
+## 0.15.0
+
+- Release `0.15.0`.
+- Add `durability-recovery@1` opt-in 0.3 profile, `drift.recovery@1` (09 BLACKOUT), and MIT adapter `scripts/drift_blackout.py` with 13 Ed25519 vectors and V↔MIT parity (TCB 0).
+- Add `drift.conservation@1` (15 CONSERVE): Free/MIT sealed-receipt verification, Pro `drift pact equalize` finite-multiset receipts, and Enterprise `sweep --flow --pacts` fleet audit (TCB 0).
+- Add `drift.effect@1` (07 WITNESS) and offline MIT adapter `scripts/drift_witness.py` with 16 Ed25519 vectors and V↔MIT `--evidence-in` parity (TCB 0).
+- Add Pro incident antigens (`drift recall record --incident`, redaction, expiry, stale anchors) and Enterprise `drift stats --marginal-value` advisory ablation report (27 IMMUNE, TCB 0).
+- Add opt-in `[andon]` role token bucket in Pro `drift plan --staffing` (`drift/impact/andon.v`, `cmd/drift/staffing.v`, `scripts/proof_events.py`, TCB 0).
+- Add `drift.tombstone@1` (29 TOMBSTONE) and offline MIT adapter `scripts/drift_tombstone.py` with 14 Ed25519 vectors and V↔MIT `--evidence-in` parity (TCB 0).
+- Add opt-in Pro pre-reveal PREDICT (`scripts/drift_predict.py`, server-side reveal gate in `drift_ui_deck`, out-of-band `[cases.*]` draft handoff to `drift`, TCB 0).
+- Add GLANCE compact delta card in `drift-ask-ui` (Web Deck + WPF, partial groups) and opt-in Pro WebAuthn ES256 step-up via MIT `scripts/drift_webauthn.py` (TCB 0).
+- Add `drift.challenge@1` (02 DARKMATTER) and MIT adapter `scripts/drift_challenge.py` with 17 offline vectors and V↔MIT `--evidence-in` parity (0 core TCB bytes).
+- Add Free opt-in 0.3 profile `symmetry-matrix@1` (03 SYMMETRY, TCB 0) and 5-bridge A16/A17/A19 conformance matrices with distinct A18 golden control.
+- Add Free open evidence/1 envelope with drift.gate@1 and countergreen.replay@1 parity, --evidence-in/--evidence-out on drift gate and drift_verify.py.
+- Add exact per-contract gate failure attribution and 5-line terminal summaries to `drift stats --calibrate` without blaming multi-target bystanders.
+- Add Free `drift diff <A> <B> --behavior`, desktop option clarity with per-card `[alt-request]`, and Enterprise `drift stats --calibrate` with 1-line Seal wave forecast.
+- Harden release gates: Free redteam in `free-check`, Py3.11/manifest/npm/cargo/contracts in `release-preflight`, field-alias & slice-literal `-gc none` guard, README contract sync, V harness smoke.
+
 ## 0.14.1
 
 - Release `0.14.1`.

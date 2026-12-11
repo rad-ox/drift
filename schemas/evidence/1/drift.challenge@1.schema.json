@@ -1,0 +1,105 @@
+{
+  "$id": "https://github.com/rad-ox/drift/schemas/evidence/1/drift.challenge@1.schema.json",
+  "$ref": "envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MIT-licensed active profile for a verifiable offline commit-reveal challenge receipt.",
+  "properties": {
+    "context": {
+      "properties": {
+        "execution": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "envelope.schema.json#/$defs/sha256" }
+          ]
+        }
+      }
+    },
+    "native": {
+      "allOf": [
+        {
+          "contains": {
+            "properties": { "role": { "const": "challenge" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "commit" } },
+            "required": ["role"]
+          }
+        },
+        {
+          "contains": {
+            "properties": { "role": { "const": "ledger" } },
+            "required": ["role"]
+          }
+        }
+      ],
+      "items": {
+        "properties": {
+          "media_type": { "const": "application/json" }
+        }
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "profile": { "const": "drift.challenge@1" },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "attempts": { "minimum": 0, "type": "integer" },
+        "beacon_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "behavior": {
+          "pattern": "^dr2b:sha256:[0-9a-f]{64}(?![\\s\\S])",
+          "type": "string"
+        },
+        "binding_verified": { "type": "boolean" },
+        "challenge_digest": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "commit_id": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "committed_at_round": { "minimum": 0, "type": "integer" },
+        "failed_attempts": { "minimum": 0, "type": "integer" },
+        "generator_digest": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "generator_id": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "generator_version": { "$ref": "envelope.schema.json#/$defs/nonEmpty" },
+        "ledger_head": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "reveal_id": { "$ref": "envelope.schema.json#/$defs/sha256" },
+        "round": { "minimum": 1, "type": "integer" },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "aborted",
+            "beacon_unavailable",
+            "round_future",
+            "round_consumed",
+            "replay_detected",
+            "ledger_fork",
+            "generator_drift",
+            "authority_not_independent",
+            "reveal_invalid",
+            "commit_invalid"
+          ]
+        }
+      },
+      "required": [
+        "behavior",
+        "commit_id",
+        "reveal_id",
+        "beacon_id",
+        "round",
+        "committed_at_round",
+        "generator_id",
+        "generator_version",
+        "generator_digest",
+        "challenge_digest",
+        "ledger_head",
+        "attempts",
+        "failed_attempts",
+        "binding_verified",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "title": "DRIFT verifiable challenge evidence"
+}

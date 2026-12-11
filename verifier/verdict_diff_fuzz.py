@@ -22,6 +22,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import drift_verify as dv  # noqa: E402
 import drift_verify_obs as dvo  # noqa: E402
 from redteam_false_green_fixtures import _config_toml as fixture_config_toml  # noqa: E402
+from verdict_evidence_parity import run_evidence_v1_parity_matrix  # noqa: E402
+from verdict_symmetry_parity import run_symmetry_parity_matrix  # noqa: E402
 from verdict_hardening_parity import first_divergence, run_verifier  # noqa: E402
 from verdict_receipt_parity import compare_event, run_receipt_parity_matrix  # noqa: E402
 from verdict_sig_parity import check_d503_obs_default_parity, run_event_validation_trials  # noqa: E402
@@ -504,6 +506,8 @@ def main() -> int:
                 partial(_event_validation_parity, drift_bin, tp / "events"),
                 partial(check_d503_obs_default_parity, drift_bin, tp / "d503", *helpers),
                 partial(run_receipt_parity_matrix, drift_bin, tp / "receipts", *helpers),
+                partial(run_evidence_v1_parity_matrix, drift_bin, tp / "evidence-v1", *helpers),
+                partial(run_symmetry_parity_matrix, drift_bin, tp / "symmetry", *helpers),
             ):
                 rep.update(ok=False, divergence=divergence)
     if args.json:

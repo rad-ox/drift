@@ -191,7 +191,7 @@ remove() { # path suffix
 	run rm -rf "$1"
 }
 
-is_skill() { [ -f "$1/SKILL.md" ] && grep -qE '^name: drift$' "$1/SKILL.md"; }
+is_skill() { [ -f "$1/SKILL.md" ] && grep -qE '^name: (drift|drift-review|drift-fleet|drift-recall|drift-pro|drift-enterprise)$' "$1/SKILL.md"; }
 
 unmerge_json_hook() { # file
 	[ -f "$1" ] || return 0
@@ -250,7 +250,7 @@ if [ "$action" = uninstall ]; then
 			if is_skill "$path"; then
 				sname=${path##*/}
 				case $sname in
-				drift) remove "$path" "/$sname" ;;
+				drift | drift-review | drift-fleet | drift-recall | drift-pro | drift-enterprise) remove "$path" "/$sname" ;;
 				esac
 				[ "$dry" = 1 ] || rmdir "${path%/*}" "${path%/*/*}" 2>/dev/null || true
 				ok "removed $(tilde "$path")" "rimossa $(tilde "$path")"
@@ -641,7 +641,7 @@ for f in install.sh VERSION INSTALL.md INSTALL.it.md SHA256SUMS; do
 done
 
 install_skill_dir() { # target_skills_root
-	for sname in drift; do
+	for sname in drift drift-review; do
 		[ -d "$here/skill/$sname" ] || continue
 		target_skill=$1/$sname
 		if [ -L "$target_skill" ]; then
@@ -712,7 +712,7 @@ if [ -n "$old_skills" ]; then
 			if is_skill "$s_old"; then
 				sname_old=${s_old##*/}
 				case $sname_old in
-				drift) remove "$s_old" "/$sname_old" ;;
+				drift | drift-review | drift-fleet | drift-recall | drift-pro | drift-enterprise) remove "$s_old" "/$sname_old" ;;
 				esac
 				[ "$dry" = 1 ] || rmdir "${s_old%/*}" "${s_old%/*/*}" 2>/dev/null || true
 				ok "removed the previous skill $(tilde "$s_old")" "rimossa la skill precedente $(tilde "$s_old")"

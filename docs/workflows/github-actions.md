@@ -2,7 +2,7 @@
 
 > **Tier:** Free (`mode: verifier`, `mode: cli`, `cross-verify`, `pr-comment`, SARIF, Zero-TOML JUnit ratchet) · Pro / Enterprise (Bring-Your-Own private-runner CLI via `byo-cli-path` + `byo-cli-sha256`)
 
-The public DRIFT composite GitHub Action (`action.yml`, licensed under [MIT](../../LICENSE)) uses `shell: bash` and `shell: pwsh` with no third-party `uses:` references. It runs Python with `-I -B` and loads the verifier from `${GITHUB_ACTION_PATH}/verifier/`. The BYO CLI, report normalization, PR comment, and shadow preflight helpers ship as separate files under `${GITHUB_ACTION_PATH}/action/`, not in the PR checkout.
+The public DRIFT composite GitHub Action (`action.yml`, licensed under [MIT](../../LICENSE)) uses `shell: bash` and `shell: pwsh` with no third-party `uses:` references. It runs Python with `-I -B` and loads the verifier from `${GITHUB_ACTION_PATH}/verifier/`. The shared Bash runtime (`runtime.sh`, bootstrapped via physical-path validation without trusting `PATH`) and the BYO CLI, report normalization, PR comment, and shadow preflight helpers ship as separate files under `${GITHUB_ACTION_PATH}/action/`, not in the PR checkout.
 
 Always pin the Action in your workflows to a full 40-character release commit SHA (never a mutable branch name):
 
@@ -80,7 +80,7 @@ All Action inputs fail closed with exit code **`2`** on invalid values rather th
 
 ## 2. Independent Cross-Verification (`cross-verify: true`)
 
-Enable `cross-verify: true` to cross-check the primary gate JSON report against the **Action-bundled MIT verifier** (`python3 -I -B "${GITHUB_ACTION_PATH}/verifier/drift_verify.py" ... --compare-gate <report.json> --json`):
+Enable `cross-verify: true` (with `mode: cli`) to cross-check the primary gate JSON report against the **Action-bundled MIT verifier** (`python3 -I -B "${GITHUB_ACTION_PATH}/verifier/drift_verify.py" ... --compare-gate <report.json> --json`). Under `mode: verifier`, `drift_verify.py` is already the primary engine, so it executes once and the receipt records `Cross-Verify | NOT RUN` rather than running a duplicate check:
 
 ```yaml
       - name: Run native CLI with independent MIT cross-verification

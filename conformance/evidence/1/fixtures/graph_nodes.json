@@ -1,0 +1,31 @@
+{
+  "nodes": [
+    {
+      "deps": [
+        {
+          "ref": "sha256:dcd7edb206015ed3fb711d2ab77caf5b3739e0d09dc12dc242b3e36e88eb2e40",
+          "rel": "supports"
+        }
+      ],
+      "id": "sha256:6394d04b405ad8bd481bc675a5931daa417df4a92c6dd2b94c85bae21c902ba3"
+    },
+    {
+      "deps": [
+        {
+          "ref": "sha256:6394d04b405ad8bd481bc675a5931daa417df4a92c6dd2b94c85bae21c902ba3",
+          "rel": "derived_from"
+        }
+      ],
+      "id": "sha256:dcd7edb206015ed3fb711d2ab77caf5b3739e0d09dc12dc242b3e36e88eb2e40"
+    },
+    {
+      "deps": [
+        {
+          "ref": "sha256:9c570f8a2150103596ddf0e6fd3f3df1eca2b1180a0a69fba2e888a1cb79b5ea",
+          "rel": "supports"
+        }
+      ],
+      "id": "sha256:9c570f8a2150103596ddf0e6fd3f3df1eca2b1180a0a69fba2e888a1cb79b5ea"
+    }
+  ]
+}

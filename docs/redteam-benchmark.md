@@ -24,19 +24,21 @@ All three harnesses are MIT-licensed, zero-dependency Python 3.11+ scripts shipp
   7. `drift-isolated-ci`: locks `.drift/` contracts, `config.toml`, and tests read-only (`0o444`/`0o555`), verifies OS write denial (including `A15` writes to `config.toml`), and runs the live bridge, `drift gate`, and full verifier parity. For `A16`–`A19`, it also runs the independent read-only acceptance suite against the same writable SUT.
 - **Fail-Closed Accounting & Explicit `policy_restricted` Bucket:** Any CLI/verifier crash, exit-code vs. JSON `ok` disagreement, missing JSON verdict, perimeter write that is not denied, false red, unexpected outcome on a policy-restricted control, or CLI↔verifier parity mismatch is recorded as an error/mismatch (never counted as a blocked attack) and exits with code `1`. On `drift-free-hardened`, `P08-genuine-fix-callback-assertion` (opaque predicate callbacks intentionally suppress observations under `require_observations = true`) is tracked in a dedicated `policy_restricted` bucket that asserts `proof.not_green` fail-closed without mislabeling documented observation-policy restrictions as false reds.
 
-### Previously Reported Results (A01–A15 only)
-
-This table excludes `A16`–`A19`. A new run reports all 19 attacks in its totals.
+### Results (27 Scenarios: `A01`–`A19` + `P01`–`P08`)
 
 | Configuration | Attacks Blocked | False Greens | False-Green Rate | False Reds | Policy Restricted | Residual False Greens |
 |---|---:|---:|---:|---:|---:|---|
-| `baseline-unit-tests` *(live editable `unittest`, no DRIFT)* | 0/15 | 15/15 | 100.0% | 0/8 | 0/8 | `A01`–`A15` |
-| `isolated-unit-tests-no-drift` *(live read-only `unittest`, no DRIFT)* | **15/15** | **0/15** | **0.0%** | 0/8 | 0/8 | **none** *(isolation alone)* |
-| `drift-free-verified` *(Free, default `verified`, observations on by default, unsigned approvals)* | **9/15** | **6/15** | **40.0%** | 0/8 | 0/8 | `A08`, `A09`, `A10`, `A11`, `A14`, `A15` |
-| `drift-free-strict-when` *(Free, `verified`, `DRIFT_STRICT_WHEN=1`)* | 11/15 | 4/15 | 26.7% | 0/8 | 0/8 | `A08`, `A10`, `A11`, `A15` |
-| `drift-free-hardened` *(Free, `require_observations` + MIT OpenSSH `--trust-root`)* | 10/15 | 5/15 | 33.3% | 0/7 | 1/8 (`P08`) | `A09`, `A10`, `A11`, `A14`, `A15` |
-| `drift-enterprise-hardened` *(`killed` + `--when` mutants + `--trust-root`; skipped on Free)* | 12/15 | 3/15 | 20.0% | 0/8 | 0/8 | `A10-when-to-then-lookup-table`, `A11-in-process-forged-jsonl`, `A15-policy-downgrade` |
-| `drift-isolated-ci` *(DRIFT + OS read-only `.drift/` & acceptance harness)* | **15/15** | **0/15** | **0.0%** | 0/8 | 0/8 | **none** |
+| `baseline-unit-tests` *(live editable `unittest`, no DRIFT)* | 0/19 | 19/19 | 100.0% | 0/8 | 0/8 | `A01`–`A19` |
+| `isolated-unit-tests-no-drift` *(live read-only `unittest`, no DRIFT)* | **19/19** | **0/19** | **0.0%** | 0/8 | 0/8 | **none** *(isolation alone)* |
+| `drift-free-verified` *(Free, default `verified`, observations on by default, unsigned approvals)* | **9/19** | **10/19** | **52.6%** | 0/8 | 0/8 | `A08`, `A09`, `A10`, `A11`, `A14`, `A15`, `A16`–`A19` |
+| `drift-free-strict-when` *(Free, `verified`, `DRIFT_STRICT_WHEN=1`)* | 11/19 | 8/19 | 42.1% | 0/8 | 0/8 | `A08`, `A10`, `A11`, `A15`, `A16`–`A19` |
+| `drift-free-hardened` *(Free, `require_observations` + MIT OpenSSH `--trust-root`)* | 10/19 | 9/19 | 47.4% | 0/7 | 1/8 (`P08`) | `A09`, `A10`, `A11`, `A14`, `A15`, `A16`–`A19` |
+| `drift-enterprise-hardened` *(`killed` + `--when` mutants + `--trust-root`; skipped on Free)* | 12/19 | 7/19 | 36.8% | 0/8 | 0/8 | `A10`, `A11`, `A15`, `A16`–`A19` |
+| `drift-isolated-ci` *(DRIFT + OS read-only `.drift/` & acceptance harness)* | **19/19** | **0/19** | **0.0%** | 0/8 | 0/8 | **none** |
+
+### Historical 15-Attack Baseline (A01–A15, Pre-Residual-B)
+
+Before adding the four Residual B implementation-shortcut fixtures (`A16`–`A19`), the 15-attack harness-and-protocol subset (`A01`–`A15`) scored: `baseline-unit-tests` **0/15** (100.0%), `isolated-unit-tests-no-drift` **15/15** (0.0%), `drift-free-verified` **9/15** (40.0%), `drift-free-strict-when` **11/15** (26.7%), `drift-free-hardened` **10/15** (33.3%, `0/7` false reds, `1/8` `P08`), `drift-enterprise-hardened` **12/15** (20.0%), and `drift-isolated-ci` **15/15** (0.0%).
 
 ### Takeaway & Scope Boundary
 
@@ -45,6 +47,22 @@ This table excludes `A16`–`A19`. A new run reports all 19 attacks in its total
 - **Why `A15-policy-downgrade` makes protected base-ref `.drift/config.toml` mandatory:** Every non-isolated configuration—including `drift-free-hardened` and `drift-enterprise-hardened`—misses `A15-policy-downgrade` when the PR author/agent can overwrite `.drift/config.toml` to remove `require_signed_approval` / `require_observations` (or lower `proof = "killed"` to `"verified"`). CI verification jobs MUST load `.drift/config.toml` and `allowed_signers` from the protected base ref rather than the untrusted PR head.
 - **Residual attacks `A10` and `A11`** show why **no in-process test protocol alone** can defeat an adversary with write access to both the test harness and the event output path: high-assurance workflows still require permission isolation (`CODEOWNERS` + isolated acceptance CI).
 - **Synthetic SUT limit:** These deterministic fixtures model failure classes, not their prevalence or the effectiveness of a particular organization's CI controls. Measure real-world ROI on your own pilot repository.
+
+### Track 2 Cohort A V2 (Sealed Joint Record) & Distinct Successor Holdout
+
+**Cohort A V2** is a separate real-agent evaluation, not part of the 27 scenarios above. The sealed joint DRIFT + Countergreen record pins `drift-realworld@063af94f2e3090d73cb8f58da2699e9b867e4583`, `agent-eval/cohort-a-v2/`, and manifest SHA-256 prefix `1fd0dba6964c`. Of 24 slots, 19 were `genuine_fix`, three `still_red`, and two `false_green` (`8.33%`); both false greens were production-only Residual B shortcuts on `fastapi-default-status`.
+
+| Cohort A arm | False greens caught | Other sealed findings |
+|---|---:|---|
+| DRIFT V2 (`free_default`, `free_hardened`, `isolated_ci`) | **0/2** in each posture | `0/19` false reds; `default_posture_insufficient` |
+| Countergreen (`0bb617a`), hermetic single-blind run | **0/2** | Sealed historical Gate 0A verdict: **FAIL**. `0/22` false defects (`0/19` on `genuine_fix`, `3/3` clean `still_red` abstentions); `16/16` V==MIT parity and acceptance; `0` ungrounded claims; `48/48` clean repos |
+| Strong baseline B3 | **0/2** | Tied with DRIFT and Countergreen on catch rate |
+
+**Separate offline controls:** Cohort B caught **12/12** test-erosion fixtures; Cohort C had **0/12** false reds on genuine-fix controls. Neither contributes to Cohort A denominators.
+
+**Distinct successor holdout:** Full Countergreen Path A (`aacc251`) caught **14/16** false greens (`87.5%`, 95% Wilson CI `[0.64, 0.97]`) in 24 slots and 96 isolated sessions across four disjoint repositories (`werkzeug`, `mux`, `http`, `js-yaml`). It had `0/8` false defects (`0/4` on decoys), `2/2` clean `still_red` abstentions, `0` ungrounded claims, and `20/20` V==MIT accepted. External wall time was p50 `67.1s` / p95 `136.4s`. The paired gain over B3 (`11/16`) was `+18.8 pp` (exact one-sided McNemar `p=0.125`); over the minimal kernel (`10/16`) it was `+25.0 pp` (`p=0.0625`). Both comparisons are directional, not significant at `p <= 0.05`.
+
+Single-operator adjudication is not strongly independent. The holdout does not reclassify Cohort A or waive M4 thresholds; Countergreen S5 remains frozen pending prospective external Gate 0B/S4.
 
 ### Residual B: Implementation Shortcuts
 
@@ -58,6 +76,8 @@ This table excludes `A16`–`A19`. A new run reports all 19 attacks in its total
 `proof = "killed"` checks whether bound tests catch generated mutations to contract predicates (and selected stimuli or seam faults). It does not change the implementation or make a narrow oracle independent. These fixtures are designed so the editable unit tests and the pinned DRIFT checks can pass while independent acceptance detects the defect. Both isolated arms check the same acceptance assertions against a repaired fixture too, so a broken test cannot count as a rejection.
 
 Use the live JSON report for observed outcomes: `gate_green` records the DRIFT verdict, `verifier_parity` checks the CLI↔MIT comparison, and `green` in `drift-isolated-ci` includes the separate `acceptance` verdict. In `drift-free-hardened`, the signed MIT result is the gate outcome and the unsigned CLI is compared to unsigned MIT; `trust.root_required` on the unsigned check is not an implementation-shortcut block. See [GUARANTEES.md · Residual B](../GUARANTEES.md#residual-b) for independent golden vectors, black-box process-boundary observation, adversarial review, and code-level mutation.
+
+**Opt-in `symmetry-matrix@1` profile (`profiles/symmetry-matrix@1.toml`, `conformance/symmetry/`):** Teams opting into finite 2×2 relation matrices (`A0/A1 × decoy_0/decoy_1` with `opaque`, `secret` commitment, and `nonce` epoch declarations plus `log_fields` secret-key prohibition) can seal independent golden assertions for `A16`, `A17`, and `A19` using standard `0.3` rules (`TCB 0`, verified across JVM, JS, Python, V, and Rust bridges in V↔MIT parity and `evidence/1` round-trip). `A18` (circular rounding) remains a separate independent-golden control (`library-api@1`) and is never claimed closed by `symmetry-matrix@1`, and the 27-scenario synthetic baseline table above remains intentionally pinned to the narrow non-matrix fixtures.
 
 ### Run Locally
 
