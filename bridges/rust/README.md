@@ -9,12 +9,28 @@ Zero-dependency, compile-once Rust test bridge for [DRIFT](https://github.com/ra
 
 ## Installation
 
-Add `drift_rust` to `[dev-dependencies]` in your `Cargo.toml` (or run `cargo add --dev drift_rust`):
+Add `drift_rust` to `[dev-dependencies]` in your `Cargo.toml` from crates.io
+(or run `cargo add --dev drift_rust`):
 
 ```toml
 [dev-dependencies]
 drift_rust = "<version>" # see https://crates.io/crates/drift_rust
 ```
+
+For offline environments or local installs without crates.io, the DRIFT
+installer also places the crate source under `~/.local/share/drift/bridges/rust`
+on Linux/macOS (`%LOCALAPPDATA%\Programs\drift\bridges\rust` on Windows), which
+can be referenced directly via a path dependency or vendored into your
+repository:
+
+```toml
+[dev-dependencies]
+drift_rust = { path = "/path/to/.local/share/drift/bridges/rust" }
+```
+
+When vendoring a copy into a repository with a `PROVENANCE.sha256` manifest and
+`cli-version` file, run `drift bridge check` to verify SHA-256 integrity and
+installed CLI compatibility without modifying any files.
 
 ## Usage
 

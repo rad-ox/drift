@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import pathlib
 import sys
@@ -13,6 +14,8 @@ from typing import Any
 MAX_XML_BYTES = 16 * 1024 * 1024
 WAIVER_SCHEMA = "drift.junit-waivers/1"
 _STATE_RANK: dict[str, int] = {"passed": 0, "skipped": 1, "failed": 2}
+_FAILED_STATUSES = frozenset({"failed", "fail", "failure", "error", "errored"})
+_SKIPPED_STATUSES = frozenset({"skipped", "skip", "disabled", "ignored"})
 _VALID_TRANSITIONS = frozenset({"rename", "delete", "skip"})
 _ALLOWED_WAIVER_TOP_KEYS = frozenset({"schema", "waivers"})
 _ALLOWED_WAIVER_ENTRY_KEYS = frozenset({"transition", "old_id", "new_id", "reason"})
@@ -87,9 +90,26 @@ def _testcase_id(suite_name: str, tc: ET.Element, xml_file: pathlib.Path) -> str
     return f"{cls}#{name}"
 
 
-def _parse_junit_cases(target: pathlib.Path) -> dict[str, str]:
-    """Map suite-scoped testcase ID -> worst-case status ('failed' > 'skipped' > 'passed')."""
-    cases: dict[str, str] = {}
+def _testcase_state(tc: ET.Element) -> str:
+    status_attr = (tc.attrib.get("status") or "").strip().lower()
+    if tc.find("failure") is not None or tc.find("error") is not None or status_attr in _FAILED_STATUSES:
+        return "failed"
+    if tc.find("skipped") is not None or status_attr in _SKIPPED_STATUSES:
+        return "skipped"
+    return "passed"
+
+
+def _worst_state(counts: dict[str, int]) -> str:
+    if counts["failed"] > 0:
+        return "failed"
+    if counts["skipped"] > 0:
+        return "skipped"
+    return "passed"
+
+
+def _parse_junit_inventory(target: pathlib.Path) -> dict[str, dict[str, int]]:
+    """Map suite-scoped testcase ID -> multiset counts {'passed', 'skipped', 'failed'}."""
+    inventory: dict[str, dict[str, int]] = {}
     for xml_file in _collect_xml_files(target):
         if xml_file.stat().st_size > MAX_XML_BYTES:
             raise ValueError(f"JUnit XML exceeds maximum size ({MAX_XML_BYTES} bytes): {xml_file}")
@@ -105,15 +125,39 @@ def _parse_junit_cases(target: pathlib.Path) -> dict[str, str]:
             raise ValueError(f"unexpected root element <{root.tag}> in {xml_file}")
         for suite_name, tc in _iter_suite_testcases(root, xml_file=xml_file):
             key = _testcase_id(suite_name, tc, xml_file)
-            has_fail = tc.find("failure") is not None or tc.find("error") is not None
-            has_skip = tc.find("skipped") is not None
-            state = "failed" if has_fail else ("skipped" if has_skip else "passed")
-            prev = cases.get(key)
-            if prev is None or _STATE_RANK[state] > _STATE_RANK[prev]:
-                cases[key] = state
-    if not cases:
+            state = _testcase_state(tc)
+            bucket = inventory.setdefault(key, {"passed": 0, "skipped": 0, "failed": 0})
+            bucket[state] += 1
+    if not inventory:
         raise ValueError(f"empty JUnit inventory at {target}")
-    return cases
+    return inventory
+
+
+def _parse_junit_cases(target: pathlib.Path) -> dict[str, str]:
+    """Map suite-scoped testcase ID -> worst-case status ('failed' > 'skipped' > 'passed')."""
+    return {k: _worst_state(c) for k, c in _parse_junit_inventory(target).items()}
+
+
+def _suggest_renames(vanished: list[str], added_passing: list[str]) -> list[dict[str, Any]]:
+    if not vanished or not added_passing:
+        return []
+    suggestions: list[dict[str, Any]] = []
+    for old_id in vanished:
+        old_pref, _, old_name = old_id.rpartition("#")
+        scored: list[tuple[int, float, str]] = []
+        for cand in added_passing:
+            cand_pref, _, cand_name = cand.rpartition("#")
+            same_pref = 1 if (old_pref and old_pref == cand_pref) else 0
+            ratio = difflib.SequenceMatcher(None, old_name.lower(), cand_name.lower()).ratio()
+            if same_pref or ratio >= 0.55:
+                scored.append((same_pref, ratio, cand))
+        scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        if scored:
+            suggestions.append({
+                "vanished": old_id,
+                "candidates": [cand for _, _, cand in scored[:3]],
+            })
+    return suggestions
 
 
 def _load_waivers(waivers_path: pathlib.Path) -> list[dict[str, str]]:
@@ -186,17 +230,58 @@ def compare_junit(
     head_path: pathlib.Path,
     waivers_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    base_cases = _parse_junit_cases(base_path)
-    head_cases = _parse_junit_cases(head_path)
+    base_inv = _parse_junit_inventory(base_path)
+    head_inv = _parse_junit_inventory(head_path)
     waivers = _load_waivers(waivers_path) if waivers_path is not None else []
 
-    vanished_set = {k for k, st in base_cases.items() if st == "passed" and k not in head_cases}
+    vanished_set = {k for k, c in base_inv.items() if c["passed"] > 0 and k not in head_inv}
     newly_skipped_set = {
-        k for k, st in base_cases.items() if st == "passed" and head_cases.get(k) == "skipped"
+        k
+        for k, c in base_inv.items()
+        if c["passed"] > 0
+        and k in head_inv
+        and head_inv[k]["failed"] == 0
+        and (
+            head_inv[k]["skipped"] > c["skipped"]
+            or (head_inv[k]["skipped"] > 0 and head_inv[k]["passed"] == 0)
+        )
     }
-    head_failures = sorted(k for k, st in head_cases.items() if st == "failed")
-    added = sorted(k for k in head_cases if k not in base_cases and head_cases[k] == "passed")
-    added_skipped = sorted(k for k in head_cases if k not in base_cases and head_cases[k] == "skipped")
+    cardinality_drops = sorted(
+        (
+            {
+                "id": k,
+                "base_passed": c["passed"],
+                "head_passed": head_inv[k]["passed"],
+                "base_total": sum(c.values()),
+                "head_total": sum(head_inv[k].values()),
+            }
+            for k, c in base_inv.items()
+            if c["passed"] > 0
+            and k in head_inv
+            and head_inv[k]["failed"] == 0
+            and k not in newly_skipped_set
+            and head_inv[k]["passed"] < c["passed"]
+        ),
+        key=lambda item: item["id"],
+    )
+    mixed_collisions: list[dict[str, Any]] = []
+    for side, inv in (("base", base_inv), ("head", head_inv)):
+        for k, c in inv.items():
+            if sum(1 for st in ("passed", "skipped", "failed") if c[st] > 0) > 1:
+                mixed_collisions.append(
+                    {
+                        "id": k,
+                        "side": side,
+                        "passed": c["passed"],
+                        "skipped": c["skipped"],
+                        "failed": c["failed"],
+                    }
+                )
+    mixed_collisions.sort(key=lambda item: (item["id"], item["side"]))
+
+    head_failures = sorted(k for k, c in head_inv.items() if c["failed"] > 0)
+    added = sorted(k for k, c in head_inv.items() if k not in base_inv and _worst_state(c) == "passed")
+    added_skipped = sorted(k for k, c in head_inv.items() if k not in base_inv and _worst_state(c) == "skipped")
 
     waived: list[dict[str, str]] = []
     waiver_errors: list[dict[str, str]] = []
@@ -206,7 +291,8 @@ def compare_junit(
         reason = w["reason"]
         if transition == "rename":
             new_id = w["new_id"]
-            target_state = head_cases.get(new_id)
+            target_counts = head_inv.get(new_id)
+            target_state = _worst_state(target_counts) if target_counts is not None else None
             if target_state != "passed":
                 waiver_errors.append(
                     {
@@ -238,10 +324,17 @@ def compare_junit(
 
     vanished = sorted(vanished_set)
     newly_skipped = sorted(newly_skipped_set)
+    rename_suggestions = _suggest_renames(vanished, added)
     waived.sort(key=lambda item: (item["old_id"], item["transition"]))
     waiver_errors.sort(key=lambda item: (item["old_id"], item.get("new_id", "")))
 
-    ok = not vanished and not newly_skipped and not head_failures and not waiver_errors
+    ok = (
+        not vanished
+        and not newly_skipped
+        and not head_failures
+        and not cardinality_drops
+        and not waiver_errors
+    )
     reasons: list[str] = []
     if vanished:
         reasons.append("junit.tests_vanished")
@@ -249,17 +342,24 @@ def compare_junit(
         reasons.append("junit.tests_newly_skipped")
     if head_failures:
         reasons.append("junit.tests_failed")
+    if cardinality_drops:
+        reasons.append("junit.tests_cardinality_dropped")
     if waiver_errors:
         reasons.append("junit.waiver_unmet")
 
     return {
         "schema": "drift.junit-ratchet/1",
         "ok": ok,
-        "base_total": len(base_cases),
-        "head_total": len(head_cases),
+        "base_total": len(base_inv),
+        "head_total": len(head_inv),
+        "base_occurrences": sum(sum(c.values()) for c in base_inv.values()),
+        "head_occurrences": sum(sum(c.values()) for c in head_inv.values()),
         "vanished": vanished,
         "newly_skipped": newly_skipped,
         "head_failures": head_failures,
+        "cardinality_drops": cardinality_drops,
+        "mixed_collisions": mixed_collisions,
+        "rename_suggestions": rename_suggestions,
         "added_passing": added,
         "added_skipped": added_skipped,
         "waived": waived,
@@ -284,6 +384,33 @@ def render_summary(diff: dict[str, Any]) -> str:
         items = diff.get(key) or []
         if items:
             lines.append(f"- **{label}:** " + ", ".join(f"`{t}`" for t in items[:20]))
+    card_drops = diff.get("cardinality_drops") or []
+    if card_drops:
+        lines.append(
+            "- **Cardinality drops (passing occurrences reduced):** "
+            + ", ".join(
+                f"`{c['id']}` ({c['base_passed']}->{c['head_passed']} passed)"
+                for c in card_drops[:20]
+            )
+        )
+    mixed = diff.get("mixed_collisions") or []
+    if mixed:
+        lines.append(
+            "- **Mixed duplicate ID collisions:** "
+            + ", ".join(
+                f"`{m['id']}` ({m['side']}: passed={m['passed']}, skipped={m['skipped']}, failed={m['failed']})"
+                for m in mixed[:20]
+            )
+        )
+    suggestions = diff.get("rename_suggestions") or []
+    if suggestions:
+        lines.append(
+            "- **Candidate rename suggestions:** "
+            + ", ".join(
+                f"`{s['vanished']}` -> " + " / ".join(f"`{c}`" for c in s["candidates"])
+                for s in suggestions[:20]
+            )
+        )
     waiver_errors = diff.get("waiver_errors") or []
     if waiver_errors:
         formatted = [

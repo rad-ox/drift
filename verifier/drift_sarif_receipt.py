@@ -15,25 +15,52 @@ def validate_base_replay_report(report: dict[str, Any]) -> None:
         raise ValueError("replay JSON missing boolean 'ok'")
 
 
+_EARLY_ABORT_REASONS = frozenset(("head_not_green", "failed_base", "missing_base"))
+
+
+def _base_check_label(raw: str) -> str:
+    s = raw.strip()
+    if s == "base_unchecked":
+        return "unchecked"
+    return s
+
+
 def replay_meta(report: dict[str, Any], base_override: str = "") -> dict[str, Any]:
     validate_base_replay_report(report)
     overlaid = report.get("overlaid_blobs")
     has_overlaid_key = "overlaid_blobs" in report and isinstance(overlaid, dict)
-    replayed = len(overlaid) if isinstance(overlaid, dict) else 0
+    overlaid_count = len(overlaid) if isinstance(overlaid, dict) else 0
     exhausted_raw = report.get("budget_exhausted_targets")
     exhausted = len(exhausted_raw) if isinstance(exhausted_raw, list) else 0
-    candidates = replayed + exhausted
+    omitted_raw = report.get("omitted_files")
+    omitted = omitted_raw if isinstance(omitted_raw, int) and not isinstance(omitted_raw, bool) else exhausted
+    reasons = [str(r) for r in (report.get("reasons") or [])]
+    exec_raw = report.get("executed_files")
+    if isinstance(exec_raw, int) and not isinstance(exec_raw, bool):
+        executed = max(0, exec_raw)
+    elif any(r in _EARLY_ABORT_REASONS for r in reasons):
+        executed = 0
+    else:
+        executed = overlaid_count
+    cand_raw = report.get("candidates")
+    if isinstance(cand_raw, int) and not isinstance(cand_raw, bool):
+        candidates = max(0, cand_raw)
+    else:
+        candidates = max(overlaid_count + exhausted, executed + omitted)
     base_sha = str(report.get("base_sha") or base_override or "").strip()
     broken = [x for x in (report.get("broken_tests") or []) if isinstance(x, dict)]
-    reasons = [str(r) for r in (report.get("reasons") or [])]
+    base_check_state = _base_check_label(str(report.get("base_check_state") or ""))
     return {
         "state": str(report["state"]),
         "base_sha": base_sha,
         "short_base": base_sha[:7] if base_sha else "",
-        "replayed": replayed,
-        "exhausted": exhausted,
+        "replayed": executed,
+        "executed": executed,
+        "exhausted": omitted,
+        "omitted": omitted,
         "candidates": candidates,
         "has_overlaid_key": has_overlaid_key,
+        "base_check_state": base_check_state,
         "broken": broken,
         "reasons": reasons,
     }
@@ -54,10 +81,14 @@ def format_replay_row(label: str, meta: dict[str, Any], code_cell: Callable[[str
         parts.append(f"base {code_cell(meta['short_base'])}")
     if meta["candidates"] == 0:
         parts.append("0 eligible test files (no replay executed)")
+    elif meta["executed"] == 0:
+        parts.append(f"0 of {meta['candidates']} files executed (0 replayed)")
     elif meta["exhausted"] > 0:
-        parts.append(f"{meta['replayed']} of {meta['candidates']} — incomplete comparison")
+        parts.append(f"{meta['executed']} of {meta['candidates']} — incomplete comparison")
     else:
-        parts.append(f"{meta['replayed']} of {meta['candidates']} files replayed")
+        parts.append(f"{meta['executed']} of {meta['candidates']} files replayed")
+    if meta.get("base_check_state"):
+        parts.append(f"base check: {code_cell(meta['base_check_state'])}")
     if meta["reasons"]:
         parts.append(", ".join(code_cell(r) for r in meta["reasons"]))
     elif meta["broken"]:
@@ -232,12 +263,18 @@ def render_correctness_receipt(
         lines.append(f"**DRIFT ✗ Blocked** · {' · '.join(parts)}{sha_suffix}")
     elif active_uncomp is not None:
         rsn_str = ", ".join(code_cell(r) for r in active_uncomp["reasons"]) or "`baseline_unknown`"
-        cmp_part = (
-            f" · {active_uncomp['replayed']} of {active_uncomp['candidates']} — incomplete comparison"
-            if active_uncomp["exhausted"] > 0
+        if active_uncomp["candidates"] > 0 and active_uncomp["executed"] == 0:
+            cmp_part = f" · 0 of {active_uncomp['candidates']} files executed (0 replayed)"
+        elif active_uncomp["exhausted"] > 0:
+            cmp_part = f" · {active_uncomp['executed']} of {active_uncomp['candidates']} — incomplete comparison"
+        else:
+            cmp_part = ""
+        bc_part = (
+            f" · base check: {code_cell(active_uncomp['base_check_state'])}"
+            if active_uncomp.get("base_check_state")
             else ""
         )
-        lines.append(f"**DRIFT ◌ Not Comparable**{cmp_part} · no verdict on test erosion for this run ({rsn_str}){sha_suffix}")
+        lines.append(f"**DRIFT ◌ Not Comparable**{cmp_part}{bc_part} · no verdict on test erosion for this run ({rsn_str}){sha_suffix}")
     else:
         parts = []
         if gate_report is not None:
@@ -245,7 +282,8 @@ def render_correctness_receipt(
         if r_meta is not None:
             if r_meta["candidates"] > 0:
                 b_tag = f", base {code_cell(r_meta['short_base'])}" if r_meta["short_base"] else ""
-                parts.append(f"0 base tests broken ({r_meta['replayed']} of {r_meta['candidates']} files replayed{b_tag})")
+                bc_tag = f", base check: {code_cell(r_meta['base_check_state'])}" if r_meta.get("base_check_state") else ""
+                parts.append(f"0 base tests broken ({r_meta['executed']} of {r_meta['candidates']} files replayed{b_tag}{bc_tag})")
             elif r_meta["has_overlaid_key"]:
                 parts.append("0 eligible base test files (no replay executed)")
             else:
@@ -253,14 +291,23 @@ def render_correctness_receipt(
         if rel_meta is not None:
             b_tag = f" {code_cell(rel_meta['short_base'])}" if rel_meta["short_base"] else ""
             if rel_meta["candidates"] > 0:
-                parts.append(f"release base{b_tag}: {rel_meta['replayed']} of {rel_meta['candidates']} files replayed")
+                parts.append(f"release base{b_tag}: {rel_meta['executed']} of {rel_meta['candidates']} files replayed")
             else:
                 parts.append(f"release base{b_tag}: 0 eligible test files")
         if junit_report is not None:
             parts.append(f"0 tests vanished ({int(junit_report.get('head_total') or 0)} JUnit)")
         if witnesses:
             parts.append(f"{len(witnesses)} behaviour relaxation witness(es)")
-        lines.append(f"**DRIFT ✓ Passed** · {' · '.join(parts)}{sha_suffix}")
+        replay_only_zero = (
+            gate_report is None
+            and junit_report is None
+            and not witnesses
+            and (r_meta is not None or rel_meta is not None)
+            and (r_meta is None or r_meta["candidates"] == 0)
+            and (rel_meta is None or rel_meta["candidates"] == 0)
+        )
+        hdr = "**DRIFT ○ No Eligible Tests**" if replay_only_zero else "**DRIFT ✓ Passed**"
+        lines.append(f"{hdr} · {' · '.join(parts)}{sha_suffix}")
 
     if witnesses:
         lines.extend(["", "**Behaviour Relaxations (`review --delta`):**"])

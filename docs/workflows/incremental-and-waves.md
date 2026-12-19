@@ -142,9 +142,14 @@ Upgrade `[policy]` in `.drift/config.toml` to `pack = "core@1"` and `proof = "ki
 # write duplicates, exact symbol clones, and AsyncAPI multi-epoch compatibility
 drift sweep check .drift/contracts --root . --flow --simplify
 
-# Generate contract and incoming-seam mutants prioritized by risk and [policy].priority_weights
-# (add --pairs to append bounded 2nd-order compatible mutant pairs per case)
-drift mutants .drift/contracts --out .drift-work/mutants.json --budget 50 --events .drift/events
+# Fast diagnostic loop: --budget N or --cases ID emits a partial manifest prioritized by risk and
+# [policy].priority_weights (add --pairs for bounded 2nd-order compatible mutant pairs per case).
+# Note: under proof = "killed", drift prove and drift gate fail closed on any missing mutant,
+# so promotion requires replaying the full manifest (without --budget or --cases) before gating.
+drift mutants .drift/contracts --out .drift-work/mutants-diag.json --budget 50 --events .drift/events
+
+# Full manifest replay required before promoting under proof = "killed"
+drift mutants .drift/contracts --out .drift-work/mutants.json --events .drift/events
 DRIFT_MUTANTS=.drift-work/mutants.json DRIFT_MUTATION_EVENTS=.drift-work/mutation-events node --test
 
 # Verify killed proof floor and emit JUnit XML + OpenSSH-signed attestation

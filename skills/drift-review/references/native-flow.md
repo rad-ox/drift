@@ -39,6 +39,10 @@ procedure, not a guarantee that a host or agent correlates consent correctly.
 - When more than 5 open or proposed owner choices exist and presentation is
   capped at 5 choices, emit an explicit conservation receipt (`showing 5 of N
   choices; N-5 folded` / `5 di N`) so no pending choice is silently truncated.
+- For headless multi-contract waves, `drift review <file|dir>... --as packet [--tier 0|1|2]`
+  emits `drift.decision-packet/1` partitioning unrelated contracts into
+  independent `groups[*]`, each with its own `review_ref` for independent review
+  and partial sealing.
 
 ## Universal desktop decision and approval broker (`drift-ask-ui`)
 

@@ -217,6 +217,23 @@ fn test_projection_limits_warn_or_fail_without_recording() ! {
 		assert 'cap' !in ctx.observations
 		ctx.in_mutation = false
 	}
+	os.unsetenv('DRIFT_STRICT_OBS')
+	mut dctx := DriftContext{
+		contract_id: 'oscal'
+		cases:       ['ok10', 'deep17']
+		view:        json2.decode[Any]('{"drift":"0.3","cases":{"ok10":{"then":{"output":{"keys":{"allow":["assessment-results"]}}}},"deep17":{"then":{"leaf":{"eq":"ok"}}}},"projections":{"then":{"leaf":"/l1/l2/l3/l4/l5/l6/l7/l8/l9/l10/l11/l12/l13/l14/l15/l16/l17"}}}')!.as_map()
+	}
+	dctx.check_projection('ok10', '{"output":{"assessment-results":{"results":[{"findings":[{"obs":[{"sub":[{"props":[{"deep":{"l10":"ok"}}]}]}]}]}]}}}')!
+	assert 'ok10' in dctx.observations
+	dctx.check_projection('deep17', '{"l1":{"l2":{"l3":{"l4":{"l5":{"l6":{"l7":{"l8":{"l9":{"l10":{"l11":{"l12":{"l13":{"l14":{"l15":{"l16":{"l17":"ok"}}}}}}}}}}}}}}}}}')!
+	assert 'deep17' !in dctx.observations
+	os.setenv('DRIFT_STRICT_OBS', '1', true)
+	mut rejected17 := false
+	dctx.check_projection('deep17', '{"l1":{"l2":{"l3":{"l4":{"l5":{"l6":{"l7":{"l8":{"l9":{"l10":{"l11":{"l12":{"l13":{"l14":{"l15":{"l16":{"l17":"ok"}}}}}}}}}}}}}}}}}') or {
+		assert err.msg() == 'bridge.observation_too_large:oscal.deep17'
+		rejected17 = true
+	}
+	assert rejected17
 }
 
 fn test_projected_payload_utf8_boundaries_on_wire() ! {

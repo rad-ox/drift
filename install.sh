@@ -604,7 +604,7 @@ fi
 if [ -d "$here/bridges" ]; then
 	remove "$data/bridges" /bridges
 	run cp -R "$here/bridges" "$data/bridges"
-	ok "JS and Python bridges → $(tilde "$data/bridges")" "bridge JS e Python → $(tilde "$data/bridges")"
+	ok "polyglot bridges (JS, Python, Rust, Go, V, C++, ...) → $(tilde "$data/bridges")" "bridge polyglot (JS, Python, Rust, Go, V, C++, ...) → $(tilde "$data/bridges")"
 fi
 if [ -d "$here/schemas" ]; then
 	remove "$data/schemas" /schemas

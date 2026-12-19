@@ -12,8 +12,8 @@ Read when binding tests to a contract or running the gate on a JVM project.
 
 ## Dependency
 
-The release installer puts `io.github.rad-ox:drift-junit:0.16.2` and
-`io.github.rad-ox:drift-maven-plugin:0.16.2` (from `maven/` in the release package) into
+The release installer puts `io.github.rad-ox:drift-junit:0.17.0` and
+`io.github.rad-ox:drift-maven-plugin:0.17.0` (from `maven/` in the release package) into
 the current user's local Maven repository; neither is published to a remote
 repository. Contributors working in a DRIFT source checkout can run
 `make install` instead. If a build cannot resolve them, check that both use the
@@ -26,7 +26,7 @@ id, and reruns then collapse them.
 <dependency>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-junit</artifactId>
-  <version>0.16.2</version>
+  <version>0.17.0</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -37,7 +37,7 @@ id, and reruns then collapse them.
 <plugin>
   <groupId>io.github.rad-ox</groupId>
   <artifactId>drift-maven-plugin</artifactId>
-  <version>0.16.2</version>
+  <version>0.17.0</version>
   <executions>
     <execution>
       <goals>
@@ -187,7 +187,7 @@ pass `drift.resolved` and `drift.events` to the forked test JVM:
 ```scala
 scalaVersion := "3.9.0"
 resolvers += Resolver.mavenLocal
-libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.16.2" % Test
+libraryDependencies += "io.github.rad-ox" % "drift-junit" % "0.17.0" % Test
 Test / fork := true
 Test / javaOptions ++= Seq(
   s"-Ddrift.resolved=${baseDirectory.value}/target/drift/resolved",
@@ -255,102 +255,15 @@ disabled test class reports no events, so its cases stay `missing`. Results
 are never reused across versions: after a contract change and its
 re-approval, run the tests again.
 
-## JavaScript (`bridges/drift.mjs`) and Python (`bridges/drift.py`)
+## Mutation testing and gate options
 
-Installed at `~/.local/share/drift/bridges/` on Linux and
-`%LOCALAPPDATA%\Programs\drift\bridges\` on Windows (`bridges/drift.mjs` and
-`bridges/drift.py` in the release package). Both zero-dependency bridges read
-`DRIFT_RESOLVED` (or auto-resolve from
-`.drift/resolved`, `.drift-work/resolved`, `target/drift/resolved` or
-`.drift/contracts/**/<id>.toml` via `drift show --as json` using `DRIFT_CLI` or
-`drift`, auto-creating and caching the fresh view in `.drift-work/resolved/<id>.json`
-when running a single test without `DRIFT_RESOLVED`), write events and
-`.meta.json` sidecars to `DRIFT_EVENTS` (auto-creating `.drift-work/events` on a
-cold run inside an area), honour `DRIFT_SELECT` (`selectFiles`/`select_files` or
-`drift select --files`), `DRIFT_CONTRACTS=<id1,id2>` (`-Ddrift.contracts` on the
-JVM) and `DRIFT_SNAPSHOT`, and can be executed directly as a single-command
-runner (`node lib/drift.mjs [test|prove|gate] <contract...> [--prove|--gate]
-[--json]` or `python3 lib/drift.py <contract...>`) to export
-`.drift-work/resolved`, run only the test files bound to `<contract...>` and
-verify the partial gate in one step. They also provide `check(caseId, checks)`,
-`checkBounds`/`check_bounds`, `checkProfileBounds`/`check_profile_bounds`,
-`checkView`/`check_view` (`baseline_state`, `duplicate_figures`,
-`single_metric_source`, `clipped_elements`, `horizontal_overflow_px`,
-`min_contrast_ratio`, `min_target_px`, `obscured_focus_elements`,
-`preserved_input_on_error`, `claim_matches_evidence`) and
-`readFixture`/`read_fixture` (`recordInput`/`record_input`, recording per-test
-file digests in `.meta.json` `inputs` alongside optional `DRIFT_ENV` /
-`DRIFT_PROOF_KEY=1`), and execute manifest mutants in process when
-`DRIFT_MUTANTS` and `DRIFT_MUTATION_EVENTS` are set.
-
-- Node.js (`node --test`):
-  ```js
-  import { test } from 'node:test';
-  import assert from 'node:assert/strict';
-  import { runDriftCase } from './lib/drift.mjs';
-
-  test('returns item', async (t) => {
-    await runDriftCase({ contract: 'item-get', t, cases: ['found'], level: 'http' }, async (d) => {
-      const res = await send(d.when('found', 'request'));
-      await d.check('found', { status: (v) => assert.equal(res.status, v) });
-    });
-  });
-  ```
-- Python (`pytest` or `python3`):
-  ```python
-  import drift
-
-  def test_found():
-      drift.run_drift_case(
-          contract="item-get",
-          test="test_items.py#test_found",
-          cases=["found"],
-          level="http",
-          fn=lambda d: d.check("found", {"status": lambda v: assert_eq(send(d.when("found", "request")).status, v)}),
-      )
-  ```
-- Rust (`cargo test` with `drift_rust` in `bridges/rust`):
-  ```rust
-  use drift_rust::{canonical_rust_test_id, run_drift_case, RunOptions};
-
-  #[test]
-  fn test_found() {
-      let tid = canonical_rust_test_id("catalog", module_path!(), "test_found");
-      run_drift_case(
-          RunOptions {
-              contract: "item-get".to_string(),
-              test: tid,
-              cases: vec!["found".to_string()],
-              level: "http".to_string(),
-              ..Default::default()
-          },
-          |ctx| ctx.check_projection("found", &send(ctx.when_str("found", "request")?)),
-      ).expect("drift case verified");
-  }
-  ```
-- V (`v -path "bridges/v|@vlib|@vmodules" test .` with `drift_v` in `bridges/v/drift_v`):
-  ```v
-  import drift_v
-
-  fn test_found() {
-      res := drift_v.run_drift_case(drift_v.RunOptions{
-          contract: 'item-get'
-          test:     'items_test#test_found'
-          cases:    ['found']
-          level:    'http'
-      }, fn (mut ctx drift_v.DriftContext) ! {
-          ctx.check_projection('found', send(ctx.when_str('found', 'request')!))!
-      }) or { panic(err) }
-      assert res == 'passed'
-  }
-  ```
 - When `core@1` or `requires.proof = "killed"` is active, generate the mutant
   manifest with `drift mutants .drift/contracts --out "$OUT/mutants.json"
-  [--when]`, run the test suite with `DRIFT_MUTANTS="$OUT/mutants.json"` and
-  `DRIFT_MUTATION_EVENTS="$OUT/mut-events"` (or `-Ddrift.mutants` / `-Ddrift.mutants.when` / `-Ddrift.mutants.budget` and
-  `-Ddrift.mutationEvents` on the JVM), and pass `--mutants
-  "$OUT/mutants.json" --mutation-events "$OUT/mut-events"` to `drift prove` or
-  `drift gate`.
+  [--when]`, run the test suite with `-Ddrift.mutants="$OUT/mutants.json"` and
+  `-Ddrift.mutationEvents="$OUT/mut-events"` (plus optional `-Ddrift.mutants.when`
+  and `-Ddrift.mutants.budget`; or `DRIFT_MUTANTS` / `DRIFT_MUTATION_EVENTS`),
+  and pass `--mutants "$OUT/mutants.json" --mutation-events "$OUT/mut-events"`
+  to `drift prove` or `drift gate`.
 - Pass `--at LEVEL...` to `prove` or `gate` (or `-Ddrift.at=<level>` in Maven)
   to separate offline `unit` gates from read-only `field` invariants on real
   repositories; pass `--phase execution|release` (or `-Ddrift.phase`) to
@@ -364,6 +277,8 @@ file digests in `.meta.json` `inputs` alongside optional `DRIFT_ENV` /
   `matched_resources` and `matched_inputs`; pass `--attest FILE` (or `-Ddrift.attest=<file>`) to `gate`
   to write a canonical `gate/v1` attestation bundle (`--as junit` for JUnit
   XML).
+- For non-JVM runtimes (JS/TS, Python, Rust, Go, V, C++, C#, GDScript, PHP,
+  COBOL), see [polyglot-bridges.md](polyglot-bridges.md).
 
 ## Legacy Monolith Bridges (`bridges/legacy/junit4/DriftJUnit4.java`)
 

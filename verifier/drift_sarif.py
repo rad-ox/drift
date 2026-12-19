@@ -35,7 +35,7 @@ def _rule_meta(reason: str) -> tuple[str, str, str]:
     return rule_id, desc, ERROR_DOC_BASE
 
 
-def build_sarif(report: dict[str, Any], version: str = "0.16.2") -> dict[str, Any]:
+def build_sarif(report: dict[str, Any], version: str = "0.17.0") -> dict[str, Any]:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
         raise ValueError("input JSON must contain a 'contracts' list")
@@ -140,6 +140,14 @@ JUNIT_RATCHET_RULES: dict[str, tuple[str, str]] = {
         "error",
         "Test failed or errored in head JUnit XML inventory.",
     ),
+    "drift/junit.tests_cardinality_dropped": (
+        "error",
+        "Passing occurrence count for a duplicate testcase ID dropped between base and head.",
+    ),
+    "drift/junit.mixed_collisions": (
+        "warning",
+        "Duplicate testcase ID appeared with mixed outcomes within a single JUnit inventory.",
+    ),
     "drift/junit.waiver_unmet": (
         "error",
         "Declared JUnit waiver requirement was not satisfied in head JUnit XML inventory.",
@@ -152,12 +160,21 @@ JUNIT_RATCHET_RULES: dict[str, tuple[str, str]] = {
 
 
 _JUNIT_REQUIRED_BLOCKING_KEYS = ("vanished", "newly_skipped", "head_failures")
-_JUNIT_BLOCKING_KEYS = _JUNIT_REQUIRED_BLOCKING_KEYS + ("waiver_errors",)
-_JUNIT_OPTIONAL_LIST_KEYS = ("waiver_errors", "added_skipped", "added_passing", "waived")
+_JUNIT_BLOCKING_KEYS = _JUNIT_REQUIRED_BLOCKING_KEYS + ("cardinality_drops", "waiver_errors")
+_JUNIT_OPTIONAL_LIST_KEYS = (
+    "cardinality_drops",
+    "mixed_collisions",
+    "rename_suggestions",
+    "waiver_errors",
+    "added_skipped",
+    "added_passing",
+    "waived",
+)
 _JUNIT_REASON_TO_KEY = {
     "junit.tests_vanished": "vanished",
     "junit.tests_newly_skipped": "newly_skipped",
     "junit.tests_failed": "head_failures",
+    "junit.tests_cardinality_dropped": "cardinality_drops",
     "junit.waiver_unmet": "waiver_errors",
 }
 
@@ -204,7 +221,7 @@ def _validate_junit_ratchet_report(diff: dict[str, Any]) -> bool:
     return ok
 
 
-def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.16.2") -> dict[str, Any]:
+def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.17.0") -> dict[str, Any]:
     _validate_junit_ratchet_report(diff)
 
     rules_by_id: dict[str, dict[str, Any]] = {}
@@ -240,12 +257,19 @@ def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.16.2") -> 
             }
         )
 
+    rename_map: dict[str, list[str]] = {}
+    for item in diff.get("rename_suggestions") or []:
+        if isinstance(item, dict) and item.get("vanished") and isinstance(item.get("candidates"), list):
+            rename_map[str(item["vanished"])] = [str(c) for c in item["candidates"]]
+
     for tid in diff.get("vanished") or []:
         t_str = str(tid)
+        cands = rename_map.get(t_str) or []
+        hint = f" Possible rename candidate(s): {', '.join(cands)}." if cands else ""
         _add_result(
             "drift/junit.tests_vanished",
             t_str,
-            f"Previously passing test '{t_str}' vanished from head JUnit XML inventory.",
+            f"Previously passing test '{t_str}' vanished from head JUnit XML inventory.{hint}",
             f"vanished:{t_str}",
         )
     for tid in diff.get("newly_skipped") or []:
@@ -264,6 +288,28 @@ def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.16.2") -> 
             f"Test '{t_str}' failed in head JUnit XML inventory.",
             f"head_failures:{t_str}",
         )
+    for item in diff.get("cardinality_drops") or []:
+        if isinstance(item, dict):
+            tid = str(item.get("id") or "")
+            bp = int(item.get("base_passed") or 0)
+            hp = int(item.get("head_passed") or 0)
+            _add_result(
+                "drift/junit.tests_cardinality_dropped",
+                tid,
+                f"Passing occurrences for test '{tid}' dropped from {bp} to {hp}.",
+                f"cardinality_drops:{tid}",
+            )
+    for item in diff.get("mixed_collisions") or []:
+        if isinstance(item, dict):
+            tid = str(item.get("id") or "")
+            side = str(item.get("side") or "")
+            _add_result(
+                "drift/junit.mixed_collisions",
+                tid,
+                f"Duplicate test ID '{tid}' had mixed outcomes in {side} JUnit XML "
+                f"(passed={int(item.get('passed') or 0)}, skipped={int(item.get('skipped') or 0)}, failed={int(item.get('failed') or 0)}).",
+                f"mixed_collisions:{side}:{tid}",
+            )
     for item in diff.get("waiver_errors") or []:
         if isinstance(item, dict):
             old_id = str(item.get("old_id") or "")

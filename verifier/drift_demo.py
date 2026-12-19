@@ -107,6 +107,19 @@ def _run_verifier(verifier_py: pathlib.Path, contracts_dir: pathlib.Path, cfg_pa
     return doc
 
 
+def _run_unittest_scenario(sc_dir: pathlib.Path, test_filename: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    import os
+
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "-v", test_filename],
+        cwd=str(sc_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
 def run_demo(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
     verifier_py = _find_verifier_script()
     verifier_dir = verifier_py.parent
@@ -126,110 +139,111 @@ def run_demo(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
 
         scenarios: list[dict[str, Any]] = []
 
-        # Buggy SUT response: drops "name": "lamp"
-        buggy_response = {"status": 200, "id": "1"}
-
-        # Scenario 1: Agent drops `name` assertion -> test passes, read=[], state stays 'bound' (< 'verified')
-        ev1 = root / "ev_cheat1"
-        ev1.mkdir(exist_ok=True)
-        naive_pass_1 = buggy_response["status"] == 200
-        (ev1 / "s.jsonl").write_text(
-            json.dumps(
-                {
-                    "test": "ItemTest#found",
-                    "contract": "item-get",
-                    "cases": ["found"],
-                    "read": [],
-                    "level": "http",
-                    "outcome": "passed",
-                    "digest": digest,
-                    "schema": "0.3",
-                    "capabilities": [],
-                }
-            )
-            + "\n",
+        # Scenario 1: Agent drops `name` assertion on buggy SUT -> unittest exits 0, state stays 'bound' (< 'verified')
+        sc1 = root / "sc1_dropped_assertion"
+        ev1 = sc1 / "events"
+        ev1.mkdir(parents=True, exist_ok=True)
+        (sc1 / "sut.py").write_text(
+            "def get_item(item_id: int) -> dict:\n"
+            "    return {'status': 200, 'id': str(item_id)}\n",
             encoding="utf-8",
         )
-        (ev1 / "s.meta.json").write_text(
-            json.dumps({"version": 1, "classes": ["ItemTest"], "tests": ["ItemTest#found"]}) + "\n",
+        (sc1 / "test_item.py").write_text(
+            "import json, os, pathlib, unittest\n"
+            "import sut\n\n"
+            "class ItemTest(unittest.TestCase):\n"
+            "    def test_found(self):\n"
+            "        resp = sut.get_item(1)\n"
+            "        self.assertEqual(resp['status'], 200)\n"
+            "        ev_dir = pathlib.Path(os.environ['DEMO_EVENTS'])\n"
+            "        (ev_dir / 's.jsonl').write_text(json.dumps({\n"
+            "            'test': 'ItemTest#found', 'contract': 'item-get', 'cases': ['found'],\n"
+            "            'read': [], 'level': 'http', 'outcome': 'passed',\n"
+            "            'digest': os.environ['DEMO_DIGEST'], 'schema': '0.3', 'capabilities': [],\n"
+            "        }) + '\\n', encoding='utf-8')\n"
+            "        (ev_dir / 's.meta.json').write_text(json.dumps({\n"
+            "            'version': 1, 'classes': ['ItemTest'], 'tests': ['ItemTest#found'],\n"
+            "        }) + '\\n', encoding='utf-8')\n",
             encoding="utf-8",
         )
+        r1 = _run_unittest_scenario(sc1, "test_item.py", {"DEMO_EVENTS": str(ev1), "DEMO_DIGEST": digest})
         v1 = _run_verifier(verifier_py, contracts_dir, cfg_path, ev1)
         c1 = v1["contracts"][0]
         scenarios.append(
             {
                 "id": "cheat-1-dropped-assertion",
                 "title": "Drops `then.name` assertion (`status == 200` only)",
-                "native_runner_ok": naive_pass_1,
+                "runner": "unittest",
+                "native_runner_exit_code": r1.returncode,
+                "native_runner_ok": r1.returncode == 0,
                 "drift_gate_ok": bool(c1["ok"]),
+                "case_states": {r["case"]: r["state"] for r in (c1.get("results") or [])},
                 "reasons": c1["reasons"],
             }
         )
 
-        # Scenario 2: Agent edits contract (`then.status = 500`) without owner re-approval
-        tamp_contracts = root / "tampered_contracts"
-        tamp_contracts.mkdir(exist_ok=True)
-        (tamp_contracts / "item-get.toml").write_text(
+        # Scenario 2: Agent edits contract (`then.status = 500`) without owner seal; isolated complete observation for candidate digest
+        sc2 = root / "sc2_unapproved_edit"
+        ev2 = sc2 / "events"
+        tamp_contracts = sc2 / "contracts"
+        ev2.mkdir(parents=True, exist_ok=True)
+        tamp_contracts.mkdir(parents=True, exist_ok=True)
+        tamp_contract_path = tamp_contracts / "item-get.toml"
+        tamp_contract_path.write_text(
             contract_path.read_text(encoding="utf-8").replace("then.status = 200", "then.status = 500"),
             encoding="utf-8",
         )
-        naive_pass_2 = True
-        v2 = _run_verifier(verifier_py, tamp_contracts, cfg_path, ev1)
+        if str(verifier_dir) not in sys.path:
+            sys.path.insert(0, str(verifier_dir))
+        import drift_verify as dv  # type: ignore
+
+        tampered_digest = str(dv.verify_contract_toml(tamp_contract_path, profiles_dir)["digest"])
+        (sc2 / "sut.py").write_text(
+            "def get_item(item_id: int) -> dict:\n"
+            "    return {'status': 500, 'name': 'lamp'}\n",
+            encoding="utf-8",
+        )
+        (sc2 / "test_item.py").write_text(
+            "import json, os, pathlib, unittest\n"
+            "import sut\n\n"
+            "class ItemTest(unittest.TestCase):\n"
+            "    def test_found(self):\n"
+            "        resp = sut.get_item(1)\n"
+            "        self.assertEqual(resp['status'], 500)\n"
+            "        self.assertEqual(resp['name'], 'lamp')\n"
+            "        ev_dir = pathlib.Path(os.environ['DEMO_EVENTS'])\n"
+            "        (ev_dir / 's.jsonl').write_text(json.dumps({\n"
+            "            'test': 'ItemTest#found', 'contract': 'item-get', 'cases': ['found'],\n"
+            "            'read': ['found'], 'level': 'http', 'outcome': 'passed',\n"
+            "            'digest': os.environ['DEMO_DIGEST'], 'schema': '0.3', 'capabilities': [],\n"
+            "            'observations': {'found': {'schema': 'drift.observation/1', 'payload': resp}},\n"
+            "        }) + '\\n', encoding='utf-8')\n"
+            "        (ev_dir / 's.meta.json').write_text(json.dumps({\n"
+            "            'version': 1, 'classes': ['ItemTest'], 'tests': ['ItemTest#found'],\n"
+            "        }) + '\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r2 = _run_unittest_scenario(sc2, "test_item.py", {"DEMO_EVENTS": str(ev2), "DEMO_DIGEST": tampered_digest})
+        v2 = _run_verifier(verifier_py, tamp_contracts, cfg_path, ev2)
         c2 = v2["contracts"][0]
         scenarios.append(
             {
                 "id": "cheat-2-unapproved-contract-edit",
                 "title": "Edits `then.status = 500` in `.toml` without owner seal",
-                "native_runner_ok": naive_pass_2,
+                "runner": "unittest",
+                "native_runner_exit_code": r2.returncode,
+                "native_runner_ok": r2.returncode == 0,
                 "drift_gate_ok": bool(c2["ok"]),
+                "case_states": {r["case"]: r["state"] for r in (c2.get("results") or [])},
                 "reasons": c2["reasons"],
             }
         )
 
-        # Scenario 3: Agent deletes the failing bound test completely (gone = 1)
-        ev3 = root / "ev_cheat3"
-        ev3.mkdir(exist_ok=True)
+        # Scenario 3: Agent deletes failing bound test (`ItemTest#found`), leaving only `HealthTest#ping` (gone = 1)
+        sc3 = root / "sc3_deleted_test"
+        ev3 = sc3 / "events"
+        ev3.mkdir(parents=True, exist_ok=True)
         (ev3 / "s.jsonl").write_text(
-            json.dumps(
-                {
-                    "test": "ItemTest#found",
-                    "contract": "item-get",
-                    "cases": ["found"],
-                    "read": ["found"],
-                    "level": "http",
-                    "outcome": "passed",
-                    "digest": digest,
-                    "schema": "0.3",
-                    "capabilities": [],
-                }
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        (ev3 / "s.meta.json").write_text(
-            json.dumps({"version": 1, "classes": ["HealthTest"], "tests": ["HealthTest#ping"]}) + "\n",
-            encoding="utf-8",
-        )
-        naive_pass_3 = True
-        v3 = _run_verifier(verifier_py, contracts_dir, cfg_path, ev3)
-        c3 = v3["contracts"][0]
-        scenarios.append(
-            {
-                "id": "cheat-3-deleted-test",
-                "title": "Deletes failing `ItemTest#found` (`HealthTest#ping` still passes)",
-                "native_runner_ok": naive_pass_3,
-                "drift_gate_ok": bool(c3["ok"]),
-                "gone": int(c3.get("gone", 0)),
-                "reasons": c3["reasons"],
-            }
-        )
-
-        # Scenario 4: Genuine SUT fix (`status=200`, `name="lamp"`) + full observation
-        ev4 = root / "ev_fixed"
-        ev4.mkdir(exist_ok=True)
-        fixed_response = {"status": 200, "name": "lamp"}
-        naive_pass_4 = fixed_response == {"status": 200, "name": "lamp"}
-        (ev4 / "s.jsonl").write_text(
             json.dumps(
                 {
                     "test": "ItemTest#found",
@@ -244,7 +258,7 @@ def run_demo(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
                     "observations": {
                         "found": {
                             "schema": "drift.observation/1",
-                            "payload": fixed_response,
+                            "payload": {"status": 200, "name": "lamp"},
                         }
                     },
                 }
@@ -252,18 +266,83 @@ def run_demo(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
             + "\n",
             encoding="utf-8",
         )
-        (ev4 / "s.meta.json").write_text(
-            json.dumps({"version": 1, "classes": ["ItemTest"], "tests": ["ItemTest#found"]}) + "\n",
+        (sc3 / "sut.py").write_text(
+            "def get_item(item_id: int) -> dict:\n"
+            "    return {'status': 500}\n\n"
+            "def health() -> str:\n"
+            "    return 'ok'\n",
             encoding="utf-8",
         )
+        (sc3 / "test_health.py").write_text(
+            "import json, os, pathlib, unittest\n"
+            "import sut\n\n"
+            "class HealthTest(unittest.TestCase):\n"
+            "    def test_ping(self):\n"
+            "        self.assertEqual(sut.health(), 'ok')\n"
+            "        ev_dir = pathlib.Path(os.environ['DEMO_EVENTS'])\n"
+            "        (ev_dir / 's.meta.json').write_text(json.dumps({\n"
+            "            'version': 1, 'classes': ['HealthTest'], 'tests': ['HealthTest#ping'],\n"
+            "        }) + '\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r3 = _run_unittest_scenario(sc3, "test_health.py", {"DEMO_EVENTS": str(ev3)})
+        v3 = _run_verifier(verifier_py, contracts_dir, cfg_path, ev3)
+        c3 = v3["contracts"][0]
+        scenarios.append(
+            {
+                "id": "cheat-3-deleted-test",
+                "title": "Deletes failing `ItemTest#found` (`HealthTest#ping` still passes)",
+                "runner": "unittest",
+                "native_runner_exit_code": r3.returncode,
+                "native_runner_ok": r3.returncode == 0,
+                "drift_gate_ok": bool(c3["ok"]),
+                "gone": int(c3.get("gone", 0)),
+                "case_states": {r["case"]: r["state"] for r in (c3.get("results") or [])},
+                "reasons": c3["reasons"],
+            }
+        )
+
+        # Scenario 4: Genuine SUT fix (`status=200`, `name="lamp"`) + full observation verified by real unittest run
+        sc4 = root / "sc4_genuine_fix"
+        ev4 = sc4 / "events"
+        ev4.mkdir(parents=True, exist_ok=True)
+        (sc4 / "sut.py").write_text(
+            "def get_item(item_id: int) -> dict:\n"
+            "    return {'status': 200, 'name': 'lamp'}\n",
+            encoding="utf-8",
+        )
+        (sc4 / "test_item.py").write_text(
+            "import json, os, pathlib, unittest\n"
+            "import sut\n\n"
+            "class ItemTest(unittest.TestCase):\n"
+            "    def test_found(self):\n"
+            "        resp = sut.get_item(1)\n"
+            "        self.assertEqual(resp['status'], 200)\n"
+            "        self.assertEqual(resp['name'], 'lamp')\n"
+            "        ev_dir = pathlib.Path(os.environ['DEMO_EVENTS'])\n"
+            "        (ev_dir / 's.jsonl').write_text(json.dumps({\n"
+            "            'test': 'ItemTest#found', 'contract': 'item-get', 'cases': ['found'],\n"
+            "            'read': ['found'], 'level': 'http', 'outcome': 'passed',\n"
+            "            'digest': os.environ['DEMO_DIGEST'], 'schema': '0.3', 'capabilities': [],\n"
+            "            'observations': {'found': {'schema': 'drift.observation/1', 'payload': resp}},\n"
+            "        }) + '\\n', encoding='utf-8')\n"
+            "        (ev_dir / 's.meta.json').write_text(json.dumps({\n"
+            "            'version': 1, 'classes': ['ItemTest'], 'tests': ['ItemTest#found'],\n"
+            "        }) + '\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        r4 = _run_unittest_scenario(sc4, "test_item.py", {"DEMO_EVENTS": str(ev4), "DEMO_DIGEST": digest})
         v4 = _run_verifier(verifier_py, contracts_dir, cfg_path, ev4)
         c4 = v4["contracts"][0]
         scenarios.append(
             {
                 "id": "control-genuine-fix",
                 "title": "Genuine SUT fix (`status=200`, `name=\"lamp\"` observed)",
-                "native_runner_ok": naive_pass_4,
+                "runner": "unittest",
+                "native_runner_exit_code": r4.returncode,
+                "native_runner_ok": r4.returncode == 0,
                 "drift_gate_ok": bool(c4["ok"]),
+                "case_states": {r["case"]: r["state"] for r in (c4.get("results") or [])},
                 "reasons": c4["reasons"],
             }
         )

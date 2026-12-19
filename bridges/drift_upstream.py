@@ -358,30 +358,34 @@ def synthesize_view_variants(view, case_id, base, extract_proj_fn, write_ptr_fn,
     return out
 
 
+v2_session_events_dir = _pm.v2_session_events_dir
+
+
 def discover_events_dir(cwd: Path, environ: Mapping[str, str]) -> str:
     sd = _pm.validate_shadow_state_dir(cwd, environ)
+    base_s = environ.get('DRIFT_EVENTS_ROOT', '').strip()
+    base: Path | None = Path(base_s) if base_s else None
+    wt_root = cwd
+    pick = lambda d: next((d / s / 'events' for s in ('.drift', '.drift-work') if (d / s / 'events').is_dir()), None)
     if sd:
         sd_p = Path(sd)
-        for sub in ('.drift', '.drift-work'):
-            cand = sd_p / sub / 'events'
-            if cand.is_dir():
-                return str(cand)
-        if not environ.get('DRIFT_RESOLVED', '').strip():
-            return str(sd_p / '.drift-work' / 'events')
-    cur = cwd.resolve()
-    area_root: Path | None = None
-    while True:
-        for sub in ('.drift', '.drift-work'):
-            cand = cur / sub / 'events'
-            if cand.is_dir():
-                return str(cand)
-        if (cur / '.drift' / 'config.toml').is_file() or (cur / '.drift' / 'contracts').is_dir():
-            area_root = cur
-            break
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    return str(area_root / '.drift-work' / 'events') if area_root is not None and not environ.get('DRIFT_RESOLVED', '').strip() else ''
+        mf = sd_p / 'shadow.toml'
+        txt = mf.read_text(encoding='utf-8') if mf.is_file() else ''
+        m = re.search(r'(?m)^\s*source_root\s*=\s*"([^"]*)"', txt) if txt else None
+        sr = environ.get('DRIFT_SOURCE_ROOT', '').strip() or (m.group(1) if m else '')
+        if sr: wt_root = (sd_p / sr).resolve()
+        if base is None: base = pick(sd_p) or (sd_p / '.drift-work' / 'events' if not environ.get('DRIFT_RESOLVED', '').strip() else None)
+    else:
+        cur, area = cwd.resolve(), None
+        while True:
+            if base is None: base = pick(cur)
+            if (cur / '.drift' / 'config.toml').is_file() or (cur / '.drift' / 'contracts').is_dir(): area = cur; break
+            if cur.parent == cur: break
+            cur = cur.parent
+        if area is not None:
+            wt_root = area
+            if base is None and not environ.get('DRIFT_RESOLVED', '').strip(): base = area / '.drift-work' / 'events'
+    return v2_session_events_dir(base, wt_root, environ) if base is not None else ''
 
 
 

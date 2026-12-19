@@ -18,246 +18,181 @@ def unwrap_03_eq(v: Any) -> Any:
     return v['eq'] if isinstance(v, Mapping) and len(v) == 1 and 'eq' in v else v
 
 
-def build_when_env(when_table: Mapping[str, Any] | None, when_proj: Mapping[str, str] | None, then_table: Mapping[str, Any] | None, then_proj: Mapping[str, str] | None, payload: Any = None, explicit_when: Mapping[str, Any] | None = None, read_pointer: Any = None, check_rel_fn: Any = None, contract_id: str = '', case_id: str = '') -> dict[str, Any]:
+def build_when_env(wt: Mapping[str, Any] | None, wp: Mapping[str, str] | None, tt: Mapping[str, Any] | None, tp: Mapping[str, str] | None, pay: Any = None, ew: Mapping[str, Any] | None = None, rp: Any = None, cr: Any = None, cid: str = '', cs: str = '') -> dict[str, Any]:
     env: dict[str, Any] = {}
-    has_exp = isinstance(explicit_when, Mapping) or (isinstance(payload, Mapping) and (isinstance(payload.get('when'), Mapping) or isinstance(payload.get('before'), Mapping)))
-    if not has_exp:
-        for wk, wv in (when_table or {}).items():
-            if not isinstance(wv, Mapping):
-                env[str(wk)] = wv
-            elif 'eq' in wv and 'peer' not in wv and 'eq_field' not in wv:
-                env[str(wk)] = wv['eq']
-    if isinstance(explicit_when, Mapping):
-        for wk, ov in explicit_when.items():
-            env[str(wk)] = ov
-    if isinstance(payload, Mapping):
-        for sub_k in ('when', 'before'):
-            sub = payload.get(sub_k)
-            if isinstance(sub, Mapping):
-                for wk, ov in sub.items():
-                    env[str(wk)] = ov
-        for pk, pv in payload.items():
-            if isinstance(pk, str) and pk.startswith('when.') and len(pk) > 5:
-                env[pk[5:]] = pv
-        if isinstance(when_proj, Mapping) and when_proj and read_pointer is not None:
-            t_ptrs = set((then_proj or {}).values()) | {f'/{tk}' for tk in (then_table or ())}
-            for wk, w_ptr in when_proj.items():
-                for src in (explicit_when, payload.get('when') if isinstance(payload.get('when'), Mapping) else None, payload.get('before') if isinstance(payload.get('before'), Mapping) else None):
-                    if isinstance(src, Mapping):
-                        ok, val = read_pointer(src, w_ptr)
-                        if ok:
-                            env[str(wk)] = val
-                            break
+    he = isinstance(ew, Mapping) or (isinstance(pay, Mapping) and (isinstance(pay.get('when'), Mapping) or isinstance(pay.get('before'), Mapping)))
+    if not he:
+        for k, v in (wt or {}).items():
+            if not isinstance(v, Mapping): env[str(k)] = v
+            elif 'eq' in v and 'peer' not in v and 'eq_field' not in v: env[str(k)] = v['eq']
+    if isinstance(ew, Mapping): env.update({str(k): v for k, v in ew.items()})
+    if isinstance(pay, Mapping):
+        for sk in ('when', 'before'):
+            if isinstance(sub := pay.get(sk), Mapping): env.update({str(k): v for k, v in sub.items()})
+        for pk, pv in pay.items():
+            if isinstance(pk, str) and pk.startswith('when.') and len(pk) > 5: env[pk[5:]] = pv
+        if isinstance(wp, Mapping) and wp and rp is not None:
+            tps = set((tp or {}).values()) | {f'/{k}' for k in (tt or ())}
+            srcs = (ew, pay.get('when') if isinstance(pay.get('when'), Mapping) else None, pay.get('before') if isinstance(pay.get('before'), Mapping) else None)
+            for k, ptr in wp.items():
+                for s in srcs:
+                    if isinstance(s, Mapping):
+                        ok, val = rp(s, ptr)
+                        if ok: env[str(k)] = val; break
                 else:
-                    if not has_exp and w_ptr and w_ptr not in t_ptrs and wk not in (then_table or ()):
-                        ok, val = read_pointer(payload, w_ptr)
-                        if ok:
-                            env[str(wk)] = val
-    if has_exp and isinstance(when_table, Mapping) and check_rel_fn is not None:
-        for wk, wexp in when_table.items():
-            if wk in env:
-                act_w = env[wk]
-                if isinstance(wexp, Mapping):
-                    check_rel_fn(contract_id, case_id, f'when.{wk}', wexp, act_w, env, when_proj or {}, None, env)
-                elif act_w != wexp:
-                    raise AssertionError(f'{contract_id}.{case_id}: exp when.{wk}={wexp!r}, got {act_w!r}')
+                    if not he and ptr and ptr not in tps and k not in (tt or ()):
+                        ok, val = rp(pay, ptr)
+                        if ok: env[str(k)] = val
+    if he and isinstance(wt, Mapping) and cr is not None:
+        for k, we in wt.items():
+            if k in env:
+                aw = env[k]
+                if isinstance(we, Mapping): cr(cid, cs, f'when.{k}', we, aw, env, wp or {}, None, env)
+                elif aw != we: raise AssertionError(f'{cid}.{cs}: exp when.{k}={we!r}, got {aw!r}')
     return env
 
 
-def resolve_peer_value(ref: Any, payload: Any, proj: Mapping[str, str], when_env: Mapping[str, Any] | None, read_pointer: Any) -> tuple[bool, Any]:
-    if not isinstance(ref, str) or not ref.strip():
-        return (False, None)
+def resolve_peer_value(ref: Any, pay: Any, proj: Mapping[str, str], we: Mapping[str, Any] | None, rp: Any) -> tuple[bool, Any]:
+    if not isinstance(ref, str) or not ref.strip(): return (False, None)
     r = ref.strip()
     if r.startswith('when.'):
-        wk = r[5:]
-        if not wk:
-            return (False, None)
-        if isinstance(when_env, Mapping):
-            if wk in when_env:
-                return (True, when_env[wk])
-            if r in when_env:
-                return (True, when_env[r])
-        if isinstance(payload, Mapping) and when_env is None:
-            if r in payload:
-                return (True, payload[r])
-            for sub_k in ('when', 'before'):
-                sub = payload.get(sub_k)
-                if isinstance(sub, Mapping) and wk in sub:
-                    return (True, sub[wk])
+        k = r[5:]
+        if not k: return (False, None)
+        if isinstance(we, Mapping):
+            if k in we: return (True, we[k])
+            if r in we: return (True, we[r])
+        if isinstance(pay, Mapping) and we is None:
+            if r in pay: return (True, pay[r])
+            for sk in ('when', 'before'):
+                if isinstance(s := pay.get(sk), Mapping) and k in s: return (True, s[k])
         return (False, None)
     if r.startswith('then.'):
-        tk = r[5:]
-        if not tk:
-            return (False, None)
-        t_src = payload.get('then') if isinstance(payload, Mapping) and isinstance(payload.get('then'), Mapping) and tk not in payload else payload
-        if tk in proj:
-            ok, pv = read_pointer(t_src, proj[tk])
-            if ok:
-                return (True, pv)
-        if isinstance(t_src, Mapping) and tk in t_src:
-            return (True, t_src[tk])
-        if isinstance(payload, Mapping) and r in payload:
-            return (True, payload[r])
+        k = r[5:]
+        if not k: return (False, None)
+        ts = pay.get('then') if isinstance(pay, Mapping) and isinstance(pay.get('then'), Mapping) and k not in pay else pay
+        if k in proj:
+            ok, pv = rp(ts, proj[k])
+            if ok: return (True, pv)
+        if isinstance(ts, Mapping) and k in ts: return (True, ts[k])
+        if isinstance(pay, Mapping) and r in pay: return (True, pay[r])
         return (False, None)
-    if r.startswith('/'):
-        return read_pointer(payload, r)
-    if r in proj:
-        return read_pointer(payload, proj[r])
-    if isinstance(payload, Mapping) and r in payload:
-        return (True, payload[r])
-    if isinstance(when_env, Mapping) and r in when_env:
-        return (True, when_env[r])
+    if r.startswith('/'): return rp(pay, r)
+    if r in proj: return rp(pay, proj[r])
+    if isinstance(pay, Mapping) and r in pay: return (True, pay[r])
+    if isinstance(we, Mapping) and r in we: return (True, we[r])
     return (False, None)
 
 
-def check_surface_key(
-    contract_id: str,
-    case_id: str,
-    key: str,
-    exp: Any,
-    v: Mapping[str, Any],
-    then_table: Mapping[str, Any],
-    proj: Mapping[str, str] | None,
-    mutation_override: Any,
-    check_rel_fn: Any,
-) -> bool:
-    pfx = f'{contract_id}.{case_id}'
-
-    def fail_unverifiable(msg: str) -> None:
-        ev_map = v.get('evidence') if isinstance(v, Mapping) else None
-        if isinstance(ev_map, dict) and isinstance(ev_map.get('unverifiable_checks'), int):
-            ev_map['unverifiable_checks'] += 1
-            if isinstance(ev_map.get('unverifiable_reasons'), list):
-                ev_map['unverifiable_reasons'].append(f'unverifiable_then:{key}')
+def check_surface_key(cid: str, cs: str, key: str, exp: Any, v: Mapping[str, Any], tt: Mapping[str, Any], proj: Mapping[str, str] | None, mov: Any, cr: Any) -> bool:
+    pfx = f'{cid}.{cs}'
+    def fu(msg: str) -> None:
+        em = v.get('evidence') if isinstance(v, Mapping) else None
+        if isinstance(em, dict) and isinstance(em.get('unverifiable_checks'), int):
+            em['unverifiable_checks'] += 1
+            if isinstance(em.get('unverifiable_reasons'), list): em['unverifiable_reasons'].append(f'unverifiable_then:{key}')
         raise AssertionError(msg)
-
-    def assert_eq(k: str, expected: Any, act: Any) -> None:
-        if act != expected:
-            raise AssertionError(f'{pfx}: exp {k}={expected}, got {act}')
-
-    def assert_bound(k: str, op: str, expected: Any, act: float) -> None:
-        if not _is_fin(expected) or not _is_fin(act):
-            raise AssertionError(f'{pfx}: exp {k}{op}{expected}, got {act}')
-        target = float(expected)
-        if (act > target) if op == '<=' else (act < target):
-            raise AssertionError(f'{pfx}: exp {k}{op}{expected}, got {act}')
-
+    def aeq(e: Any, a: Any) -> None:
+        if a != e: raise AssertionError(f'{pfx}: exp {key}={e}, got {a}')
+    def ab(op: str, e: Any, a: float) -> None:
+        if not _is_fin(e) or not _is_fin(a) or ((a > float(e)) if op == '<=' else (a < float(e))): raise AssertionError(f'{pfx}: exp {key}{op}{e}, got {a}')
     if isinstance(v.get('adapter'), Mapping) and isinstance(v['adapter'].get('capabilities'), list):
-        _ui.check_required_adapter_capability(contract_id, case_id, key, v, proj)
-    els = list(v.get('elements') or ())
-    pres_obj = _map(v, 'presentation')
-
+        _ui.check_required_adapter_capability(cid, cs, key, v, proj)
+    els, po = list(v.get('elements') or ()), _map(v, 'presentation')
     if key in ('clipped_elements', 'unintentional_clipped_count'):
-        clip_sub = _map(pres_obj, 'clipping')
-        exp_clip = v.get(key, clip_sub.get('unintentional_clipped_count'))
-        if not els and not _is_fin(exp_clip):
-            fail_unverifiable(f'{pfx}: unverifiable then.{key}: empty surface view')
-        clipped = int(exp_clip) if (_is_fin(exp_clip) and not els) else sum(1 for el in els if _ui.evaluate_element_clipping(el)['clipped'])
-        assert_eq(key, exp, clipped)
+        ec = v.get(key, _map(po, 'clipping').get('unintentional_clipped_count'))
+        if not els and not _is_fin(ec): fu(f'{pfx}: unverifiable then.{key}: empty surface view')
+        aeq(exp, int(ec) if (_is_fin(ec) and not els) else sum(1 for el in els if _ui.evaluate_element_clipping(el)['clipped']))
         return True
     if key == 'horizontal_overflow_px':
-        exp_ov = v.get('horizontal_overflow_px', pres_obj.get('horizontal_overflow_px'))
-        has_vp = _is_fin(v.get('viewportWidth')) and float(v['viewportWidth']) > 0 and _is_fin(v.get('documentWidth'))
-        if not has_vp and not _is_fin(exp_ov):
-            fail_unverifiable(f'{pfx}: unverifiable then.horizontal_overflow_px: missing viewportWidth')
-        act_ov = float(exp_ov) if (_is_fin(exp_ov) and not has_vp) else max(0.0, float(v.get('documentWidth') or 0) - float(v.get('viewportWidth') or 0))
-        assert_bound(key, '<=', exp, act_ov)
+        eo, hvp = v.get(key, po.get(key)), _is_fin(v.get('viewportWidth')) and float(v['viewportWidth']) > 0 and _is_fin(v.get('documentWidth'))
+        if not hvp and not _is_fin(eo): fu(f'{pfx}: unverifiable then.{key}: missing viewportWidth')
+        ab('<=', exp, float(eo) if (_is_fin(eo) and not hvp) else max(0.0, float(v.get('documentWidth') or 0) - float(v.get('viewportWidth') or 0)))
         return True
     if key in ('min_contrast_ratio', 'min_contrast_wcag22', 'min_contrast_text_normal', 'min_contrast_text_large', 'min_contrast_ui_component'):
-        c_sum, cw = _ui.evaluate_wcag22_contrast(els), _map(pres_obj, 'contrast_wcag22')
-        if c_sum['unverifiableCount'] > 0 and 'contrast_unverifiable_count' not in then_table and 'unverifiable_checks' not in then_table:
-            fail_unverifiable(f"{pfx}: unverifiable then.{key}: {c_sum['unverifiableCount']} element(s) have indeterminate background")
+        csm, cw = _ui.evaluate_wcag22_contrast(els), _map(po, 'contrast_wcag22')
+        if csm['unverifiableCount'] > 0 and 'contrast_unverifiable_count' not in tt and 'unverifiable_checks' not in tt:
+            fu(f"{pfx}: unverifiable then.{key}: {csm['unverifiableCount']} element(s) have indeterminate background")
         cm = {'min_contrast_text_normal': ('textNormalMin', 'text_normal_min'), 'min_contrast_text_large': ('textLargeMin', 'text_large_min'), 'min_contrast_ui_component': ('uiComponentMin', 'ui_component_min')}.get(key)
-        act_c = (c_sum[cm[0]] if c_sum[cm[0]] is not None else cw.get(cm[1], v.get(key))) if cm else (c_sum['overallMin'] if c_sum['overallMin'] is not None else v.get(key, v.get('min_contrast_ratio')))
-        if not _is_fin(act_c): fail_unverifiable(f'{pfx}: unverifiable then.{key}: no measured elements')
-        if isinstance(exp, Mapping) and ('min' in exp or 'max' in exp): check_rel_fn(contract_id, case_id, key, exp, float(act_c), v, proj or {}, mutation_override)
-        else: assert_bound(key, '>=', exp, float(act_c))
+        ac = (csm[cm[0]] if csm[cm[0]] is not None else cw.get(cm[1], v.get(key))) if cm else (csm['overallMin'] if csm['overallMin'] is not None else v.get(key, v.get('min_contrast_ratio')))
+        if not _is_fin(ac): fu(f'{pfx}: unverifiable then.{key}: no measured elements')
+        if isinstance(exp, Mapping) and ('min' in exp or 'max' in exp): cr(cid, cs, key, exp, float(ac), v, proj or {}, mov)
+        else: ab('>=', exp, float(ac))
         return True
     if key in ('contrast_violations_count', 'contrast_unverifiable_count'):
-        c_sum, cw = _ui.evaluate_wcag22_contrast(els), _map(pres_obj, 'contrast_wcag22')
+        csm, cw = _ui.evaluate_wcag22_contrast(els), _map(po, 'contrast_wcag22')
         ck, sk = ('violations_count', 'violationsCount') if key == 'contrast_violations_count' else ('unverifiable_count', 'unverifiableCount')
-        if c_sum['measuredCount'] == 0 and c_sum['unverifiableCount'] == 0 and not (_is_fin(v.get(key)) or _is_fin(cw.get(ck))):
-            fail_unverifiable(f'{pfx}: unverifiable then.{key}: no measured elements')
-        assert_eq(key, exp, int(v.get(key, cw.get(ck, c_sum[sk]))))
+        if csm['measuredCount'] == 0 and csm['unverifiableCount'] == 0 and not (_is_fin(v.get(key)) or _is_fin(cw.get(ck))): fu(f'{pfx}: unverifiable then.{key}: no measured elements')
+        aeq(exp, int(v.get(key, cw.get(ck, csm[sk]))))
         return True
     if key == 'min_target_px':
         mt = [min(float(el['width']), float(el['height'])) for el in els if isinstance(el, Mapping) and not _ui.is_element_hidden(el) and el.get('spacingException') is not True and _is_fin(el.get('width')) and _is_fin(el.get('height')) and float(el['width']) > 0 and float(el['height']) > 0]
-        exp_t = v.get('min_target_px', _map(pres_obj, 'target_size').get('min_target_size'))
-        if not mt and not _is_fin(exp_t): fail_unverifiable(f'{pfx}: unverifiable then.min_target_px: no measured elements')
-        assert_bound(key, '>=', exp, min(mt) if mt else float(exp_t))
+        et = v.get(key, _map(po, 'target_size').get('min_target_size'))
+        if not mt and not _is_fin(et): fu(f'{pfx}: unverifiable then.{key}: no measured elements')
+        ab('>=', exp, min(mt) if mt else float(et))
         return True
     if key in ('obscured_focus_elements', 'fully_obscured_focus_count', 'partially_obscured_focus_count'):
         me = [r for el in els if isinstance(el, Mapping) and not _ui.is_element_hidden(el) and bool(el.get('focusable', True)) for r in (_ui.evaluate_focus_obscuration(el),) if r['status'] == 'measured']
-        part = key == 'partially_obscured_focus_count'
-        exp_f = v.get(key, _map(pres_obj, 'focus_visibility').get('partially_obscured_count' if part else 'fully_obscured_count'))
-        if not me and not _is_fin(exp_f): fail_unverifiable(f'{pfx}: unverifiable then.{key}: no measured elements')
-        assert_eq(key, exp, sum(1 for r in me if r['partiallyObscured' if part else 'fullyObscured']) if me else int(exp_f))
+        pt = key == 'partially_obscured_focus_count'
+        ef = v.get(key, _map(po, 'focus_visibility').get('partially_obscured_count' if pt else 'fully_obscured_count'))
+        if not me and not _is_fin(ef): fu(f'{pfx}: unverifiable then.{key}: no measured elements')
+        aeq(exp, sum(1 for r in me if r['partiallyObscured' if pt else 'fullyObscured']) if me else int(ef))
         return True
     if key in ('unverified_elements', 'unverifiable_checks'):
-        raw_u = v.get('unverified_elements', v.get('unverifiable_checks', _map(v, 'evidence').get('unverifiable_checks')))
-        if not _is_fin(raw_u) and not els: fail_unverifiable(f'{pfx}: unverifiable then.{key}: empty surface view')
-        assert_eq(key, exp, int(raw_u or 0))
+        ru = v.get('unverified_elements', v.get('unverifiable_checks', _map(v, 'evidence').get('unverifiable_checks')))
+        if not _is_fin(ru) and not els: fu(f'{pfx}: unverifiable then.{key}: empty surface view')
+        aeq(exp, int(ru or 0))
         return True
     return False
 
 
 def check_tuning_and_numeric_rel(pfx: str, key: str, exp: Mapping[str, Any], act: Any, peer_of: Any, is_num: Any, rk: frozenset[str]) -> None:
     tol = float(exp['abs_tol']) if is_num(exp.get('abs_tol')) and float(exp['abs_tol']) >= 0.0 else 1e-9
+    gf = lambda k: float(exp[k]) if k in exp and is_num(exp[k]) else 0.0
     if 'approx' in exp:
-        ap = exp['approx']
-        at = float(exp['abs_tol']) if 'abs_tol' in exp and is_num(exp['abs_tol']) else 0.0
-        rt = float(exp['rel_tol']) if 'rel_tol' in exp and is_num(exp['rel_tol']) else 0.0
+        ap, at, rt = exp['approx'], gf('abs_tol'), gf('rel_tol')
         if not is_num(act) or not is_num(ap) or ('abs_tol' not in exp and 'rel_tol' not in exp) or at < 0.0 or rt < 0.0:
             raise AssertionError(f'{pfx}: invalid approx on then.{key}')
         if abs(float(act) - float(ap)) > at + rt * abs(float(ap)):
             raise AssertionError(f'{pfx}: exp then.{key} approx {ap} (+/- {at + rt * abs(float(ap))}), got {act!r}')
     for op in ('balance_fields', 'sum_fields'):
         if op not in exp: continue
-        is_sum, ex = op == 'sum_fields', exp[op]
-        if (not isinstance(ex, (list, tuple)) or len(ex) < 2) if is_sum else not isinstance(ex, Mapping):
+        is_s, ex = op == 'sum_fields', exp[op]
+        if (not isinstance(ex, (list, tuple)) or len(ex) < 2) if is_s else not isinstance(ex, Mapping):
             raise AssertionError(f'{pfx}: invalid {op} on then.{key}')
         tot, mag = 0.0, 0.0
-        for sgn, refs in (((1.0, ex),) if is_sum else ((1.0, ex.get('add') or ()), (-1.0, ex.get('sub') or ()))):
+        for sgn, refs in (((1.0, ex),) if is_s else ((1.0, ex.get('add') or ()), (-1.0, ex.get('sub') or ()))):
             for ref in refs:
-                found, pv = peer_of(ref)
-                if not found or not is_num(pv): raise AssertionError(f'{pfx}: missing numeric peer "{ref}" for then.{key}.{op}')
+                ok, pv = peer_of(ref)
+                if not ok or not is_num(pv): raise AssertionError(f'{pfx}: missing numeric peer "{ref}" for then.{key}.{op}')
                 tot += sgn * float(pv); mag += abs(float(pv))
-        ptol = ((float(exp['abs_tol']) if 'abs_tol' in exp and is_num(exp['abs_tol']) else 0.0) + (float(exp['rel_tol']) if 'rel_tol' in exp and is_num(exp['rel_tol']) else 0.0) * mag) if ('abs_tol' in exp or 'rel_tol' in exp) else 1e-9
-        if not is_num(act) or abs(float(act) - tot) > ptol:
-            raise AssertionError(f'{pfx}: exp then.{key} == {op} ({tot}), got {act!r}')
-    if 'monotonic' in exp or 'step_max_delta' in exp or 'sum_total' in exp:
-        if isinstance(act, (list, tuple)) and ('min' in exp or 'max' in exp):
-            for v in act:
-                if not is_num(v) or ('min' in exp and float(v) + tol < float(exp['min'])) or ('max' in exp and float(v) - tol > float(exp['max'])):
-                    raise AssertionError(f'{pfx}: sequence element {v!r} outside [min, max] on then.{key}')
+        pt = (gf('abs_tol') + gf('rel_tol') * mag) if ('abs_tol' in exp or 'rel_tol' in exp) else 1e-9
+        if not is_num(act) or abs(float(act) - tot) > pt: raise AssertionError(f'{pfx}: exp then.{key} == {op} ({tot}), got {act!r}')
+    if ('monotonic' in exp or 'step_max_delta' in exp or 'sum_total' in exp) and isinstance(act, (list, tuple)) and ('min' in exp or 'max' in exp):
+        for v in act:
+            if not is_num(v) or ('min' in exp and float(v) + tol < float(exp['min'])) or ('max' in exp and float(v) - tol > float(exp['max'])):
+                raise AssertionError(f'{pfx}: sequence element {v!r} outside [min, max] on then.{key}')
     if 'monotonic' in exp:
-        mode = str(exp['monotonic'])
-        if not isinstance(act, (list, tuple)) or not act or not all(is_num(x) for x in act):
-            raise AssertionError(f'{pfx}: exp numeric sequence for then.{key}.monotonic')
-        for idx in range(1, len(act)):
-            p, c = float(act[idx - 1]), float(act[idx])
-            if not (p - tol <= c if mode == 'non_decreasing' else p + tol < c if mode == 'strictly_increasing' else p + tol >= c if mode == 'non_increasing' else p - tol > c if mode == 'strictly_decreasing' else False):
-                raise AssertionError(f'{pfx}: monotonic={mode} violated at {idx}')
+        md = str(exp['monotonic'])
+        if not isinstance(act, (list, tuple)) or not act or not all(is_num(x) for x in act): raise AssertionError(f'{pfx}: exp numeric sequence for then.{key}.monotonic')
+        for i in range(1, len(act)):
+            p, c = float(act[i - 1]), float(act[i])
+            if not (p - tol <= c if md == 'non_decreasing' else p + tol < c if md == 'strictly_increasing' else p + tol >= c if md == 'non_increasing' else p - tol > c if md == 'strictly_decreasing' else False):
+                raise AssertionError(f'{pfx}: monotonic={md} violated at {i}')
     if 'step_max_delta' in exp:
-        d_raw = exp['step_max_delta']
-        if not is_num(d_raw) or float(d_raw) <= 0.0 or not isinstance(act, (list, tuple)) or not act or not all(is_num(x) for x in act):
-            raise AssertionError(f'{pfx}: invalid step_max_delta on then.{key}')
-        if any(abs(float(act[i]) - float(act[i - 1])) > float(d_raw) + tol for i in range(1, len(act))):
-            raise AssertionError(f'{pfx}: step_max_delta exceeded on then.{key}')
+        dr = exp['step_max_delta']
+        if not is_num(dr) or float(dr) <= 0.0 or not isinstance(act, (list, tuple)) or not act or not all(is_num(x) for x in act): raise AssertionError(f'{pfx}: invalid step_max_delta on then.{key}')
+        if any(abs(float(act[i]) - float(act[i - 1])) > float(dr) + tol for i in range(1, len(act))): raise AssertionError(f'{pfx}: step_max_delta exceeded on then.{key}')
     if 'sum_total' in exp:
-        if isinstance(act, Mapping) and act and all(k in rk for k in act):
-            raise AssertionError(f'{pfx}: literal relational table cannot satisfy then.{key}.sum_total')
+        if isinstance(act, Mapping) and act and all(k in rk for k in act): raise AssertionError(f'{pfx}: literal relational table cannot satisfy then.{key}.sum_total')
         vals = list(act) if isinstance(act, (list, tuple)) else (list(act.values()) if isinstance(act, Mapping) else [])
-        if not vals or not all(is_num(x) for x in vals):
-            raise AssertionError(f'{pfx}: invalid sequence for then.{key}.sum_total')
+        if not vals or not all(is_num(x) for x in vals): raise AssertionError(f'{pfx}: invalid sequence for then.{key}.sum_total')
         tot, st = sum(float(x) for x in vals), exp['sum_total']
         if is_num(st):
             if abs(tot - float(st)) > tol: raise AssertionError(f'{pfx}: sum_total {tot}!={st}')
         elif isinstance(st, Mapping):
             if ('eq' in st and (not is_num(st['eq']) or abs(tot - float(st['eq'])) > tol)) or ('min' in st and (not is_num(st['min']) or tot + tol < float(st['min']))) or ('max' in st and (not is_num(st['max']) or tot - tol > float(st['max']))):
                 raise AssertionError(f'{pfx}: sum_total {tot} outside {st!r}')
-        else:
-            raise AssertionError(f'{pfx}: invalid sum_total on then.{key}')
+        else: raise AssertionError(f'{pfx}: invalid sum_total on then.{key}')
 
 
 def _collect_case_key_policy(then_tbl: Mapping[str, Any], proj_tbl: Mapping[str, Any]) -> tuple[bool, set[str], set[str], set[str]]:

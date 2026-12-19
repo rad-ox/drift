@@ -239,7 +239,7 @@ export async function runCaseMutants(mutCfg, mutOut, ctx, contract, passed, elap
 
 export function buildEnvObj(adapterId, raw, nodeVer, parseJson, envKeys, errFn) {
   const m = /\b(mocha|vitest|jest|playwright)\b/iu.exec(`${process.env.DRIFT_TEST_CMD || ''} ${process.argv[1] || ''}`);
-  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.16.2', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
+  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.17.0', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
   if (raw) {
     const parsed = parseJson(raw);
     if (!isObj(parsed)) errFn('DRIFT_ENV must be a JSON object');
@@ -281,30 +281,29 @@ export function parseSelectionJson(raw) {
   return { all: Boolean(raw.all), tests: new Set(Array.isArray(raw.tests) ? raw.tests : []), byC, tagged };
 }
 
-import { validateShadowStateDir } from './drift_ui_collector.mjs';
+import { v2SessionEventsDir, validateShadowStateDir } from './drift_ui_collector.mjs';
 export { validateShadowStateDir };
 
-export function discoverEventsDirFrom(cwd, env, fs, path) {
+export function discoverEventsDirFrom(cwd, env, fs, path, crypto) {
   const sd = validateShadowStateDir(cwd, env, fs, path);
+  let base = (env.DRIFT_EVENTS_ROOT || '').trim(), wtRoot = cwd;
+  const pickEv = (d) => ['.drift', '.drift-work'].map((s) => path.join(d, s, 'events')).find((c) => fs.existsSync(c) && fs.statSync(c).isDirectory()) || '';
   if (sd) {
-    for (const sub of ['.drift', '.drift-work']) {
-      const c = path.join(sd, sub, 'events');
-      if (fs.existsSync(c) && fs.statSync(c).isDirectory()) return c;
+    const mf = path.join(sd, 'shadow.toml'), sr = (env.DRIFT_SOURCE_ROOT || '').trim() || (fs.existsSync(mf) ? (fs.readFileSync(mf, 'utf8').match(/^\s*source_root\s*=\s*"([^"]*)"/mu) || [])[1] || '' : '');
+    if (sr) wtRoot = path.resolve(sd, sr);
+    if (!base) base = pickEv(sd) || (!(env.DRIFT_RESOLVED || '').trim() ? path.join(sd, '.drift-work', 'events') : '');
+  } else {
+    let cur = cwd, area = '';
+    while (true) {
+      if (!base) base = pickEv(cur);
+      if (fs.existsSync(path.join(cur, '.drift', 'config.toml')) || fs.existsSync(path.join(cur, '.drift', 'contracts'))) { area = cur; break; }
+      const p = path.dirname(cur);
+      if (p === cur) break;
+      cur = p;
     }
-    if (!(env.DRIFT_RESOLVED || '').trim()) return path.join(sd, '.drift-work', 'events');
+    if (area) { wtRoot = area; if (!base && !(env.DRIFT_RESOLVED || '').trim()) base = path.join(area, '.drift-work', 'events'); }
   }
-  let cur = cwd, areaRoot = '';
-  while (true) {
-    for (const sub of ['.drift', '.drift-work']) {
-      const c = path.join(cur, sub, 'events');
-      if (fs.existsSync(c) && fs.statSync(c).isDirectory()) return c;
-    }
-    if (fs.existsSync(path.join(cur, '.drift', 'config.toml')) || fs.existsSync(path.join(cur, '.drift', 'contracts'))) { areaRoot = cur; break; }
-    const p = path.dirname(cur);
-    if (p === cur) break;
-    cur = p;
-  }
-  return (areaRoot && !(env.DRIFT_RESOLVED || '').trim()) ? path.join(areaRoot, '.drift-work', 'events') : '';
+  return base ? v2SessionEventsDir(base, wtRoot, env, fs, path, crypto) : '';
 }
 
 export function recordDiscoveryInto(testId, activeOut, env, discoverDirFn, shardPath, discClasses, discTests, ensureInvFn, flushInvFn, ensureExitFn, fs, errFn) {

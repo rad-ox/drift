@@ -87,27 +87,26 @@ indirect = "none"
 at = ["http"]
 when.request = "GET /items/1"
 then.status = 200
-then.name = "lamp"
+then.body = { eq = { name = "lamp" } }
 ```
 
-```bash
-# Install verified CLI, bridges & agent skills (all-in-one)
-./install.sh
-# Or install pure Agent Skills via skills.sh (then run ./install.sh or sh install-cli.sh for the binary)
-npx skills add rad-ox/drift
-drift fmt .drift/contracts/item-get.toml      # 1. Canonical layout
-drift check .drift                            # 2. Static validation
-drift approve .drift/contracts/item-get.toml  # 3. Human owner seal
-# 4. Export cached views, run tests & enforce fail-closed gate
-drift run --gate --junit drift-junit.xml -- pytest
-```
-
-Bootstrap a new area in one command (or evaluate any existing repo with zero committed files via **[Shadow Mode](docs/adopt/existing-repo.md)**):
+Three standalone recipes (install verified CLI, bridges & skills with `./install.sh`, or skills only with `npx skills add rad-ox/drift`; zero-commit evaluation via **[Shadow Mode](docs/adopt/existing-repo.md)** or local `drift record --runs 3 -- pytest tests/test_items.py`):
 
 ```bash
-drift start alice . --profile http-json@1 --pin tests/test_items.py
-# Optional local-only observed draft starter (never in CI)
-drift record --runs 3 -- pytest tests/test_items.py
+# (a) JUnit ratchet & run (`bound` proof: proves execution, not payload — use a bridge for `verified`)
+drift run --gate --junit drift-junit.xml -- pytest --junitxml=drift-junit.xml
+python3 verifier/drift_junit_ratchet.py --base base.xml --head drift-junit.xml
+
+# (b) Zero-TOML Base-Tests Replay (no contracts; replays base-branch tests on PR code)
+python3 verifier/drift_base_replay.py --base-sha <base> --head-sha HEAD --test-cmd "pytest {files}"
+
+# (c) Approved contract + bridge (`verified` proof; runnable cold from an empty directory)
+drift start alice . --profile http-json@1
+rm -f .drift/contracts/starter-check.toml          # save TOML above to .drift/contracts/item-get.toml
+drift fmt .drift/contracts/item-get.toml           # 1. Canonical layout
+drift check .drift/contracts/item-get.toml         # 2. Static validation
+drift approve .drift/config.toml .drift/contracts/item-get.toml --by alice  # 3. Owner seal
+drift run --gate -- pytest                         # 4. Bridge emits verified observations
 ```
 
 ---
@@ -117,7 +116,7 @@ drift record --runs 3 -- pytest tests/test_items.py
 Defaults to **`mode: verifier`** (MIT Python stdlib, no closed binary) and writes the receipt to `$GITHUB_STEP_SUMMARY` ([one-page CI quickstart](docs/workflows/github-actions.md#quickstart-choose-your-ci-mode-1-page-copy-paste)). Latest SHA: [GitHub Releases](https://github.com/rad-ox/drift/releases).
 
 ```yaml
-- uses: rad-ox/drift@bafb282058f82bfe97f005049395293fbc37caaa # v0.16.2
+- uses: rad-ox/drift@d2aff4fa8940288695882c8cb00b2202f0602a4f # v0.16.2
   with:
     contracts: .drift/contracts
     events: .drift-work/events
@@ -145,7 +144,7 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
 
 ## Trust &amp; Independent Verifier
 
-- **Open MIT Verifier + Native V CLI:** Static compiled V binary (`drift`, `0` runtime deps, CLI release `0.16.2`, **376 self-hosted contracts**) paired with MIT Python stdlib [`verifier/drift_verify.py`](verifier/drift_verify.py) (`uvx --from git+https://github.com/rad-ox/drift@bafb282058f82bfe97f005049395293fbc37caaa drift-verify` — `v0.16.2`), which recomputes `dr2b:`/`dr2a:`/`dr1:` digests offline without running `drift`.
+- **Open MIT Verifier + Native V CLI:** Static compiled V binary (`drift`, `0` runtime deps, CLI release `0.17.0`, **376 self-hosted contracts**) paired with MIT Python stdlib [`verifier/drift_verify.py`](verifier/drift_verify.py) (`uvx --from git+https://github.com/rad-ox/drift@d2aff4fa8940288695882c8cb00b2202f0602a4f drift-verify` — `v0.16.2`), which recomputes `dr2b:`/`dr2a:`/`dr1:` digests offline without running `drift`.
 - **Portable receipts:** Supports repeatable `--evidence-in FILE` / `--evidence-out FILE` across `evidence/1` profiles ([schemas](schemas/evidence/1/), `python3 verifier/drift_evidence.py --json FILE`).
 
 ## Evidence & Limits
@@ -156,7 +155,7 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
   **Distinct successor holdout:** Countergreen (`aacc251`) caught **14/16** false greens across 96 isolated sessions, a directional `+18.8 pp` vs B3 (`p=0.125`), with single-operator adjudication (not strongly independent). This does not revise Gate 0A or waive M4 thresholds; Countergreen S5 remains frozen pending prospective external Gate 0B/S4.
   Live PR showcases: **[FastAPI](https://github.com/rad-ox/drift-showcase-fastapi)** · **[Zod](https://github.com/rad-ox/drift-showcase-zod)** · **[serde_json](https://github.com/rad-ox/drift-showcase-serde-json)** · **[{fmt}](https://github.com/rad-ox/drift-showcase-fmt)** · **[Spring Petclinic REST](https://github.com/rad-ox/drift-showcase-spring-petclinic-rest)**.
 - **Prevalence study (564 agent PRs / 105 diff audits):** `3/564` (`0.53%`) **observed lower bound (floor)** of confirmed test erosion, `64.7%` merged with zero external review, `69.2%` of 2026 agent PRs touched tests, and static diff detectors had `84.8%–100%` false alarms.
-- **Scope boundary:** `proof = "killed"` verifies contract-oracle sensitivity, not implementation mutation; Residual B shortcuts require stronger oracles or independent acceptance suites.
+- **Scope boundary:** `proof = "killed"` verifies contract-oracle sensitivity, not implementation mutation; Residual B shortcuts require stronger oracles or independent acceptance suites. See [`DOGFOOD.md`](DOGFOOD.md) for the public blind-spot ledger (`D1`–`D5`, `D7`, `D8`) and permanent regression gates.
 
 > <sub>**Disambiguation:** **Not Pact's Drift**, the [provider API drift checker announced May 22, 2026](https://docs.pact.io/blog/2026/05/22/pact-open-source-update-may-2026). `drift pact` is DRIFT Assurance's internal bilateral contract equalizer (`drift.pact-lock/1`); OpenAPI scaffolding drafts schema `0.3` contracts for owner approval and does not passively monitor API drift. CLI: `drift` · Repo: `rad-ox/drift`.</sub>
 
@@ -174,16 +173,27 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
 
 ## Explore the `rad-ox` Assurance Suite
 
-Each tool works standalone with zero cross-dependencies:
+Each tool works standalone with zero cross-dependencies. **Which `rad-ox` tool fits your question?**
+
+| Question | Tool | What It Checks |
+|---|---|---|
+| Did an AI agent weaken, skip, or delete my behavioural guarantees? | **DRIFT** *(here)* | Owner-approved `0.3` contracts, MIT verifier, Base-Tests Replay &amp; JUnit ratchet |
+| My PR is green — did a partial fix or weak assertion still slip through? | **[Countergreen](https://github.com/rad-ox/countergreen)** | Green-PR test adequacy against independent expected behaviour |
+| Is this completion, benchmark, or release claim backed by verifiable receipts? | **[Assertide](https://github.com/rad-ox/assertide)** | Scoped claim admissibility against Git, CI, DRIFT &amp; signed receipts |
+| Did a dependency bump silently change consumer behaviour or keep a dead fallback? | **[Keelpin](https://github.com/rad-ox/keelpin)** | Consumer property locks (`behavior.lock.json`) &amp; workaround deletion checks |
+| Can I promote this stochastic / LLM change without peeking bias? | **[Riskweir](https://github.com/rad-ox/riskweir)** | Anytime-valid e-process promotion gates with hash-chained ledgers |
+| Did an Agent Skill change improve task success without routing or cost regressions? | **[Tarebeam](https://github.com/rad-ox/tarebeam)** | Paired no-skill, baseline &amp; candidate trace evaluations |
+| Does this issue or spec hide an ambiguity that changes what gets built? | **[Intentweld](https://github.com/rad-ox/intentweld)** | Sandboxed witness disambiguation (one question or none) |
 
 <table>
   <tr>
-    <td align="center" valign="top" width="16.6%"><img src="assets/icon.svg" width="36" height="36" alt="DRIFT" /><br /><strong>DRIFT</strong><br /><sub><em>You are here</em></sub></td>
-    <td align="center" valign="top" width="16.6%"><a href="https://github.com/rad-ox/countergreen"><img src="https://raw.githubusercontent.com/rad-ox/countergreen/main/assets/icon.svg" width="36" height="36" alt="Countergreen" /><br /><strong>Countergreen</strong></a><br /><sub>Green-PR review</sub></td>
-    <td align="center" valign="top" width="16.6%"><a href="https://github.com/rad-ox/assertide"><img src="https://raw.githubusercontent.com/rad-ox/assertide/main/assets/icon.svg" width="36" height="36" alt="Assertide" /><br /><strong>Assertide</strong></a><br /><sub>Claim checks</sub></td>
-    <td align="center" valign="top" width="16.6%"><a href="https://github.com/rad-ox/keelpin"><img src="https://raw.githubusercontent.com/rad-ox/keelpin/main/assets/icon.svg" width="36" height="36" alt="Keelpin" /><br /><strong>Keelpin</strong></a><br /><sub>Upgrade locks</sub></td>
-    <td align="center" valign="top" width="16.6%"><a href="https://github.com/rad-ox/riskweir"><img src="https://raw.githubusercontent.com/rad-ox/riskweir/main/assets/icon.svg" width="36" height="36" alt="Riskweir" /><br /><strong>Riskweir</strong></a><br /><sub>Stat eval gate</sub></td>
-    <td align="center" valign="top" width="16.6%"><a href="https://github.com/rad-ox/tarebeam"><img src="https://raw.githubusercontent.com/rad-ox/tarebeam/main/assets/icon.svg" width="36" height="36" alt="Tarebeam" /><br /><strong>Tarebeam</strong></a><br /><sub>Skill evals</sub></td>
+    <td align="center" valign="top" width="14.2%"><img src="assets/icon.svg" width="36" height="36" alt="DRIFT" /><br /><strong>DRIFT</strong><br /><sub><em>You are here</em></sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/countergreen"><img src="https://raw.githubusercontent.com/rad-ox/countergreen/main/assets/icon.svg" width="36" height="36" alt="Countergreen" /><br /><strong>Countergreen</strong></a><br /><sub>Green-PR review</sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/assertide"><img src="https://raw.githubusercontent.com/rad-ox/assertide/main/assets/icon.svg" width="36" height="36" alt="Assertide" /><br /><strong>Assertide</strong></a><br /><sub>Claim checks</sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/keelpin"><img src="https://raw.githubusercontent.com/rad-ox/keelpin/main/assets/icon.svg" width="36" height="36" alt="Keelpin" /><br /><strong>Keelpin</strong></a><br /><sub>Upgrade locks</sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/riskweir"><img src="https://raw.githubusercontent.com/rad-ox/riskweir/main/assets/icon.svg" width="36" height="36" alt="Riskweir" /><br /><strong>Riskweir</strong></a><br /><sub>Stat eval gate</sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/tarebeam"><img src="https://raw.githubusercontent.com/rad-ox/tarebeam/main/assets/icon.svg" width="36" height="36" alt="Tarebeam" /><br /><strong>Tarebeam</strong></a><br /><sub>Skill evals</sub></td>
+    <td align="center" valign="top" width="14.2%"><a href="https://github.com/rad-ox/intentweld"><img src="https://raw.githubusercontent.com/rad-ox/intentweld/main/assets/icon.svg" width="36" height="36" alt="Intentweld" /><br /><strong>Intentweld</strong></a><br /><sub>Disambiguation</sub></td>
   </tr>
 </table>
 

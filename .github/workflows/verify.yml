@@ -549,8 +549,8 @@ jobs:
           fi
 
   verify-macos-arm64:
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-15
+    timeout-minutes: 20
     needs: scope
     if: ${{ needs.scope.outputs.cross_os == 'true' }}
     steps:

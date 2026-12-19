@@ -1,6 +1,6 @@
 // RFC 6901 JSON Pointer, cross-bridge equality, relational bounds, and stub synthesis.
 
-use crate::json::JsonValue;
+use crate::json::{JsonValue as J, JsonValue};
 use std::collections::BTreeMap;
 
 const REL_KEYS: &[&str] = &[
@@ -47,16 +47,11 @@ fn qualify_peer_03(s: &str) -> String {
     }
 }
 
-fn peer_refs(items: &[JsonValue]) -> JsonValue {
-    JsonValue::Array(
-        items
-            .iter()
-            .filter_map(|x| x.as_str().map(|s| JsonValue::Str(qualify_peer_03(s))))
-            .collect(),
-    )
+fn peer_refs(items: &[J]) -> J {
+    J::Array(items.iter().filter_map(|x| x.as_str().map(|s| J::Str(qualify_peer_03(s)))).collect())
 }
 
-fn desugar_03_rel(raw: &BTreeMap<String, JsonValue>) -> BTreeMap<String, JsonValue> {
+pub(crate) fn desugar_03_rel(raw: &BTreeMap<String, J>) -> BTreeMap<String, J> {
     let mut out = BTreeMap::new();
     for (k, v) in raw {
         match k.as_str() {
@@ -68,30 +63,26 @@ fn desugar_03_rel(raw: &BTreeMap<String, JsonValue>) -> BTreeMap<String, JsonVal
                 };
                 if let Some(m) = v.as_object() {
                     for (src, dst) in pairs {
-                        if let Some(val) = m.get(src) {
-                            out.insert(dst.to_string(), val.clone());
-                        }
+                        if let Some(val) = m.get(src) { out.insert(dst.into(), val.clone()); }
                     }
                 }
             }
             "peer" => {
                 if let Some(m) = v.as_object() {
                     for pk in ["le", "ge", "eq"] {
-                        if let Some(ps) = m.get(pk).and_then(|x| x.as_str()) {
-                            out.insert(format!("{pk}_field"), JsonValue::Str(qualify_peer_03(ps)));
+                        if let Some(ps) = m.get(pk).and_then(J::as_str) {
+                            out.insert(format!("{pk}_field"), J::Str(qualify_peer_03(ps)));
                         }
                     }
-                    if let Some(arr) = m.get("sum").and_then(|x| x.as_array()) {
-                        out.insert("sum_fields".to_string(), peer_refs(arr));
+                    if let Some(arr) = m.get("sum").and_then(J::as_array) {
+                        out.insert("sum_fields".into(), peer_refs(arr));
                     }
-                    if let Some(bm) = m.get("balance").and_then(|x| x.as_object()) {
+                    if let Some(bm) = m.get("balance").and_then(J::as_object) {
                         let mut nb = BTreeMap::new();
                         for side in ["add", "sub"] {
-                            if let Some(arr) = bm.get(side).and_then(|x| x.as_array()) {
-                                nb.insert(side.to_string(), peer_refs(arr));
-                            }
+                            if let Some(arr) = bm.get(side).and_then(J::as_array) { nb.insert(side.into(), peer_refs(arr)); }
                         }
-                        out.insert("balance_fields".to_string(), JsonValue::Object(nb));
+                        out.insert("balance_fields".into(), J::Object(nb));
                     }
                 }
             }
@@ -99,11 +90,9 @@ fn desugar_03_rel(raw: &BTreeMap<String, JsonValue>) -> BTreeMap<String, JsonVal
                 if let Some(m) = v.as_object() {
                     for (sk, sv) in m {
                         if sk == "monotonic" {
-                            if let Some(ms) = sv.as_str() {
-                                if ms == "increasing" || ms == "decreasing" {
-                                    out.insert(sk.clone(), JsonValue::Str(format!("strictly_{ms}")));
-                                    continue;
-                                }
+                            if let Some(ms) = sv.as_str().filter(|s| *s == "increasing" || *s == "decreasing") {
+                                out.insert(sk.clone(), J::Str(format!("strictly_{ms}")));
+                                continue;
                             }
                         }
                         out.insert(sk.clone(), sv.clone());
@@ -111,17 +100,13 @@ fn desugar_03_rel(raw: &BTreeMap<String, JsonValue>) -> BTreeMap<String, JsonVal
                 }
             }
             "convert_from" => {}
-            _ => {
-                out.insert(k.clone(), v.clone());
-            }
+            _ => { out.insert(k.clone(), v.clone()); }
         }
     }
-    if out.get("eq").and_then(JsonValue::as_f64).is_some()
+    if out.get("eq").and_then(J::as_f64).is_some()
         && (out.contains_key("abs_tol") || out.contains_key("rel_tol"))
     {
-        if let Some(eq_v) = out.remove("eq") {
-            out.insert("approx".to_string(), eq_v);
-        }
+        if let Some(eq_v) = out.remove("eq") { out.insert("approx".into(), eq_v); }
     }
     out
 }
@@ -221,35 +206,19 @@ fn is_unsafe_f64_int(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0 && n.abs() >= 9007199254740992.0
 }
 
-fn values_equal_mode(a: &JsonValue, b: &JsonValue, exact: bool) -> bool {
+fn values_equal_mode(a: &J, b: &J, exact: bool) -> bool {
     match (a, b) {
-        (JsonValue::Bool(ba), JsonValue::Bool(bb)) => ba == bb,
-        (JsonValue::Bool(_), _) | (_, JsonValue::Bool(_)) => false,
-        (JsonValue::Number(na), JsonValue::Number(nb)) => {
-            na.is_finite()
-                && nb.is_finite()
-                && if exact {
-                    !(is_unsafe_f64_int(*na) && is_unsafe_f64_int(*nb)) && na == nb
-                } else {
-                    (na - nb).abs() <= 1e-9
-                }
+        (J::Bool(ba), J::Bool(bb)) => ba == bb,
+        (J::Bool(_), _) | (_, J::Bool(_)) => false,
+        (J::Number(na), J::Number(nb)) => {
+            na.is_finite() && nb.is_finite()
+                && if exact { !(is_unsafe_f64_int(*na) && is_unsafe_f64_int(*nb)) && na == nb } else { (na - nb).abs() <= 1e-9 }
         }
-        (JsonValue::Null, JsonValue::Null) => true,
-        (JsonValue::Null, _) | (_, JsonValue::Null) => false,
-        (JsonValue::Str(sa), JsonValue::Str(sb)) => sa == sb,
-        (JsonValue::Array(aa), JsonValue::Array(ab)) => {
-            aa.len() == ab.len()
-                && aa
-                    .iter()
-                    .zip(ab.iter())
-                    .all(|(va, vb)| values_equal_mode(va, vb, exact))
-        }
-        (JsonValue::Object(ma), JsonValue::Object(mb)) => {
-            ma.len() == mb.len()
-                && ma
-                    .iter()
-                    .all(|(k, va)| mb.get(k).is_some_and(|vb| values_equal_mode(va, vb, exact)))
-        }
+        (J::Null, J::Null) => true,
+        (J::Null, _) | (_, J::Null) => false,
+        (J::Str(sa), J::Str(sb)) => sa == sb,
+        (J::Array(aa), J::Array(ab)) => aa.len() == ab.len() && aa.iter().zip(ab.iter()).all(|(va, vb)| values_equal_mode(va, vb, exact)),
+        (J::Object(ma), J::Object(mb)) => ma.len() == mb.len() && ma.iter().all(|(k, va)| mb.get(k).is_some_and(|vb| values_equal_mode(va, vb, exact))),
         _ => false,
     }
 }
@@ -273,6 +242,12 @@ pub fn is_relational_table(v: &JsonValue) -> bool {
 #[path = "constraint_parity_test.rs"]
 mod constraint_parity_tests;
 
+pub(crate) fn peer_pointer(proj: &BTreeMap<String, String>, reference: &str) -> Option<String> {
+    let key = reference.strip_prefix("then.").unwrap_or(reference);
+    if key.is_empty() { return None; }
+    Some(if key.starts_with('/') { key.into() } else { proj.get(key).cloned().unwrap_or_else(|| format!("/{}", escape_pointer(key))) })
+}
+
 pub(crate) fn resolve_peer_target_mode<'a>(
     doc: &'a JsonValue,
     proj_then: &BTreeMap<String, String>,
@@ -294,17 +269,7 @@ pub(crate) fn resolve_peer_target_mode<'a>(
         }
         return None;
     }
-    let eff_ref = reference.strip_prefix("then.").unwrap_or(reference);
-    if eff_ref.is_empty() {
-        return None;
-    }
-    let ptr = if eff_ref.starts_with('/') {
-        eff_ref.to_string()
-    } else if let Some(mapped) = proj_then.get(eff_ref) {
-        mapped.clone()
-    } else {
-        format!("/{}", escape_pointer(eff_ref))
-    };
+    let ptr = peer_pointer(proj_then, reference)?;
     if bare { resolve_bare_pointer(doc, &ptr) } else { resolve_pointer(doc, &ptr) }
 }
 
@@ -508,5 +473,5 @@ pub fn eval_compiled_plan_case(
     plan_case: &BTreeMap<String, JsonValue>,
     doc: &JsonValue,
 ) -> Result<(bool, Vec<String>), String> {
-    constraint_units::eval_compiled_plan_case_impl(contract_id, case_id, plan_case, doc, None, None)
+    constraint_units::eval_compiled_plan_case_impl(contract_id, case_id, plan_case, doc, None, None, None)
 }

@@ -1,6 +1,7 @@
 // Single-command CLI runner and test-file selection for the DRIFT JavaScript bridge.
 
-import { ensureExportGeneration, runPrecheckTestLiterals, validateShadowStateDir } from './drift_ui_collector.mjs';
+import { ensureExportGeneration, findDriftCli, runPrecheckTestLiterals, v2SessionEventsDir, validateShadowStateDir } from './drift_ui_collector.mjs';
+import crypto from 'node:crypto';
 
 const throwError = (message) => {
   throw new Error(message);
@@ -216,8 +217,7 @@ export function runDriftCli(argv, execFileSync, fs, path, process) {
   if (!has(cDir)) throwError(`no .drift/contracts found from ${process.cwd()}`);
   if (!targets.length) for (const fn of fs.readdirSync(cDir).filter((f) => f.endsWith('.toml')).sort()) targets.push(path.basename(fn, '.toml'));
   if (!targets.length) throwError('usage: node drift.mjs [test|prove|gate] [<contract...>] [--base <ref>] [--changed [<file>]] [--prove|--gate] [--json]');
-  const home = process.env.HOME || process.env.USERPROFILE || '';
-  const cli = [(process.env.DRIFT_CLI || '').trim(), path.join(area, '.build', 'drift'), 'drift', home ? path.join(home, '.local', 'bin', 'drift') : ''].filter(Boolean).find((c) => { try { execFileSync(c, ['version'], { cwd: area, stdio: 'ignore' }); return true; } catch { return false; } }) || throwError('drift CLI not found on PATH or DRIFT_CLI');
+  const cli = findDriftCli(area, process.env, fs, path, execFileSync) || throwError('drift CLI not found on PATH or DRIFT_CLI');
   if (wantChanged && !baseRef) baseRef = 'HEAD';
   if (wantChanged && !changedPaths.length) {
     try {
@@ -225,7 +225,7 @@ export function runDriftCli(argv, execFileSync, fs, path, process) {
       for (const ln of `${dOut}\n${uOut}`.split('\n')) { const p = ln.trim(); if (p && !p.startsWith('.drift-work/') && !seen.has(p)) { seen.add(p); changedPaths.push(p); } }
     } catch {}
   }
-  const resDir = path.join(runRoot, 'resolved'), evDir = path.join(runRoot, 'events');
+  const resDir = path.join(runRoot, 'resolved'), evDir = hasRunScope ? path.join(runRoot, 'events') : v2SessionEventsDir(path.join(workRoot, 'events'), area, process.env, fs, path, crypto);
   fs.mkdirSync(resDir, { recursive: true });
   fs.mkdirSync(evDir, { recursive: true });
   const ids = [], idSet = new Set(), tomls = [], tomlSet = new Set(), relSrcs = [];
@@ -388,6 +388,6 @@ export function runDriftCli(argv, execFileSync, fs, path, process) {
     return testStatus;
   }
   const baseArgs = baseRef ? ['--base', baseRef, ...(changedPaths.length ? changedPaths.flatMap((cp) => ['--changed', cp]) : ['--changed-none'])] : [];
-  const gateArgs = [mode, ...(allGate ? [cDir] : tomls), ...sdArgs, '--events', evDir, ...baseArgs, ...(needMut && fs.existsSync(mutFile) ? ['--mutants', mutFile, '--mutation-events', mutEvDir] : []), ...(jsonOut ? ['--json'] : [])];
+  const gateArgs = [mode, ...(allGate ? [cDir] : tomls), ...sdArgs, '--events', hasRunScope ? evDir : path.join(workRoot, 'events'), ...baseArgs, ...(needMut && fs.existsSync(mutFile) ? ['--mutants', mutFile, '--mutation-events', mutEvDir] : []), ...(jsonOut ? ['--json'] : [])];
   try { execFileSync(cli, gateArgs, { cwd: area, stdio: 'inherit' }); return testStatus; } catch (e) { return typeof e?.status === 'number' && e.status !== 0 ? e.status : 1; }
 }

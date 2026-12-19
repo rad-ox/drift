@@ -391,6 +391,64 @@ function Stop-Preflight([object[]]$Issues, [string[]]$CommandArgs) {
     exit 1
 }
 
+function Write-BrokerUsage {
+    $lines = @(
+        'usage: drift-ask-ui [OPTIONS] [<file|dir>...]',
+        '',
+        'Guarded desktop decision and approval broker for DRIFT contracts.',
+        '',
+        'Options:',
+        '  -h, --help          show this help and exit',
+        '  --version           print companion UI version and exit',
+        '  --status            show effective backend, mode, theme, and enrolled owner (JSON)',
+        '  --on                enable desktop UI (mode = auto) in host-local config',
+        '  --off               disable desktop UI (mode = off) in host-local config',
+        '  --cancel REQUEST_ID cancel an active desktop approval request',
+        '',
+        'Selectors:',
+        '  One or more contract files or directories (defaults to .drift/contracts',
+        '  inside a DRIFT area). Pre-rendered JSON files are rejected.',
+        '',
+        'Companion map explorer:',
+        '  drift-map-ui [<file|dir>] [--help]   read-only offline flow-map explorer',
+        '',
+        'Exit status:',
+        '  0  approved, command succeeded, or no user action needed',
+        '  1  rejected, amended, or preflight blocked',
+        '  2  usage or input error',
+        ' 10  desktop unavailable or UI disabled (text fallback emitted)'
+    )
+    Write-Output ($lines -join "`n")
+}
+
+if ($RawArgs -contains '-h' -or $RawArgs -contains '--help' -or $RawArgs -contains '/?') {
+    Write-BrokerUsage
+    exit 0
+}
+if ($RawArgs.Count -eq 1 -and ($RawArgs[0] -eq '--version' -or $RawArgs[0] -eq '-V')) {
+    $verOut = 'drift-ask-ui (companion UI)'
+    $candExe = $env:DRIFT_CLI
+    if (-not $candExe) {
+        foreach ($cand in @(
+            ([IO.Path]::Combine($PSScriptRoot, '..', 'bin', 'drift.exe')),
+            ([IO.Path]::Combine($PSScriptRoot, '..', '..', 'bin', 'drift.exe'))
+        )) {
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { $candExe = $cand; break }
+        }
+        if (-not $candExe) {
+            $cmd = Get-Command 'drift.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cmd) { $candExe = $cmd.Source }
+        }
+    }
+    if ($candExe) {
+        try {
+            $vLine = (& $candExe version 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $vLine) { $verOut = "drift-ask-ui ($($vLine.Trim()))" }
+        } catch {}
+    }
+    Write-Output $verOut
+    exit 0
+}
 if ($RawArgs.Count -eq 1 -and $RawArgs[0] -eq '--off') {
     $p = Save-UiConfigFields @{ mode = 'off' }
     Write-Output (@{ config_file = $p; mode = 'off'; schema = 'drift.ui-prefs/1'; status = 'ok' } | ConvertTo-Json -Compress)
@@ -439,7 +497,6 @@ foreach ($a in $RawArgs) {
     if ($a -match '\.json$') { Stop-Broker 'refusing pre-rendered JSON input; pass contract or directory selectors' 2 }
     $Selectors += $a
 }
-if ($Selectors.Count -eq 0) { $Selectors = @('.drift/contracts') }
 
 $cfg = Read-UiConfig
 if ($cfg.mode -notin @('', 'off', 'none', 'auto', 'win-native', 'wsl-popup', 'web-deck', 'custom')) {
@@ -450,6 +507,12 @@ if ($cfg.theme -notin @('auto', 'dark', 'light')) {
 }
 
 $area = Find-AreaRoot $PWD.Path
+if ($Selectors.Count -eq 0) {
+    if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($area, '.drift', 'contracts')))) {
+        Stop-Broker 'no .drift/contracts directory found here; pass <file|dir> or run `drift-ask-ui --help` / `drift-ask-ui --status`' 2
+    }
+    $Selectors = @('.drift/contracts')
+}
 $driftExe = $env:DRIFT_CLI
 if (-not $driftExe) {
     foreach ($cand in @(

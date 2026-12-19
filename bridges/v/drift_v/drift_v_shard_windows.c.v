@@ -11,7 +11,47 @@ fn C.CreateFileW(&u16, u32, u32, voidptr, u32, u32, voidptr) voidptr
 fn C.LockFileEx(voidptr, u32, u32, u32, u32, &C.OVERLAPPED) int
 fn C.CloseHandle(voidptr) bool
 fn C.MoveFileExW(&u16, &u16, u32) int
+fn C.DeleteFileW(&u16) int
+fn C.GetFileAttributesW(&u16) u32
 fn C.GetLastError() u32
+
+fn win_attr(p string) u32 {
+	if p == '' {
+		return u32(0xffffffff)
+	}
+	w := p.to_wide()
+	a := C.GetFileAttributesW(w)
+	unsafe { free(w) }
+	return a
+}
+
+fn path_is_dir(p string) bool {
+	a := win_attr(p)
+	return a != u32(0xffffffff) && (a & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+}
+
+fn path_is_file(p string) bool {
+	a := win_attr(p)
+	return a != u32(0xffffffff) && (a & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0
+}
+
+fn ensure_dir(p string) ! {
+	if p != '' && !path_is_dir(p) {
+		os.mkdir_all(p)!
+	}
+}
+
+fn rm_if_exists(p string) ! {
+	w := p.to_wide()
+	ok := C.DeleteFileW(w) != 0
+	unsafe { free(w) }
+	if !ok {
+		c := C.GetLastError()
+		if c != u32(C.ERROR_FILE_NOT_FOUND) && c != u32(C.ERROR_PATH_NOT_FOUND) {
+			return os.error_win32(code: int(c))
+		}
+	}
+}
 
 fn shard_win_error() IError {
 	return os.error_win32(code: int(C.GetLastError()))

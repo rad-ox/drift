@@ -2,9 +2,11 @@
 
 User-visible changes and capabilities by release.
 
-## 0.16.2
+## 0.17.0
 
-- Release `0.16.2`.
+- Release `0.17.0`.
+- Add v2 worktree/worker session isolation, `drift dev [--prove]`, `drift map --as svg`, `--split-groups`/`--changed`, `drift release-status`, and `drift events prune` (DR-E101 hints; no DR-E breaks).
+- Sync DRIFT skill constellation (`drift-review` guided flags, multi-repo batch, OSS/Enterprise probe, compact frontmatter), switch macOS CI to `macos-15`, and fix `obs_rejudge` map-key clone leak.
 - Add read-only `drift bridge check` (`drift.bridge-check/1`) for vendored `PROVENANCE.sha256` and `cli-version` compatibility, and repair two stale internal contract anchors (TCB 0).
 - Report `config_approval_pending` on draft `[policy].ignore` hook stops, emit `--expect-config` in `drift-ask-ui` fallback, clarify `more-than-12-cases`, and migrate `vlint` to v2 (TCB 0).
 - Add desktop flow preflight, live-UI DR-E601 hook deferral, uncovered-seam/flaky reporting, typed V bridge checks, local perf capture, run recall refresh, and DR-E209 hints.

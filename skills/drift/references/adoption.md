@@ -26,7 +26,7 @@ the four impacts with the approval request.
 
 ## Steps
 
-1. Bootstrap the area in one command with `drift start <owner> [dir] [--profile <ref>] [--pin <test>]` (which creates `.drift/config.toml`, materializes the starter profile, and scaffolds an initial unapproved draft contract), or create `.drift/config.toml` explicitly (for an exported clean-room grant package, run `drift init <owner> <repo> --grant <grant-dir>` instead to copy `.drift/profiles`, `.drift/contracts`, and `.drift/grant.lock.json` with `[policy].grant_lock` pre-pinned; or initialize an external shadow area outside a read-only/shared repository with `drift init <owner> <repo> --state-dir <state-dir>` and `DRIFT_STATE_DIR=<state-dir>`, which writes `<state-dir>/.drift/config.toml` and `<state-dir>/shadow.toml` without touching the repository worktree or `.git`); it needs one table besides `[approval]`:
+1. Bootstrap the area in one command with `drift start <owner> [dir] [--profile <ref>] [--pin <test>]` (which creates `.drift/config.toml`, materializes the starter profile, and scaffolds an initial unapproved draft contract), or create `.drift/config.toml` explicitly (`drift init <owner> [dir] --harness vitest` also scaffolds a portable Vitest runner harness; for an exported clean-room grant package, run `drift init <owner> <repo> --grant <grant-dir>` instead to copy `.drift/profiles`, `.drift/contracts`, and `.drift/grant.lock.json` with `[policy].grant_lock` pre-pinned; or initialize an external shadow area outside a read-only/shared repository with `drift init <owner> <repo> --state-dir <state-dir>` and `DRIFT_STATE_DIR=<state-dir>`, which writes `<state-dir>/.drift/config.toml` and `<state-dir>/shadow.toml` without touching the repository worktree or `.git`); it needs one table besides `[approval]`:
 
    ```toml
    drift = "0.3"
@@ -50,9 +50,9 @@ the four impacts with the approval request.
    on that surface must hold, such as `writes = []` for a surface that never
    writes.
 3. Write the contracts with workflow steps 2 to 4. When execution is
-   authorized, wire the runtime bridge ([jvm-bridge.md](jvm-bridge.md):
-   `drift-junit` + `drift-maven-plugin` on Maven, `bridges/drift.mjs` on
-   Node.js, or `bridges/drift.py` on Python), then bind and
+   authorized, wire the runtime bridge ([jvm-bridge.md](jvm-bridge.md) for
+   Maven/Scala/JUnit 4, or [polyglot-bridges.md](polyglot-bridges.md) for
+   Node.js, Python, Rust, Go, V, and other non-JVM runtimes), then bind and
    run the tests before asking for approval: the digest excludes
    `[approval]`, so the events stay valid after it.
 4. Ask one approval for the configuration and the contracts together, stating

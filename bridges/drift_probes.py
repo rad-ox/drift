@@ -33,6 +33,31 @@ def sib(pkg: str | None, base: str, *names: str) -> Any:
   return out[0] if len(out) == 1 else tuple(out)
 
 
+import hashlib, os, re
+
+
+def _wt_id(root: Path) -> str:
+    ca = root.resolve().as_posix().rstrip('/') or '/'
+    cur, gd = root.resolve(), ''
+    while True:
+        dot = cur / '.git'
+        if dot.is_dir(): gd = dot.resolve().as_posix().rstrip('/'); break
+        if dot.is_file():
+            m = re.search(r'(?m)^\s*gitdir:\s*(.+)$', dot.read_text(encoding='utf-8', errors='ignore'))
+            gd = ((cur / m.group(1).strip()).resolve() if m else dot.resolve()).as_posix().rstrip('/'); break
+        if cur.parent == cur: break
+        cur = cur.parent
+    return 'wt-' + hashlib.sha256(f'drift.worktree/2\0{ca}\0{gd}'.encode('utf-8')).hexdigest()[:16]
+
+
+def v2_session_events_dir(base: Path, wt_root: Path, environ: Mapping[str, str]) -> str:
+    tok = lambda v, fb: re.sub(r'[^A-Za-z0-9._-]+', '_', (v or '').strip()).strip('._') or fb
+    run = tok(environ.get('DRIFT_RUN_ID', ''), 'local')
+    wr = environ.get('DRIFT_WORKER_ID') or environ.get('PYTEST_XDIST_WORKER') or ''
+    wk = tok(wr, f'w-{os.getpid()}') if wr else (f'w-{os.getpid()}' if environ.get('DRIFT_RUN_ID') else 'w0')
+    return str(base / 'v2' / _wt_id(wt_root) / run / wk)
+
+
 def validate_shadow_state_dir(cwd: Path, environ: Mapping[str, str]) -> str:
   raw = environ.get('DRIFT_STATE_DIR', '').strip()
   if not raw:

@@ -66,6 +66,10 @@ inputs:
     description: 'Optional test command for Zero-TOML Base-Tests Replay against base commit tests'
     required: false
     default: ''
+  base-check-cmd:
+    description: 'Optional command to verify base tests pass on pinned base commit'
+    required: false
+    default: ''
   require-baseline:
     description: 'Fail closed (exit 1) when Base-Tests Replay is uncomparable ("true"|"false")'
     required: false
@@ -102,6 +106,7 @@ runs:
         INPUT_JUNIT_HEAD: ${{ inputs.junit-head }}
         INPUT_JUNIT_WAIVERS: ${{ inputs.junit-waivers }}
         INPUT_TEST: ${{ inputs.test }}
+        INPUT_BASE_CHECK_CMD: ${{ inputs.base-check-cmd }}
         INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
         INPUT_MAX_FILES_PER_RUNNER: ${{ inputs.max-files-per-runner }}
         INPUT_MAX_TARGETS: ${{ inputs.max-targets }}
@@ -168,8 +173,8 @@ runs:
         if [ -n "${INPUT_JUNIT_WAIVERS-}" ] && { [ -z "${INPUT_JUNIT_BASE-}" ] || [ -z "${INPUT_JUNIT_HEAD-}" ]; }; then
           fail "'junit-waivers' requires both 'junit-base' and 'junit-head'"
         fi
-        if { [ -n "${INPUT_MAX_FILES_PER_RUNNER-}" ] || [ -n "${INPUT_MAX_TARGETS-}" ]; } && [ -z "${INPUT_TEST-}" ]; then
-          fail "'max-files-per-runner' and 'max-targets' require 'test'"
+        if { [ -n "${INPUT_MAX_FILES_PER_RUNNER-}" ] || [ -n "${INPUT_MAX_TARGETS-}" ] || [ -n "${INPUT_BASE_CHECK_CMD-}" ]; } && [ -z "${INPUT_TEST-}" ]; then
+          fail "'max-files-per-runner', 'max-targets', and 'base-check-cmd' require 'test'"
         fi
         if [ -z "${INPUT_EVENTS-}" ] && [ -z "${INPUT_JUNIT_BASE-}" ] && [ -z "${INPUT_JUNIT_HEAD-}" ] && [ -z "${INPUT_TEST-}" ]; then
           fail "nothing configured; provide 'events', 'test', and/or both 'junit-base' and 'junit-head'"
@@ -254,6 +259,7 @@ runs:
       shell: bash
       env:
         INPUT_TEST: ${{ inputs.test }}
+        INPUT_BASE_CHECK_CMD: ${{ inputs.base-check-cmd }}
         INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
         INPUT_MAX_FILES_PER_RUNNER: ${{ inputs.max-files-per-runner }}
         INPUT_MAX_TARGETS: ${{ inputs.max-targets }}
@@ -303,6 +309,7 @@ runs:
         _enter_action_cwd
         r_args=(--repo-root "$_ORIG_PWD" --test-cmd "$INPUT_TEST" --fetch-remote origin)
         [ -n "$ev_path" ] && r_args+=(--github-event "$ev_path")
+        [ -n "${INPUT_BASE_CHECK_CMD:-}" ] && r_args+=(--base-check-cmd "$INPUT_BASE_CHECK_CMD")
         [ "${INPUT_REQUIRE_BASELINE:-false}" = "true" ] && r_args+=(--require-baseline)
         [ -n "${INPUT_MAX_FILES_PER_RUNNER:-}" ] && r_args+=(--max-files-per-runner "$INPUT_MAX_FILES_PER_RUNNER")
         [ -n "${INPUT_MAX_TARGETS:-}" ] && r_args+=(--max-targets "$INPUT_MAX_TARGETS")

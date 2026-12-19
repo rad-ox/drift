@@ -40,22 +40,33 @@ fn arr_field(m map[string]Any, k string) []Any {
 }
 
 fn str_field(m map[string]Any, k string) string {
-	return (m[k] or { Any('') }).str()
+	return j_str(at(m, k)) or { '' }
 }
 
-fn bool_field(m map[string]Any, k string, def bool) bool {
-	return j_bool(at(m, k)) or { def }
+fn bool_field(m map[string]Any, k string, d bool) bool {
+	return j_bool(at(m, k)) or { d }
 }
 
 fn any_of(m map[string]Any, a string, b string) Any {
 	return m[a] or { at(m, b) }
 }
 
-fn require_number(v Any, pred string, op string) !f64 {
-	return as_finite_f64(v) or { error('${pred}: expected finite number for ${op}') }
+fn require_number(v Any, p string, op string) !f64 {
+	return as_finite_f64(v) or { error('${p}: need finite num for ${op}') }
 }
 
-fn desugar_03_rel(raw map[string]Any) map[string]Any {
+fn trim_any_arr(src []Any, mut shells []Any) []Any {
+	mut out := []Any{cap: src.len}
+	for it in src {
+		s := if it is string { it.trim_space() } else { it.str() }
+		push_a(mut shells, Any(s))
+		out << Any(s)
+	}
+	push_a(mut shells, Any(out))
+	return out
+}
+
+fn desugar_03_rel(raw map[string]Any, mut shells []Any) map[string]Any {
 	mut out := map[string]Any{}
 	for k, v in raw {
 		match k {
@@ -65,39 +76,52 @@ fn desugar_03_rel(raw map[string]Any) map[string]Any {
 					'len' { [['min', 'min_len']!, ['max', 'max_len']!]! }
 					else { [['allow', 'allowed_keys']!, ['forbid', 'forbid_keys']!]! }
 				}
-				m := j_map(v) or { continue }
-				for p in ps {
-					if val := m[p[0]] {
-						out[p[1]] = val
+				if m := j_map(v) {
+					for p in ps {
+						if val := m[p[0]] {
+							out[p[1]] = val
+						}
 					}
 				}
 			}
 			'peer' {
-				m := j_map(v) or { continue }
-				for pk in ['le', 'ge', 'eq'] {
-					if ps := j_str(at(m, pk)) {
-						out['${pk}_field'] = ps.trim_space()
-					}
-				}
-				if sf := j_arr(at(m, 'sum')) {
-					out['sum_fields'] = sf.map(Any(it.str().trim_space()))
-				}
-				if bm := j_map(at(m, 'balance')) {
-					mut nb := map[string]Any{}
-					for side in ['add', 'sub'] {
-						if arr := j_arr(at(bm, side)) {
-							nb[side] = arr.map(Any(it.str().trim_space()))
+				if m := j_map(v) {
+					for pk in ['le', 'ge', 'eq'] {
+						if ps := j_str(at(m, pk)) {
+							ts := ps.trim_space()
+							push_a(mut shells, Any(ts))
+							fk := '${pk}_field'
+							out[fk] = ts
+							fs(fk)
 						}
 					}
-					out['balance_fields'] = nb
+					if sf := j_arr(at(m, 'sum')) {
+						out['sum_fields'] = trim_any_arr(sf, mut shells)
+					}
+					if bm := j_map(at(m, 'balance')) {
+						mut nb := map[string]Any{}
+						for side in ['add', 'sub'] {
+							if arr := j_arr(at(bm, side)) {
+								nb[side] = trim_any_arr(arr, mut shells)
+							}
+						}
+						push_a(mut shells, Any(nb))
+						out['balance_fields'] = nb
+					}
 				}
 			}
 			'series' {
-				for sk, sv in (j_map(v) or { continue }) {
-					out[sk] = if sk == 'monotonic' && sv.str() in ['increasing', 'decreasing'] {
-						Any('strictly_${sv.str()}')
-					} else {
-						sv
+				if sm := j_map(v) {
+					for sk, sv in sm {
+						ss := j_str(sv) or { '' }
+						if sk == 'monotonic' && ss in ['increasing', 'decreasing'] {
+							ns := 'strictly_${ss}'
+							push_a(mut shells, Any(ns))
+							out[sk] = Any(ns)
+						} else {
+							out[sk] = sv
+						}
+						fs(sk)
 					}
 				}
 			}
@@ -106,40 +130,55 @@ fn desugar_03_rel(raw map[string]Any) map[string]Any {
 				out[k] = v
 			}
 		}
+		fs(k)
 	}
 	eq := at(out, 'eq')
 	if has_tolerance(out) && is_finite_num(eq) {
 		out['approx'] = eq
 		out.delete('eq')
 	}
+	push_a(mut shells, Any(out))
 	return out
 }
 
-fn normalize_rel(raw map[string]Any, contract map[string]Any, pred string) !map[string]Any {
-	mut out := desugar_03_rel(raw)
+fn normalize_rel(raw map[string]Any, contract map[string]Any, pred string, mut shells []Any) !map[string]Any {
+	mut out := desugar_03_rel(raw, mut shells)
 	cf := raw['convert_from'] or { return out }
-	from := cf.str()
+	from := j_str(cf) or { '' }
 	units := j_map(contract['units'] or { at(raw, 'unit_conversion') }) or { no_obj }
 	schema := map_field(map_field(map_field(contract, 'schema'), 'then'), pred)
-	target := (schema['unit'] or { raw['unit'] or { Any('') } }).str()
+	target := j_str(schema['unit'] or { at(raw, 'unit') }) or { '' }
 	if target == from {
 		return out
 	}
 	key := '${from}->${target}'
-	ks := if target == '' { units.keys().filter(it.starts_with(key)) } else { [key] }
-	v := if ks.len == 1 { at(units, ks[0]) } else { at(no_obj, '') }
-	ratio := as_finite_f64(v) or { 0.0 }
-	if ratio <= 0 {
+	mut r := 0.0
+	if target == '' {
+		mut h := 0
+		mut f := 0.0
+		for uk, uv in units {
+			if uk.starts_with(key) {
+				f = as_finite_f64(uv) or { 0.0 }
+				h++
+			}
+			fs(uk)
+		}
+		if h == 1 { r = f }
+	} else {
+		r = as_finite_f64(at(units, key)) or { 0.0 }
+	}
+	fs(key)
+	if r <= 0 {
 		return error('${pred}: missing unit conversion from ${from}')
 	}
-	return apply_conv_scale(mut out, ratio)
+	return apply_conv_scale(mut out, r, mut shells)
 }
 
 fn scale_num_03(v Any, r f64) Any {
 	return if n := as_finite_f64(v) { Any(n * r) } else { v }
 }
 
-fn apply_conv_scale(mut out map[string]Any, ratio f64) map[string]Any {
+fn apply_conv_scale(mut out map[string]Any, ratio f64, mut shells []Any) map[string]Any {
 	if ratio == 1.0 {
 		return out
 	}
@@ -149,7 +188,12 @@ fn apply_conv_scale(mut out map[string]Any, ratio f64) map[string]Any {
 	}
 	for k in ['in', 'not_in'] {
 		if arr := j_arr(at(out, k)) {
-			out[k] = arr.map(scale_num_03(it, ratio))
+			mut na := []Any{cap: arr.len}
+			for it in arr {
+				na << scale_num_03(it, ratio)
+			}
+			push_a(mut shells, Any(na))
+			out[k] = na
 		}
 	}
 	if st := out['sum_total'] {
@@ -157,7 +201,9 @@ fn apply_conv_scale(mut out map[string]Any, ratio f64) map[string]Any {
 			mut sc := stm.clone()
 			for k, v in stm {
 				sc[k] = scale_num_03(v, ratio)
+				fs(k)
 			}
+			push_a(mut shells, Any(sc))
 			out['sum_total'] = sc
 		} else {
 			out['sum_total'] = scale_num_03(st, ratio)
@@ -166,8 +212,10 @@ fn apply_conv_scale(mut out map[string]Any, ratio f64) map[string]Any {
 	return out
 }
 
-fn plan_side_pointers(plan map[string]Any, view map[string]Any, case_id string, side string) map[string]string {
-	pm := map_field(map_field(map_field(plan, 'cases'), case_id), '${side}_pointers')
+fn plan_side_pointers(plan map[string]Any, view map[string]Any, cid string, side string) map[string]string {
+	pk := '${side}_pointers'
+	pm := map_field(plan_case(plan, cid), pk)
+	fs(pk)
 	return if pm.len > 0 { string_fields(pm) } else { extract_side_projections(view, side) }
 }
 
@@ -180,6 +228,7 @@ fn extract_side_projections(view map[string]Any, side string) map[string]string 
 		if v is string {
 			out[k] = v
 		}
+		fs(k)
 	}
 	return out
 }
@@ -190,53 +239,142 @@ fn string_fields(fields map[string]Any) map[string]string {
 		if v is string {
 			out[k] = v
 		}
+		fs(k)
 	}
 	return out
 }
 
 fn pred_pointer(proj map[string]string, pred string) string {
-	return proj[pred] or { '/' + escape_pointer(pred) }
+	if p := proj[pred] {
+		return p.clone()
+	}
+	e := escape_pointer(pred)
+	r := '/' + e
+	fs(e)
+	return r
 }
 
 pub fn escape_pointer(seg string) string {
-	return seg.replace('~', '~0').replace('/', '~1')
+	if !seg.contains_any('~/') {
+		return seg.clone()
+	}
+	a := seg.replace('~', '~0')
+	r := a.replace('/', '~1')
+	fs(a)
+	return r
 }
 
 pub fn unescape_pointer(seg string) string {
-	return seg.replace('~1', '/').replace('~0', '~')
+	if !seg.contains('~') {
+		return seg.clone()
+	}
+	a := seg.replace('~1', '/')
+	r := a.replace('~0', '~')
+	fs(a)
+	return r
 }
 
 pub fn normalize_pointer(raw string) string {
 	if raw == '' {
 		return ''
 	}
-	colon := raw.index_u8(`:`)
-	if colon > 0 && colon + 1 < raw.len && raw[colon + 1] == `/` {
-		return raw[colon + 1..]
+	c := raw.index_u8(`:`)
+	if c > 0 && c + 1 < raw.len && raw[c + 1] == `/` {
+		return raw[c + 1..]
 	}
-	return if raw.starts_with('/') { raw } else { '/' + escape_pointer(raw) }
+	if raw.starts_with('/') {
+		return raw.clone()
+	}
+	e := escape_pointer(raw)
+	r := '/' + e
+	fs(e)
+	return r
 }
 
 fn pointer_segments(raw string) []string {
 	ptr := normalize_pointer(raw)
-	return if ptr == '' { []string{} } else { ptr[1..].split('/').map(unescape_pointer(it)) }
+	if ptr == '' {
+		return []string{}
+	}
+	mut cap := 1
+	for k := 1; k < ptr.len; k++ {
+		if ptr[k] == `/` {
+			cap++
+		}
+	}
+	mut out := []string{cap: cap}
+	mut i := 1
+	for {
+		mut j := i
+		for j < ptr.len && ptr[j] != `/` {
+			j++
+		}
+		out << unescape_pointer(unsafe { ptr.substr_unsafe(i, j) })
+		if j >= ptr.len {
+			break
+		}
+		i = j + 1
+	}
+	fs(ptr)
+	return out
 }
 
 fn array_index(key string, len int) ?int {
-	i := key.int()
-	return if i >= 0 && i < len && key == i.str() { i } else { none }
+	if key == '' || (key.len > 1 && key[0] == `0`) {
+		return none
+	}
+	mut n := 0
+	for b in key {
+		if b < `0` || b > `9` {
+			return none
+		}
+		n = n * 10 + int(b - `0`)
+		if n >= len {
+			return none
+		}
+	}
+	return n
+}
+
+fn step_pointer(cur Any, seg string) ?Any {
+	if m := j_map(cur) {
+		return m[seg] or { return none }
+	}
+	if a := j_arr(cur) {
+		return a[array_index(seg, a.len)?]
+	}
+	return none
 }
 
 pub fn resolve_pointer(root Any, ptr string) ?Any {
+	if ptr == '' {
+		return root
+	}
+	c := ptr.index_u8(`:`)
+	s := if c > 0 && c + 1 < ptr.len && ptr[c + 1] == `/` { c + 1 } else { 0 }
+	if ptr[s] != `/` {
+		return step_pointer(root, unsafe { ptr.substr_unsafe(s, ptr.len) })
+	}
 	mut cur := root
-	for seg in pointer_segments(ptr) {
-		if m := j_map(cur) {
-			cur = m[seg] or { return none }
-		} else if a := j_arr(cur) {
-			cur = a[array_index(seg, a.len)?]
-		} else {
-			return none
+	mut i := s + 1
+	for {
+		mut j := i
+		for j < ptr.len && ptr[j] != `/` {
+			j++
 		}
+		seg := unsafe { ptr.substr_unsafe(i, j) }
+		if seg.contains('~') {
+			u := unescape_pointer(seg)
+			nxt := step_pointer(cur, u)
+			fs(u)
+			cur = nxt?
+		} else {
+			cur = step_pointer(cur, seg)?
+		}
+		if j >= ptr.len {
+			break
+		}
+		i = j + 1
 	}
 	return cur
 }
@@ -250,7 +388,6 @@ pub fn as_finite_f64(v Any) ?f64 {
 		i64, int, i32, i16, i8, u64, u32, u16, u8, f64, f32 { v.f64() }
 		else { return none }
 	}
-
 	return if math.is_finite(n) { n } else { none }
 }
 
@@ -286,7 +423,12 @@ pub fn values_equal(a Any, b Any) bool {
 			return false
 		}
 		for k, va in am {
-			if !values_equal(va, bm[k] or { return false }) {
+			eq := values_equal(va, bm[k] or {
+				fs(k)
+				return false
+			})
+			fs(k)
+			if !eq {
 				return false
 			}
 		}
@@ -297,12 +439,22 @@ pub fn values_equal(a Any, b Any) bool {
 
 pub fn is_relational_table(v Any) bool {
 	m := j_map(v) or { return false }
-	return m.len > 0 && m.keys().all(it in rel_keys)
+	if m.len == 0 {
+		return false
+	}
+	for k, _ in m {
+		ok := k in rel_keys
+		fs(k)
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 fn resolve_peer_target(doc Any, proj_then map[string]string, ref string) ?Any {
 	if ref.starts_with('when.') {
-		wk := ref[5..]
+		wk := unsafe { ref.substr_unsafe(5, ref.len) }
 		dm := j_map(doc) or { return none }
 		if v := dm[ref] {
 			return v
@@ -314,13 +466,21 @@ fn resolve_peer_target(doc Any, proj_then map[string]string, ref string) ?Any {
 		}
 		return none
 	}
-	return resolve_pointer(doc, peer_pointer(proj_then, ref)?)
+	pp := peer_pointer(proj_then, ref)?
+	res := resolve_pointer(doc, pp)
+	fs(pp)
+	return res
 }
 
 fn peer_pointer(proj map[string]string, ref string) ?string {
-	key := ref.trim_string_left('then.')
-	if key == '' { return none }
-	return if key.starts_with('/') { key } else { pred_pointer(proj, key) }
+	key := if ref.starts_with('then.') { unsafe { ref.substr_unsafe(5, ref.len) } } else { ref }
+	return if key == '' {
+		none
+	} else if key.starts_with('/') {
+		key.clone()
+	} else {
+		pred_pointer(proj, key)
+	}
 }
 
 fn len_of_actual(actual Any) ?int {
@@ -333,19 +493,30 @@ fn len_of_actual(actual Any) ?int {
 }
 
 pub fn check_relational_leaf(doc Any, actual Any, raw_rel map[string]Any, proj_then map[string]string, pred string) ! {
-	rel := normalize_rel(raw_rel, j_map(doc) or { no_obj }, pred)!
+	mut shells := []Any{cap: 16}
+	defer {
+		free_shells(mut shells)
+	}
+	rel := normalize_rel(raw_rel, j_map(doc) or { no_obj }, pred, mut shells)!
 	check_rel(doc, actual, rel, proj_then, pred)!
 }
 
 pub fn eval_compiled_plan_case(contract_id string, case_id string, plan_case map[string]Any, doc Any) !(bool, []string) {
 	mut need := map[string]bool{}
-	return eval_compiled_plan_case_mut(contract_id, case_id, plan_case, doc, {}, mut need)
+	defer {
+		fbmap(need)
+	}
+	return eval_compiled_plan_case_mut(contract_id, case_id, plan_case, doc, no_obj, mut need)
 }
 
 fn clause_peers(cl map[string]Any) map[string]string {
 	mut peers := map[string]string{}
 	for k, v in map_field(cl, 'peer_pointers') {
-		peers[k.trim_string_left('then.')] = v.str()
+		ck := if k.starts_with('then.') { unsafe { k.substr_unsafe(5, k.len) } } else { k }
+		if vs := j_str(v) {
+			peers[ck] = vs
+		}
+		fs(k)
 	}
 	return peers
 }
@@ -354,39 +525,71 @@ fn plan_case(plan map[string]Any, cid string) map[string]Any {
 	return map_field(map_field(plan, 'cases'), cid)
 }
 
-fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map[string]Any, doc Any, mut_rel map[string]Any, mut need map[string]bool) !(bool, []string) {
-	clauses := j_arr(at(plan_case, 'clauses')) or {
-		return false, []string{}
+fn attach_when_peers(doc Any, cm map[string]Any) (Any, map[string]Any, map[string]Any, bool) {
+	if 'when_peers' !in cm || doc !is map[string]json2.Any {
+		return doc, no_obj, no_obj, false
 	}
+	mut copy_m := doc.as_map().clone()
+	mut wenv := map_field(copy_m, '_when_env').clone()
+	for wk, wv in map_field(cm, 'when_peers') {
+		clean := if wk.starts_with('when.') { unsafe { wk.substr_unsafe(5, wk.len) } } else { wk }
+		wenv[clean] = wv
+		fk := 'when.${clean}'
+		copy_m[fk] = wv
+		fs(fk)
+		fs(wk)
+	}
+	copy_m['_when_env'] = wenv
+	return Any(copy_m), copy_m, wenv, true
+}
+
+fn eval_plan_clause(cid string, case_id string, cm map[string]Any, doc Any, mut_rel map[string]Any, mut need map[string]bool) !string {
+	pred, cl_name := str_field(cm, 'pred'), str_field(cm, 'clause')
+	esc := escape_pointer(pred)
+	def_ptr := '/' + esc
+	fs(esc)
+	defer {
+		fs(def_ptr)
+	}
+	ptr := str_field(cm, 'pointer')
+	use_ptr := if ptr != '' { ptr } else { def_ptr }
+	rel := j_map(mut_rel[cl_name] or { at(cm, 'rel') }) or {
+		return error('${cid}.${case_id}: invalid compiled rel "${pred}"')
+	}
+	eval_doc, copy_m, wenv, has_wp := attach_when_peers(doc, cm)
+	peers := clause_peers(cm)
+	defer {
+		fsmap(peers)
+		if has_wp {
+			unsafe {
+				wenv.free()
+				copy_m.free()
+			}
+		}
+	}
+	rk := keys_guard(rel) && use_ptr == def_ptr
+	check_rel(eval_doc, projected_value(eval_doc, pred, use_ptr, rk)!, rel, peers, pred)!
+	obs_clause_paths(mut need, doc, peers, use_ptr, rel, rk)
+	return if cl_name.starts_with('then.') { pred } else { '' }
+}
+
+fn eval_compiled_plan_case_mut(contract_id string, case_id string, plan_case map[string]Any, doc Any, mut_rel map[string]Any, mut need map[string]bool) !(bool, []string) {
+	clauses := j_arr(at(plan_case, 'clauses')) or { return false, []string{} }
 	mut read_preds := []string{cap: clauses.len}
+	mut ok := false
+	defer {
+		if !ok {
+			fstrs(read_preds)
+		}
+	}
 	for c_any in clauses {
 		cm := j_map(c_any) or { continue }
-		pred, cl_name := str_field(cm, 'pred'), str_field(cm, 'clause')
-		ptr := (cm['pointer'] or { Any('/' + escape_pointer(pred)) }).str()
-		raw_rel := mut_rel[cl_name] or { at(cm, 'rel') }
-		rel := j_map(raw_rel) or {
-			return error('${contract_id}.${case_id}: invalid compiled rel "${pred}"')
-		}
-		mut eval_doc := doc
-		wp := map_field(cm, 'when_peers')
-		if 'when_peers' in cm && doc is map[string]Any {
-			mut copy_m := doc.clone()
-			mut wenv := map_field(copy_m, '_when_env').clone()
-			for wk, wv in wp {
-				clean := wk.trim_string_left('when.')
-				wenv[clean], copy_m['when.${clean}'] = wv, wv
-			}
-			copy_m['_when_env'] = wenv
-			eval_doc = copy_m
-		}
-		root_keys := keys_guard(rel) && ptr == '/' + escape_pointer(pred)
-		peers := clause_peers(cm)
-		check_rel(eval_doc, projected_value(eval_doc, pred, ptr, root_keys)!, rel, peers, pred)!
-		obs_clause_paths(mut need, doc, peers, ptr, rel, root_keys)
-		if cl_name.starts_with('then.') && pred !in read_preds {
-			read_preds << pred
+		p := eval_plan_clause(contract_id, case_id, cm, doc, mut_rel, mut need)!
+		if p != '' && p !in read_preds {
+			read_preds << p.clone()
 		}
 	}
+	ok = true
 	return true, read_preds
 }
 
@@ -436,71 +639,73 @@ fn rel_error(pred string, operator string) IError {
 }
 
 fn check_rel(doc Any, act Any, rel map[string]Any, proj map[string]string, pred string) ! {
-	if eq_v := rel['eq'] {
-		if !values_equal(act, eq_v) {
-			return error('${pred}: mismatch on eq: got ${act.json_str()}, expected ${eq_v.json_str()}')
+	if eqv := rel['eq'] {
+		if !values_equal(act, eqv) {
+			a_s, e_s := jenc_any(act), jenc_any(eqv)
+			m := '${pred}: mismatch on eq: ${a_s} != ${e_s}'
+			fs(a_s)
+			fs(e_s)
+			return error(m)
 		}
 	}
 	if keys_guard(rel) {
-		fields := j_map(act) or {
-			return rel_error(pred, 'object key guard')
-		}
-		if allow := rel['allowed_keys'] {
-			list := j_arr(allow) or { return error('${pred}: invalid allowed_keys') }
-			for k, v in fields {
-				if Any(k) !in list && !(k in ['_frame', '_when_env'] && v is map[string]Any) {
-					return error('${pred}: "${k}" outside allowed_keys')
+		flds := j_map(act) or { return rel_error(pred, 'object key guard') }
+		if al := rel['allowed_keys'] {
+			ls := j_arr(al) or { return error('${pred}: bad allowed_keys') }
+			for k, v in flds {
+				if Any(k) !in ls && !(k in ['_frame', '_when_env'] && v is map[string]json2.Any) {
+					m := '${pred}: "${k}" outside allowed_keys'
+					fs(k)
+					return error(m)
 				}
+				fs(k)
 			}
 		}
-		if forbid := rel['forbid_keys'] {
-			root := act == doc
-			if key := j_str(forbid) {
-				if !scan_key(act, key, root, 0)! {
-					return rel_error(pred, 'drop-forbid-key mutant')
-				}
+		if fb := rel['forbid_keys'] {
+			rt := if dm := j_map(doc) {
+				unsafe { voidptr(flds.data) == voidptr(dm.data) }
 			} else {
-				list := j_arr(forbid) or { return error('${pred}: invalid forbid_keys') }
-				for item in list {
-					key := j_str(item) or { continue }
-					if scan_key(act, key, root, 0)! {
-						return error('${pred}: forbidden key "${key}"')
+				false
+			}
+			if k := j_str(fb) {
+				if !scan_key(act, k, rt, 0)! { return rel_error(pred, 'drop-forbid-key mutant') }
+			} else {
+				ls := j_arr(fb) or { return error('${pred}: bad forbid_keys') }
+				for it in ls {
+					if k := j_str(it) {
+						if scan_key(act, k, rt, 0)! {
+							return error('${pred}: forbidden key "${k}"')
+						}
 					}
 				}
 			}
 		}
 	}
 	for op in ['not_in', 'in'] {
-		value := rel[op] or { continue }
-		if list := j_arr(value) {
-			if (op == 'in') != list.any(values_equal(act, it)) || (op == 'not_in' && act is json2.Null) {
+		val := rel[op] or { continue }
+		if ls := j_arr(val) {
+			if (op == 'in') != ls.any(values_equal(act, it)) || (op == 'not_in' && act is json2.Null) {
 				return rel_error(pred, op)
 			}
-		} else if op == 'not_in' && (act is json2.Null || !values_equal(act, value)) {
+		} else if op == 'not_in' && (act is json2.Null || !values_equal(act, val)) {
 			return rel_error(pred, op)
 		}
 	}
-	is_seq_tuning := 'monotonic' in rel || 'step_max_delta' in rel || 'sum_total' in rel
-	abs_tol := as_finite_f64(at(rel, 'abs_tol')) or { 1e-9 }
-	tol := if abs_tol >= 0 { abs_tol } else { 1e-9 }
+	seq := 'monotonic' in rel || 'step_max_delta' in rel || 'sum_total' in rel
+	at_f := as_finite_f64(at(rel, 'abs_tol')) or { 1e-9 }
+	tol := if at_f >= 0 { at_f } else { 1e-9 }
 	for op in ['min', 'max'] {
-		bound := rel[op] or { continue }
-		if !is_seq_tuning {
-			check_numeric_bound(pred, op, act, bound, 1e-9)!
-		} else if items := j_arr(act) {
-			for item in items {
-				check_numeric_bound(pred, op, item, bound, tol)!
-			}
+		b := rel[op] or { continue }
+		if !seq {
+			check_numeric_bound(pred, op, act, b, 1e-9)!
+		} else if xs := j_arr(act) {
+			for x in xs { check_numeric_bound(pred, op, x, b, tol)! }
 		}
 	}
-	if ap_v := rel['approx'] {
-		af := require_number(act, pred, 'approx')!
-		apf := require_number(ap_v, pred, 'approx')!
-		if !has_tolerance(rel) {
-			return rel_error(pred, 'approx without tolerance')
-		}
-		ab := require_number(rel['abs_tol'] or { Any(0) }, pred, 'abs_tol')!
-		rt := require_number(rel['rel_tol'] or { Any(0) }, pred, 'rel_tol')!
+	if apv := rel['approx'] {
+		af, apf := require_number(act, pred, 'approx')!, require_number(apv, pred, 'approx')!
+		if !has_tolerance(rel) { return rel_error(pred, 'approx without tolerance') }
+		ab, rt := require_number(rel['abs_tol'] or { Any(0) }, pred, 'abs_tol')!, require_number(rel['rel_tol'] or { Any(0) }, pred, 'rel_tol')!
 		if ab < 0.0 || rt < 0.0 || math.abs(af - apf) > ab + rt * math.abs(apf) {
 			return rel_error(pred, 'approx')
 		}
@@ -508,48 +713,38 @@ fn check_rel(doc Any, act Any, rel map[string]Any, proj map[string]string, pred 
 	for op in ['balance_fields', 'sum_fields'] {
 		op_v := rel[op] or { continue }
 		af := require_number(act, pred, op)!
-		mut total := 0.0
-		mut mag := 0.0
-		groups := if op == 'sum_fields' {
-			[j_arr(op_v) or { return rel_error(pred, op) }]
+		mut tot, mut mag := 0.0, 0.0
+		g0, g1 := if op == 'sum_fields' {
+			j_arr(op_v) or { return rel_error(pred, op) }, []Any{}
 		} else {
-			balance := j_map(op_v) or { return rel_error(pred, op) }
-			[arr_field(balance, 'add'), arr_field(balance, 'sub')]
+			b := j_map(op_v) or { return rel_error(pred, op) }
+			arr_field(b, 'add'), arr_field(b, 'sub')
 		}
-		for sgn_idx, items in groups {
-			sgn := if sgn_idx == 0 { 1.0 } else { -1.0 }
-			for item in items {
-				s := j_str(item) or { continue }
-				peer := resolve_peer_target(doc, proj, s) or { return error('${pred}: missing ${op} "${s}"') }
-				pf := require_number(peer, pred, s)!
-				total += sgn * pf
+		for si in 0 .. 2 {
+			xs, sg := if si == 0 { g0, 1.0 } else { g1, -1.0 }
+			for it in xs {
+				s := j_str(it) or { continue }
+				p := resolve_peer_target(doc, proj, s) or { return error('${pred}: missing ${op} "${s}"') }
+				pf := require_number(p, pred, s)!
+				tot += sg * pf
 				mag += math.abs(pf)
 			}
 		}
-		ptol := if has_tolerance(rel) { rel_tolerance(rel, mag) } else { 1e-9 }
-		if math.abs(af - total) > ptol {
+		if math.abs(af - tot) > (if has_tolerance(rel) { rel_tolerance(rel, mag) } else { 1e-9 }) {
 			return rel_error(pred, op)
 		}
 	}
 	for op in ['min_len', 'max_len', 'non_empty'] {
-		value := rel[op] or { continue }
-		if op == 'non_empty' && value !is bool {
-			continue
-		}
-		length := len_of_actual(act) or { return rel_error(pred, op) }
+		v := rel[op] or { continue }
+		if op == 'non_empty' && v !is bool { continue }
+		n := len_of_actual(act) or { return rel_error(pred, op) }
 		ok := if op == 'non_empty' {
-			value.bool() == (length > 0)
+			v.bool() == (n > 0)
 		} else {
-			limit := require_number(value, pred, op)!
-			if op == 'min_len' {
-				f64(length) >= math.trunc(limit)
-			} else {
-				f64(length) <= math.trunc(limit)
-			}
+			l := math.trunc(require_number(v, pred, op)!)
+			if op == 'min_len' { f64(n) >= l } else { f64(n) <= l }
 		}
-		if !ok {
-			return rel_error(pred, op)
-		}
+		if !ok { return rel_error(pred, op) }
 	}
 	for sk in ['prefix', 'suffix'] {
 		if sub := j_str(at(rel, sk)) {
@@ -559,124 +754,125 @@ fn check_rel(doc Any, act Any, rel map[string]Any, proj map[string]string, pred 
 			}
 		}
 	}
-	if ct_v := rel['contains'] {
-		reqs := j_arr(ct_v) or { [ct_v] }
-		for needle in reqs {
-			ok := if arr := j_arr(act) {
-				arr.any(values_equal(it, needle))
-			} else if s := j_str(act) {
-				s.contains(j_str(needle) or { return rel_error(pred, 'contains') })
-			} else {
-				false
-			}
-			if !ok {
-				return rel_error(pred, 'contains')
-			}
+	if ctv := rel['contains'] {
+		if rs := j_arr(ctv) {
+			for nd in rs { check_contains_one(act, nd, pred)! }
+		} else {
+			check_contains_one(act, ctv, pred)!
 		}
 	}
 	for fk in ['eq_field', 'le_field', 'ge_field'] {
-		ref_s := j_str(at(rel, fk)) or { continue }
-		peer := resolve_peer_target(doc, proj, ref_s) or { return error('${pred}: missing ${fk} "${ref_s}"') }
+		rs := j_str(at(rel, fk)) or { continue }
+		p := resolve_peer_target(doc, proj, rs) or { return error('${pred}: missing ${fk} "${rs}"') }
 		if fk != 'eq_field' {
-			check_numeric_bound(pred, fk, act, peer, 1e-9)!
-		} else if !values_equal(act, peer) {
-			return error('${pred}: does not equal eq_field "${ref_s}"')
+			check_numeric_bound(pred, fk, act, p, 1e-9)!
+		} else if !values_equal(act, p) {
+			return error('${pred}: != eq_field "${rs}"')
 		}
 	}
 	for op in ['monotonic', 'step_max_delta'] {
 		arg := rel[op] or { continue }
-		arr := j_arr(act) or { return rel_error(pred, op) }
-		delta := if op == 'step_max_delta' { require_number(arg, pred, op)! } else { 0.0 }
-		if arr.len == 0 || (op == 'step_max_delta' && delta <= 0) {
-			return rel_error(pred, op)
-		}
-		mut prev := require_number(arr[0], pred, op)!
-		for i := 1; i < arr.len; i++ {
-			cur := require_number(arr[i], pred, op)!
+		ar := j_arr(act) or { return rel_error(pred, op) }
+		dl := if op == 'step_max_delta' { require_number(arg, pred, op)! } else { 0.0 }
+		if ar.len == 0 || (op == 'step_max_delta' && dl <= 0) { return rel_error(pred, op) }
+		mut pv := require_number(ar[0], pred, op)!
+		as_s := j_str(arg) or { '' }
+		for i := 1; i < ar.len; i++ {
+			cu := require_number(ar[i], pred, op)!
 			ok := if op == 'step_max_delta' {
-				math.abs(cur - prev) <= delta + tol
+				math.abs(cu - pv) <= dl + tol
 			} else {
-				match arg.str() {
-					'non_decreasing' { prev - tol <= cur }
-					'strictly_increasing' { prev + tol < cur }
-					'non_increasing' { prev + tol >= cur }
-					'strictly_decreasing' { prev - tol > cur }
+				match as_s {
+					'non_decreasing' { pv - tol <= cu }
+					'strictly_increasing' { pv + tol < cu }
+					'non_increasing' { pv + tol >= cu }
+					'strictly_decreasing' { pv - tol > cu }
 					else { false }
 				}
 			}
-			if !ok {
-				return error('${pred}: ${op} ${arg} violated at index ${i}')
-			}
-			prev = cur
+			if !ok { return error('${pred}: ${op} ${as_s} at ${i}') }
+			pv = cu
 		}
 	}
-	if st_v := rel['sum_total'] {
-		if is_relational_table(act) {
+	if stv := rel['sum_total'] {
+		if is_relational_table(act) { return rel_error(pred, 'sum_total') }
+		mut tot, mut cnt := 0.0, 0
+		if ar := j_arr(act) {
+			for it in ar {
+				tot += require_number(it, pred, 'sum_total')!
+				cnt++
+			}
+		} else if m := j_map(act) {
+			for _, it in m {
+				tot += require_number(it, pred, 'sum_total')!
+				cnt++
+			}
+		} else {
 			return rel_error(pred, 'sum_total')
 		}
-		vals := j_arr(act) or {
-			m := j_map(act) or { return rel_error(pred, 'sum_total') }
-			m.values()
-		}
-		if vals.len == 0 {
-			return rel_error(pred, 'sum_total')
-		}
-		mut total := 0.0
-		for it in vals {
-			total += require_number(it, pred, 'sum_total')!
-		}
-		stm := j_map(st_v) or {
-			{
-				'eq': st_v
+		if cnt == 0 { return rel_error(pred, 'sum_total') }
+		if sm := j_map(stv) {
+			for op in ['eq', 'min', 'max'] {
+				lm := sm[op] or { continue }
+				if !within(op, tot, require_number(lm, pred, 'sum_total')!, tol) {
+					return rel_error(pred, 'sum_total.${op}')
+				}
 			}
-		}
-		for op in ['eq', 'min', 'max'] {
-			limit := stm[op] or { continue }
-			if !within(op, total, require_number(limit, pred, 'sum_total')!, tol) {
-				return rel_error(pred, 'sum_total.${op}')
-			}
+		} else if !within('eq', tot, require_number(stv, pred, 'sum_total')!, tol) {
+			return rel_error(pred, 'sum_total.eq')
 		}
 	}
 }
 
-fn is_write_resource_allowed(res string, allowed []Any) bool {
-	base := res.all_before('#')
-	return allowed.any(it is string && (it == res || it == base
-		|| (res == base && it.str().all_before('#') == res)))
+fn check_contains_one(act Any, nd Any, pred string) ! {
+	ok := if ar := j_arr(act) {
+		ar.any(values_equal(it, nd))
+	} else if s := j_str(act) {
+		s.contains(j_str(nd) or { return rel_error(pred, 'contains') })
+	} else {
+		false
+	}
+	if !ok { return rel_error(pred, 'contains') }
 }
 
-fn forbidden_writes_of(view map[string]Any, case_id string) []string {
-	allowed := j_arr(at(plan_case(view, case_id), 'writes')) or { return []string{} }
-	return arr_field(map_field(view, 'scope'), 'writes')
-		.filter(it is string && !is_write_resource_allowed(it.str(), allowed)).map(it.str())
+fn base_resource(r string) string {
+	i := r.index_u8(`#`)
+	return if i >= 0 { unsafe { r.substr_unsafe(0, i) } } else { r }
+}
+
+fn is_write_resource_allowed(r string, al []Any) bool {
+	b := base_resource(r)
+	for it in al {
+		if s := j_str(it) {
+			if s == r || s == b || (r == b && base_resource(s) == r) { return true }
+		}
+	}
+	return false
+}
+
+fn forbidden_writes_of(v map[string]Any, cid string) []string {
+	al := j_arr(at(plan_case(v, cid), 'writes')) or { return []string{} }
+	sw := arr_field(map_field(v, 'scope'), 'writes')
+	mut out := []string{cap: sw.len}
+	for it in sw {
+		if s := j_str(it) {
+			if !is_write_resource_allowed(s, al) { out << s.clone() }
+		}
+	}
+	return out
 }
 
 fn verify_single_frame_obs(pfx string, res string, obs Any, is_ambient bool) ! {
-	missing := '${pfx}: frame observation for "${res}" requires counts or snapshots'
 	m := j_map(obs) or {
-		if as_finite_f64(obs) == none {
-			return error(missing)
+		n := as_finite_f64(obs) or {
+			return error('${pfx}: frame observation for "${res}" requires counts or snapshots')
 		}
-		{
-			'writes': obs
-		}
+		return verify_frame_count(pfx, res, 'writes', obs, n, is_ambient)
 	}
 	mut checked := false
 	for wk in write_metrics {
 		wv := m[wk] or { continue }
-		n := frame_count(wv)
-		if n < 0 || n != math.trunc(n) {
-			return error('${pfx}: invalid frame ${wk} for "${res}"')
-		}
-		if n > 0 {
-			label := if is_ambient {
-				'undeclared write on perimeter resource'
-			} else {
-				'frame violation on resource'
-			}
-			count := if a := j_arr(wv) { a.len.str() } else { n.str() }
-			return error('${pfx}: ${label} "${res}": expected 0 writes, observed ${count}')
-		}
+		verify_frame_count(pfx, res, wk, wv, frame_count(wv), is_ambient)!
 		checked = true
 	}
 	if 'before' in m && 'after' in m {
@@ -691,7 +887,24 @@ fn verify_single_frame_obs(pfx string, res string, obs Any, is_ambient bool) ! {
 		return
 	}
 	if !checked {
-		return error(missing)
+		return error('${pfx}: frame observation for "${res}" requires counts or snapshots')
+	}
+}
+
+fn verify_frame_count(pfx string, res string, wk string, wv Any, n f64, is_ambient bool) ! {
+	if n < 0 || n != math.trunc(n) {
+		return error('${pfx}: invalid frame ${wk} for "${res}"')
+	}
+	if n > 0 {
+		lbl := if is_ambient {
+			'undeclared write on perimeter resource'
+		} else {
+			'frame violation on resource'
+		}
+		cnt := if a := j_arr(wv) { a.len.str() } else { n.str() }
+		msg := '${pfx}: ${lbl} "${res}": expected 0 writes, observed ${cnt}'
+		fs(cnt)
+		return error(msg)
 	}
 }
 

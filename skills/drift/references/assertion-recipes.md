@@ -29,3 +29,12 @@ schema and projections reached by the contract, including peer references.
 Changing an inherited case or invariant is different; it can change what
 existing contracts require. Use a new profile for a different domain, not
 for one more measured field.
+
+## Schema & card limits
+
+- `[invariants]` accepts only predicates declared in the resolved
+  `[schema.then]` of the contract's profile or `[use.vocabulary]` (`DR-E101`).
+- Keep decision card prose within `DR-E209`: `ask <= 120` characters and
+  `does <= 100` characters.
+- Check inherited profile `[requires]` constraints (including `scope.writes`
+  rules) before handing off to review (`DR-E406`).

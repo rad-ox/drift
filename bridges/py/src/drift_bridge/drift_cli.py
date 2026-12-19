@@ -303,7 +303,8 @@ def run_drift_cli_runner(argv, resolve_selected_files):
                 p = ln.strip()
                 if p and not p.startswith('.drift-work/') and p not in seen_c: seen_c.add(p); changed_paths.append(p)
         except Exception: pass
-    res_dir, ev_dir = run_root / 'resolved', run_root / 'events'
+    res_dir = run_root / 'resolved'
+    ev_dir = run_root / 'events' if has_run else Path(_pm.v2_session_events_dir(work_root / 'events', area, os.environ))
     res_dir.mkdir(parents=True, exist_ok=True); ev_dir.mkdir(parents=True, exist_ok=True)
     ids, tomls, rel_srcs, id_set, toml_set = [], [], [], set(), set()
     for t in targets:
@@ -450,7 +451,7 @@ def run_drift_cli_runner(argv, resolve_selected_files):
         return test_rc
     base_args = (['--base', base_ref] + ([x for cp in changed_paths for x in ('--changed', cp)] if changed_paths else ['--changed-none'])) if base_ref else []
     mut_args = ['--mutants', str(mut_f), '--mutation-events', str(mut_ev)] if need_mut and mut_f.is_file() else []
-    cmd = [cli, mode, *([str(c_dir)] if all_gate else tomls), *sd_args, '--events', str(ev_dir), *base_args, *mut_args] + (['--json'] if json_out else [])
+    cmd = [cli, mode, *([str(c_dir)] if all_gate else tomls), *sd_args, '--events', str(ev_dir if has_run else work_root / 'events'), *base_args, *mut_args] + (['--json'] if json_out else [])
     g_rc = subprocess.run(cmd, cwd=str(area), check=False).returncode
     return g_rc if g_rc != 0 else test_rc
 

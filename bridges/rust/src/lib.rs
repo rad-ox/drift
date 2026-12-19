@@ -9,11 +9,11 @@ mod mutants;
 pub mod probes;
 
 use checks::{
-    check_relational_leaf, escape_pointer, is_relational_table, normalize_pointer, resolve_pointer,
-    unescape_pointer, values_equal, write_pointer,
+    check_relational_leaf, desugar_03_rel, escape_pointer, is_relational_table, normalize_pointer,
+    peer_pointer, resolve_bare_pointer, resolve_pointer, unescape_pointer, values_equal,
 };
 use context::*;
-use json::{hash_fixture_bytes, parse_json, sha256_hex, JsonValue};
+use json::{hash_fixture_bytes, parse_json, sha256_hex, JsonValue as J, JsonValue};
 use mutants::*;
 use std::{
     any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, env,
@@ -21,8 +21,8 @@ use std::{
     path::Path, process::{self, Command}, sync::{Mutex, OnceLock},
 };
 
-pub const ADAPTER_ID: &str = "drift_rust@0.16.2";
-pub const BRIDGE_VERSION: &str = "0.16.2";
+pub const ADAPTER_ID: &str = "drift_rust@0.17.0";
+pub const BRIDGE_VERSION: &str = "0.17.0";
 
 const ENV_KEYS: &[&str] = &[
     "adapter",
@@ -104,45 +104,89 @@ pub struct DriftContext {
 }
 
 impl DriftContext {
-    pub(crate) fn new(opts: &RunOptions, canon: String, view: BTreeMap<String, JsonValue>, in_mutation: bool) -> Self {
+    pub(crate) fn new(o: &RunOptions, canon: String, view: JMap, in_mutation: bool) -> Self {
+        let (read_keys, inputs, accessed_view, when_reads, observations, obs_frames) = Default::default();
         Self {
-            contract_id: opts.contract.clone(),
-            test_id: opts.test.clone(),
-            canonical_test: canon,
-            cases: opts.cases.clone(),
-            level: if opts.level.is_empty() { "unit".into() } else { opts.level.clone() },
-            view,
-            read_keys: BTreeMap::new(),
-            inputs: BTreeMap::new(),
-            self_stubbed: false,
-            in_mutation,
-            resolved_dir: opts.resolved_dir.clone(),
-            accessed_view: Cell::new(false),
-            when_reads: RefCell::new(BTreeMap::new()),
-            observations: BTreeMap::new(),
-            obs_frames: BTreeMap::new(),
-            mutant_rel: None,
+            contract_id: o.contract.clone(), test_id: o.test.clone(), canonical_test: canon,
+            cases: o.cases.clone(), level: if o.level.is_empty() { "unit".into() } else { o.level.clone() },
+            view, read_keys, inputs, self_stubbed: false, in_mutation,
+            resolved_dir: o.resolved_dir.clone(), accessed_view, when_reads, observations, obs_frames, mutant_rel: None,
         }
     }
 }
 
-fn sanitize_obs_value(v: &JsonValue, d: usize, root: bool) -> Option<JsonValue> {
-    if d > 6 { return None; }
+type ObsNeed = BTreeMap<String, bool>;
+type JMap = BTreeMap<String, J>;
+
+pub(crate) fn add_obs_path(need: &mut ObsNeed, doc: &J, ptr: &str, bare: bool) {
+    let mut p = if bare { ptr.into() } else { normalize_pointer(ptr) };
+    if resolve_bare_pointer(doc, &p).is_none() { return; }
+    need.insert(p.clone(), true);
+    while let Some(i) = p.rfind('/') {
+        p.truncate(i);
+        if need.contains_key(&p) { break; }
+        need.insert(p.clone(), false);
+    }
+}
+
+fn add_obs_peers(need: &mut ObsNeed, doc: &J, proj: &BTreeMap<String, String>, v: &J, bare: bool) {
     match v {
-        JsonValue::Null | JsonValue::Bool(_) => Some(v.clone()),
-        JsonValue::Number(n) if n.is_finite() => Some(JsonValue::Number(*n)),
-        JsonValue::Str(s) if s.chars().count() <= 1024 => Some(JsonValue::Str(s.clone())),
-        JsonValue::Array(a) if a.len() <= 64 => a.iter().map(|x| sanitize_obs_value(x, d + 1, false)).collect::<Option<Vec<_>>>().map(JsonValue::Array),
-        JsonValue::Object(m) if m.len() <= 64 => {
+        J::Str(s) if !s.starts_with("when.") => if let Some(p) = peer_pointer(proj, s) { add_obs_path(need, doc, &p, bare); },
+        J::Array(a) => for x in a { add_obs_peers(need, doc, proj, x, bare); },
+        J::Object(m) => for k in ["add", "sub"] { if let Some(x) = m.get(k) { add_obs_peers(need, doc, proj, x, bare); } }
+        _ => {}
+    }
+}
+
+pub(crate) fn obs_clause_paths(need: &mut ObsNeed, doc: &J, proj: &BTreeMap<String, String>, ptr: &str, rel: Option<&JMap>, rk: bool, bare: bool) {
+    if need.is_empty() || need.get("") == Some(&true) { return; }
+    let miss = if bare { resolve_bare_pointer(doc, ptr) } else { resolve_pointer(doc, ptr) }.is_none();
+    if rk && miss { need.insert(String::new(), true); } else { add_obs_path(need, doc, ptr, bare); }
+    if let Some(rm) = rel {
+        for k in ["eq_field", "le_field", "ge_field", "sum_fields", "balance_fields"] {
+            if let Some(v) = rm.get(k) { add_obs_peers(need, doc, proj, v, bare); }
+        }
+    }
+}
+
+pub(crate) fn sanitize_obs_value(v: &J, d: usize, need: &ObsNeed, path: &str, full: bool) -> Result<J, &'static str> {
+    if d > 16 { return Err("depth >16"); }
+    let all = full || need.get(path) == Some(&true);
+    match v {
+        J::Null | J::Bool(_) => Ok(v.clone()),
+        J::Number(n) if n.is_finite() => Ok(J::Number(*n)),
+        J::Number(_) => Err("non-finite number"),
+        J::Str(s) if s.chars().count() <= 1024 => Ok(J::Str(s.clone())),
+        J::Str(_) => Err("string >1024 chars"),
+        J::Array(a) => {
+            let mut o = Vec::with_capacity(a.len().min(64));
+            for (i, x) in a.iter().enumerate() {
+                let c = if all { String::new() } else { format!("{path}/{i}") };
+                if !all && !need.contains_key(&c) { continue; }
+                if i >= 64 { return Err("array >64"); }
+                while o.len() < i { o.push(J::Null); }
+                o.push(sanitize_obs_value(x, d + 1, need, &c, all)?);
+            }
+            Ok(J::Array(o))
+        }
+        J::Object(m) => {
             let mut o = BTreeMap::new();
             for (k, val) in m {
-                if root && (k == "_when_env" || k == "_frame") { continue; }
-                let ek = if k.starts_with('$') { format!("${}", k) } else { k.clone() };
-                o.insert(ek, sanitize_obs_value(val, d + 1, false)?);
+                if d == 0 && (k == "_when_env" || k == "_frame") { continue; }
+                let c = if all { String::new() } else { format!("{path}/{}", escape_pointer(k)) };
+                if !all && !need.contains_key(&c) { continue; }
+                if o.len() == 64 { return Err("object >64"); }
+                o.insert(if k.starts_with('$') { format!("${k}") } else { k.clone() }, sanitize_obs_value(val, d + 1, need, &c, all)?);
             }
-            Some(JsonValue::Object(o))
+            Ok(J::Object(o))
         }
-        _ => None,
+    }
+}
+
+fn warn_obs_omitted(cid: &str, tag: &str, detail: &str) {
+    static WARNED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+    if WARNED.lock().is_ok_and(|mut s| s.insert((cid.into(), tag.into()))) {
+        let _ = writeln!(std::io::stderr(), "drift: obs {detail} omitted ({cid})");
     }
 }
 
@@ -150,37 +194,6 @@ pub(crate) fn herr(m: impl Into<String>) -> TestError { TestError::Harness(m.int
 pub(crate) fn aerr(m: impl Into<String>) -> TestError { TestError::Assertion(m.into()) }
 pub(crate) fn ctx_err<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> TestError + '_ {
     move |e| herr(format!("{ctx}: {e}"))
-}
-
-fn ptr_hits_array(root: &JsonValue, ptr: &str) -> bool {
-    let norm = normalize_pointer(ptr);
-    let Some(rest) = norm.strip_prefix('/') else { return false; };
-    let mut cur = root;
-    for raw_seg in rest.split('/') {
-        match cur {
-            JsonValue::Object(m) => match m.get(&unescape_pointer(raw_seg)) { Some(n) => cur = n, None => return false },
-            JsonValue::Array(_) => return true,
-            _ => return false,
-        }
-    }
-    false
-}
-
-fn project_obs_doc(doc: &JsonValue, then_map: &BTreeMap<String, JsonValue>, proj_then: &BTreeMap<String, String>) -> JsonValue {
-    let needs_root = then_map.iter().any(|(p, e)| {
-        !proj_then.contains_key(p)
-            && e.as_object().is_some_and(|m| m.contains_key("allowed_keys") || m.contains_key("forbid_keys") || m.contains_key("keys"))
-            && doc.as_object().and_then(|o| o.get(p)).and_then(|v| v.as_object()).is_none()
-    });
-    if needs_root { return doc.clone(); }
-    let mut out = BTreeMap::new();
-    let ptrs = then_map.keys().map(|p| proj_then.get(p).cloned().unwrap_or_else(|| format!("/{}", escape_pointer(p))))
-        .chain(proj_then.iter().filter(|(k, _)| !then_map.contains_key(*k)).map(|(_, v)| v.clone()));
-    for ptr in ptrs {
-        if ptr_hits_array(doc, &ptr) { return doc.clone(); }
-        if let Some(v) = resolve_pointer(doc, &ptr) { write_pointer(&mut out, &ptr, v.clone()); }
-    }
-    JsonValue::Object(out)
 }
 
 pub use probes::{
@@ -212,102 +225,96 @@ impl DriftContext {
         self.observations.remove(case_id);
         let (when_map, then_map) = {
             let cm = self.case_map(case_id)?;
-            let wm = cm.get("when").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-            let tm = cm
-                .get("then")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .ok_or_else(|| {
-                    TestError::assertion(format!("case '{case_id}' has no then table"))
-                })?;
+            let wm = cm.get("when").and_then(J::as_object).cloned().unwrap_or_default();
+            let tm = cm.get("then").and_then(J::as_object).cloned()
+                .ok_or_else(|| aerr(format!("case '{case_id}' has no then table")))?;
             (wm, tm)
         };
-        let mut doc = parse_json(payload_json)
-            .map_err(|e| TestError::assertion(format!("payload is not valid JSON: {}", e)))?;
-        if let JsonValue::Object(ref mut obj) = doc {
+        let mut doc = parse_json(payload_json).map_err(|e| aerr(format!("payload is not valid JSON: {e}")))?;
+        if let J::Object(ref mut obj) = doc {
             if !obj.contains_key("when") && !obj.contains_key("before") {
                 let mut w_env = BTreeMap::new();
                 for (wk, wv) in &when_map {
                     if let Some(wm) = wv.as_object() {
                         if let Some(eq_v) = wm.get("eq") {
-                            if !wm.contains_key("peer") && !wm.contains_key("eq_field") {
-                                w_env.insert(wk.clone(), eq_v.clone());
-                            }
+                            if !wm.contains_key("peer") && !wm.contains_key("eq_field") { w_env.insert(wk.clone(), eq_v.clone()); }
                         }
-                    } else {
-                        w_env.insert(wk.clone(), wv.clone());
-                    }
+                    } else { w_env.insert(wk.clone(), wv.clone()); }
                 }
-                obj.insert("_when_env".to_string(), JsonValue::Object(w_env));
+                obj.insert("_when_env".into(), J::Object(w_env));
             }
         }
-        let is_ui_obs = doc.as_object().and_then(|o| o.get("schema")).and_then(|v| v.as_str()) == Some("drift.ui-observation/1");
+        let (mut is_ui_obs, mut adapter_caps) = (false, None);
         if let Some(obj) = doc.as_object() {
-            let sf = obj.get("surface_found").or_else(|| obj.get("surfaceFound")).and_then(|v| v.as_bool());
+            is_ui_obs = obj.get("schema").and_then(J::as_str) == Some("drift.ui-observation/1");
+            let sf = obj.get("surface_found").or_else(|| obj.get("surfaceFound")).and_then(J::as_bool);
             if sf == Some(false) || (is_ui_obs && sf != Some(true)) {
-                return Err(TestError::assertion(format!("{}.{case_id}: surface.missing", self.contract_id)));
+                return Err(aerr(format!("{}.{case_id}: surface.missing", self.contract_id)));
             }
-            let sto = obj.get("collector").and_then(|c| c.as_object()).and_then(|c| c.get("settle_timed_out")).and_then(|v| v.as_bool()) == Some(true)
-                || obj.get("evidence").and_then(|e| e.as_object()).and_then(|e| e.get("unverifiable_reasons")).and_then(|r| r.as_array()).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("ui.settle_timeout")));
-            if sto { return Err(TestError::assertion(format!("{}.{case_id}: ui.settle_timeout", self.contract_id))); }
+            let sto = obj.get("collector").and_then(J::as_object).and_then(|c| c.get("settle_timed_out")).and_then(J::as_bool) == Some(true)
+                || obj.get("evidence").and_then(J::as_object).and_then(|e| e.get("unverifiable_reasons")).and_then(J::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("ui.settle_timeout")));
+            if sto { return Err(aerr(format!("{}.{case_id}: ui.settle_timeout", self.contract_id))); }
+            adapter_caps = obj.get("adapter").and_then(J::as_object).and_then(|a| a.get("capabilities")).and_then(J::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>());
         }
-        let adapter_caps: Option<Vec<String>> = doc.as_object().and_then(|o| o.get("adapter")).and_then(|a| a.as_object()).and_then(|a| a.get("capabilities")).and_then(|c| c.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
         let proj_then = extract_then_projections(&self.view);
+        let mut need = ObsNeed::new();
+        let track_obs = !self.in_mutation && !self.self_stubbed && !is_ui_obs && !then_map.is_empty()
+            && self.view.get("drift").and_then(J::as_str) == Some("0.3");
+        if track_obs { need.insert(String::new(), false); }
         let mut used_plan = false;
         let case_mrel = self.mutant_rel.as_ref().filter(|(mc, _)| mc == case_id).map(|(_, mr)| mr);
         if (!self.in_mutation || self.mutant_rel.as_ref().is_some_and(|(mc, _)| mc != case_id || case_mrel.is_some())) && !is_ui_obs {
             if let Some(pc) = checks::load_contract_plan_case(&self.contract_id, &self.resolved_dir, &self.view, case_id) {
-                let (ok, preds) = checks::eval_compiled_plan_case_impl(&self.contract_id, case_id, &pc, &doc, adapter_caps.as_deref(), case_mrel).map_err(TestError::assertion)?;
+                let (ok, preds) = checks::eval_compiled_plan_case_impl(
+                    &self.contract_id, case_id, &pc, &doc, adapter_caps.as_deref(), case_mrel,
+                    track_obs.then_some(&mut need),
+                ).map_err(aerr)?;
                 if ok { for p in preds { self.mark_read(case_id, &p); } used_plan = true; }
             }
         }
         if !used_plan {
-        for (pred, expected) in &then_map {
-            let lowered;
-            let expected = if let Some(raw) = expected.as_object().filter(|_| is_relational_table(expected)) {
-                lowered = JsonValue::Object(checks::normalize_constraint_03(raw, Some(&self.view), pred).map_err(TestError::assertion)?);
-                &lowered
-            } else { expected };
-            self.mark_read(case_id, pred);
-            let default_ptr = format!("/{}", escape_pointer(pred));
-            let ptr = proj_then.get(pred).unwrap_or(&default_ptr);
-            if let Some(ref caps) = adapter_caps {
-                if let Some(rc) = required_ui_capability_for(pred, ptr) {
-                    if !caps.iter().any(|c| c == rc) {
-                        return Err(TestError::assertion(format!("{}.{case_id}: ui.capability_unverifiable:{rc} for then.{pred}", self.contract_id)));
+            let is_kg = |m: &JMap| m.contains_key("allowed_keys") || m.contains_key("forbid_keys");
+            for (pred, expected) in &then_map {
+                let lowered;
+                let expected = if let Some(raw) = expected.as_object().filter(|_| is_relational_table(expected)) {
+                    lowered = J::Object(checks::normalize_constraint_03(raw, Some(&self.view), pred).map_err(aerr)?);
+                    &lowered
+                } else { expected };
+                self.mark_read(case_id, pred);
+                let dp = format!("/{}", escape_pointer(pred));
+                let ptr = proj_then.get(pred).unwrap_or(&dp);
+                if let Some(rc) = adapter_caps.as_ref().and_then(|cs| required_ui_capability_for(pred, ptr).filter(|r| !cs.iter().any(|c| c == r))) {
+                    return Err(aerr(format!("{}.{case_id}: ui.capability_unverifiable:{rc} for then.{pred}", self.contract_id)));
+                }
+                let rel = expected.as_object().filter(|_| is_relational_table(expected));
+                let rk = rel.is_some_and(is_kg) && !proj_then.contains_key(pred);
+                let actual = if rk {
+                    doc.as_object().and_then(|o| o.get(pred)).unwrap_or(&doc)
+                } else {
+                    resolve_pointer(&doc, ptr).ok_or_else(|| aerr(format!("missing pointer '{ptr}' for predicate '{pred}'")))?
+                };
+                if !rk && is_ui_obs && !matches!(expected, J::Null) && matches!(actual, J::Null) {
+                    return Err(aerr(format!("{}.{case_id}: unverifiable then.{pred}: unmeasured value at \"{ptr}\"", self.contract_id)));
+                }
+                if let Some(rm) = rel {
+                    check_relational_leaf(&doc, actual, rm, &proj_then, pred).map_err(aerr)?;
+                } else if !values_equal(actual, expected) {
+                    return Err(aerr(format!("mismatch on '{pred}' ({ptr}): got {}, expected {}", actual.to_json_string(), expected.to_json_string())));
+                }
+                obs_clause_paths(&mut need, &doc, &proj_then, ptr, rel, rk, false);
+            }
+            if track_obs {
+                if let Some(invs) = self.view.get("invariants").and_then(J::as_object) {
+                    for (pred, raw) in invs {
+                        let rel = raw.as_object().map(desugar_03_rel);
+                        let dp = format!("/{}", escape_pointer(pred));
+                        let ptr = proj_then.get(pred).unwrap_or(&dp);
+                        let rk = rel.as_ref().is_some_and(is_kg) && !proj_then.contains_key(pred);
+                        obs_clause_paths(&mut need, &doc, &proj_then, ptr, rel.as_ref(), rk, false);
                     }
                 }
             }
-            if is_relational_table(expected) && expected.as_object().is_some_and(|m| m.contains_key("allowed_keys") || m.contains_key("forbid_keys")) && !proj_then.contains_key(pred) {
-                let target = doc.as_object().and_then(|o| o.get(pred)).unwrap_or(&doc);
-                let rm = expected.as_object().ok_or_else(|| TestError::harness(format!("invalid relational table on '{}'", pred)))?;
-                check_relational_leaf(&doc, target, rm, &proj_then, pred).map_err(TestError::assertion)?;
-                continue;
-            }
-            let actual = resolve_pointer(&doc, ptr).ok_or_else(|| TestError::assertion(format!("missing pointer '{}' for predicate '{}'", ptr, pred)))?;
-            if is_ui_obs && !matches!(expected, JsonValue::Null) && matches!(actual, JsonValue::Null) {
-                return Err(TestError::assertion(format!(
-                    "{}.{case_id}: unverifiable then.{pred}: unmeasured value at \"{ptr}\"",
-                    self.contract_id
-                )));
-            }
-            if is_relational_table(expected) {
-                let rel_map = expected.as_object().ok_or_else(|| {
-                    TestError::harness(format!("invalid relational table on '{}'", pred))
-                })?;
-                check_relational_leaf(&doc, actual, rel_map, &proj_then, pred)
-                    .map_err(TestError::assertion)?;
-            } else if !values_equal(actual, expected) {
-                return Err(TestError::assertion(format!(
-                    "mismatch on '{}' ({}): got {}, expected {}",
-                    pred,
-                    ptr,
-                    actual.to_json_string(),
-                    expected.to_json_string()
-                )));
-            }
-        }
         }
         if let Some(fr_obj) = doc.as_object().and_then(|m| m.get("_frame")) {
             if let Some(fmap) = fr_obj.as_object() {
@@ -315,44 +322,35 @@ impl DriftContext {
                 self.check_frame_with_mode(case_id, &fr_obj.to_json_string(), strict)?;
             }
         }
-        if !self.in_mutation
-            && !self.self_stubbed
-            && !is_ui_obs
-            && self.view.get("drift").and_then(|v| v.as_str()) == Some("0.3")
-        {
-            let proj_doc = project_obs_doc(&doc, &then_map, &proj_then);
-            if let Some(clean) = sanitize_obs_value(&proj_doc, 0, true) {
-                static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-                let n = clean.to_json_string().len();
-                if n <= 4096 {
-                    self.observations.insert(case_id.to_string(), clean);
-                } else if WARNED.lock().is_ok_and(|mut seen| seen.insert(case_id.into())) {
-                    let _ = writeln!(std::io::stderr(), "drift: obs >4096B ({n}B) omitted ({case_id})");
+        if track_obs && need.values().any(|&v| v) {
+            match sanitize_obs_value(&doc, 0, &need, "", false) {
+                Ok(clean) => {
+                    let n = clean.to_json_string().len();
+                    if n <= 4096 {
+                        self.observations.insert(case_id.into(), clean);
+                        return Ok(());
+                    }
+                    warn_obs_omitted(case_id, "size", &format!(">4096B ({n}B)"));
                 }
+                Err(r) => warn_obs_omitted(case_id, r, r),
+            }
+            if matches!(env_trim("DRIFT_STRICT_OBS").as_str(), "1" | "true") {
+                return Err(aerr(format!("bridge.observation_too_large:{}.{case_id}", self.contract_id)));
             }
         }
         Ok(())
     }
 }
 
-pub fn run_drift_case<F>(opts: RunOptions, cb: F) -> Result<String, TestError>
-where
-    F: Fn(&mut DriftContext) -> Result<(), TestError>,
-{
+pub fn run_drift_case<F: Fn(&mut DriftContext) -> Result<(), TestError>>(opts: RunOptions, cb: F) -> Result<String, TestError> {
     run_drift_case_with_fixture(opts, || Ok(()), |ctx, ()| cb(ctx))
 }
 
-pub fn run_drift_case_with_fixture<T, S, F>(
-    opts: RunOptions,
-    setup: S,
-    cb: F,
-) -> Result<String, TestError>
-where
-    S: Fn() -> Result<T, TestError>,
-    F: Fn(&mut DriftContext, T) -> Result<(), TestError>,
-{
+pub fn run_drift_case_with_fixture<T, S: Fn() -> Result<T, TestError>, F: Fn(&mut DriftContext, T) -> Result<(), TestError>>(
+    opts: RunOptions, setup: S, cb: F,
+) -> Result<String, TestError> {
     if opts.contract.trim().is_empty() || opts.cases.is_empty() {
-        return Err(TestError::harness("contract and cases are required"));
+        return Err(herr("contract and cases are required"));
     }
     let (cls, mth, canon_test) = canonical_test_id(&opts.test)?;
     let base_view = load_contract_view(&opts.contract, &opts.resolved_dir)?;
@@ -375,26 +373,33 @@ where
         }
         return match execute_callback_with_fixture(&mut mut_ctx, &setup, &cb) {
             Ok(()) => { write_single_mutant_outcome(&single_mid, "survived", ""); Ok("survived".into()) }
-            Err(TestError::Assertion(msg)) => { write_single_mutant_outcome(&single_mid, "killed", &msg); Err(TestError::Assertion(msg)) }
+            Err(TestError::Assertion(msg)) => { write_single_mutant_outcome(&single_mid, "killed", &msg); Err(aerr(msg)) }
             Err(TestError::Harness(msg)) => abort(&msg),
         };
     }
 
-    let digest = base_view.get("digest").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let ev_raw = if !opts.events_dir.trim().is_empty() { opts.events_dir.trim().to_string() } else { env_trim("DRIFT_EVENTS") };
+    let digest = base_view.get("digest").and_then(J::as_str).unwrap_or_default().to_string();
+    let ev_raw = if !opts.events_dir.trim().is_empty() { opts.events_dir.trim().into() } else { env_trim("DRIFT_EVENTS") };
     let ev_dir = if !ev_raw.is_empty() {
         ev_raw
-    } else if opts.resolved_dir.trim().is_empty() && env_trim("DRIFT_RESOLVED").is_empty() {
-        env::current_dir().ok()
-            .map(|cwd| probes::resolve_state_root(&cwd)).transpose()?.flatten()
-            .map(|sd| {
-                let d1 = sd.join(".drift/events");
-                if d1.is_dir() { d1 } else { sd.join(".drift-work/events") }.to_string_lossy().into_owned()
-            }).unwrap_or_default()
-    } else { String::new() };
+    } else {
+        let er = env_trim("DRIFT_EVENTS_ROOT");
+        let cwd = env::current_dir().ok();
+        let base = if !er.is_empty() {
+            Some(std::path::PathBuf::from(er))
+        } else if opts.resolved_dir.trim().is_empty() && env_trim("DRIFT_RESOLVED").is_empty() {
+            cwd.as_deref().map(probes::resolve_state_root).transpose()?.flatten()
+                .map(|sd| { let d1 = sd.join(".drift/events"); if d1.is_dir() { d1 } else { sd.join(".drift-work/events") } })
+        } else { None };
+        base.map(|b| {
+            let sr = env_trim("DRIFT_SOURCE_ROOT");
+            let wt = if !sr.is_empty() { std::path::PathBuf::from(sr) } else { cwd.unwrap_or_else(|| std::path::PathBuf::from(".")) };
+            probes::v2_session_events_dir(&b, &wt)
+        }).unwrap_or_default()
+    };
 
     if opts.strict_when && opts.allow_unread_when {
-        return Err(TestError::harness("strict_when and allow_unread_when cannot both be true"));
+        return Err(herr("strict_when and allow_unread_when cannot both be true"));
     }
     let mut ctx = DriftContext::new(&opts, canon_test.clone(), base_view.clone(), false);
 
@@ -404,37 +409,37 @@ where
         for cid in &ctx.cases {
             if let Ok(u) = ctx.unread_when(cid) {
                 if !u.is_empty() {
-                    let ks = u.iter().map(|k| format!("when.{}", k)).collect::<Vec<_>>().join(", ");
-                    res = Err(TestError::assertion(format!("{}.{}: unread {}", opts.contract, cid, ks)));
+                    let ks = u.iter().map(|k| format!("when.{k}")).collect::<Vec<_>>().join(", ");
+                    res = Err(aerr(format!("{}.{cid}: unread {ks}", opts.contract)));
                     break;
                 }
             }
         }
     }
-    if let Err(TestError::Harness(msg)) = &res { return Err(TestError::Harness(msg.clone())); }
+    if let Err(TestError::Harness(msg)) = &res { return Err(herr(msg.clone())); }
     let outcome = if res.is_ok() { "passed" } else { "failed" };
     if res.is_ok() { run_mutants(&opts, &base_view, &cls, &canon_test, &mth, &setup, &cb)?; }
 
     if !ev_dir.is_empty() {
-        let jstr = |s: &str| JsonValue::Str(s.into());
-        let jarr = |xs: &[String]| JsonValue::Array(xs.iter().map(|s| jstr(s)).collect());
+        let jstr = |s: &str| J::Str(s.into());
+        let jarr = |xs: &[String]| J::Array(xs.iter().map(|s| jstr(s)).collect());
         let mut ev = BTreeMap::from([
             ("cases".into(), jarr(&opts.cases)), ("contract".into(), jstr(&opts.contract)),
             ("level".into(), jstr(&ctx.level)), ("outcome".into(), jstr(outcome)),
             ("test".into(), jstr(&opts.test)),
         ]);
-        if !digest.is_empty() { ev.insert("digest".into(), JsonValue::Str(digest)); }
+        if !digest.is_empty() { ev.insert("digest".into(), J::Str(digest)); }
         let read_list = if outcome == "passed" { ctx.fully_read_cases() } else { Vec::new() };
         if !read_list.is_empty() { ev.insert("read".into(), jarr(&read_list)); }
-        if base_view.get("drift").and_then(|v| v.as_str()) == Some("0.3") {
+        if base_view.get("drift").and_then(J::as_str) == Some("0.3") {
             const S03: &[&str] = &["rel-keys-guard/1", "rel-linear-balance/1", "rel-peer-sum/1", "rel-series/1", "rel-tol/1", "unit-conversion/1"];
-            if let Some(ra) = base_view.get("required_capabilities").and_then(|v| v.as_array()) {
-                for s in ra.iter().filter_map(|x| x.as_str()) {
-                    if !S03.contains(&s) { return Err(TestError::harness(format!("bridge.capability_unsupported:{}", s))); }
+            if let Some(ra) = base_view.get("required_capabilities").and_then(J::as_array) {
+                for s in ra.iter().filter_map(J::as_str) {
+                    if !S03.contains(&s) { return Err(herr(format!("bridge.capability_unsupported:{s}"))); }
                 }
             }
             ev.insert("schema".into(), jstr("0.3"));
-            ev.insert("capabilities".into(), JsonValue::Array(S03.iter().map(|s| jstr(s)).collect()));
+            ev.insert("capabilities".into(), J::Array(S03.iter().map(|s| jstr(s)).collect()));
             if outcome == "passed" && !ctx.self_stubbed && !read_list.is_empty() {
                 let mut obs_out = BTreeMap::new();
                 for cid in &read_list {
@@ -442,16 +447,16 @@ where
                     let fw = ctx.obs_frames.get(cid);
                     if !forbidden_writes_of(&base_view, cid).is_empty() && fw.is_none() { continue; }
                     let mut eo = BTreeMap::from([("schema".into(), jstr("drift.observation/1")), ("outcome".into(), jstr("returned")), ("payload".into(), pay.clone())]);
-                    if let Some(ws) = fw { eo.insert("frame".into(), JsonValue::Object(BTreeMap::from([("writes".into(), jarr(ws))]))); }
-                    obs_out.insert(cid.clone(), JsonValue::Object(eo));
+                    if let Some(ws) = fw { eo.insert("frame".into(), J::Object(BTreeMap::from([("writes".into(), jarr(ws))]))); }
+                    obs_out.insert(cid.clone(), J::Object(eo));
                 }
-                if !obs_out.is_empty() { ev.insert("observations".into(), JsonValue::Object(obs_out)); }
+                if !obs_out.is_empty() { ev.insert("observations".into(), J::Object(obs_out)); }
             }
         }
-        update_shard_and_meta(&ev_dir, &JsonValue::Object(ev).to_json_string(), &cls, &canon_test, &ctx.inputs, ctx.self_stubbed)?;
+        update_shard_and_meta(&ev_dir, &J::Object(ev).to_json_string(), &cls, &canon_test, &ctx.inputs, ctx.self_stubbed)?;
     }
     res?;
-    Ok(outcome.to_string())
+    Ok(outcome.into())
 }
 
 pub const BRIDGE_RUNTIME_BASELINE: &str = "rust-2024";
@@ -474,10 +479,7 @@ pub fn require_capabilities(required: &[&str]) -> Result<(), TestError> {
     for cap in required {
         let k = cap.trim();
         if k.is_empty() || !BRIDGE_CAPABILITIES.contains(&k) {
-            return Err(TestError::harness(format!(
-                "bridge.capability_unsupported:{}",
-                k
-            )));
+            return Err(herr(format!("bridge.capability_unsupported:{k}")));
         }
     }
     Ok(())

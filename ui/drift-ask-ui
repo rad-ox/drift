@@ -1451,9 +1451,67 @@ def narrow_non_delta_selectors(drift_bin: str, area: Path, selectors: list[str])
     return expanded if changed_any else selectors
 
 
+def usage_text() -> str:
+    return (
+        "usage: drift-ask-ui [OPTIONS] [<file|dir>...]\n"
+        "\n"
+        "Guarded desktop decision and approval broker for DRIFT contracts.\n"
+        "\n"
+        "Options:\n"
+        "  -h, --help          show this help and exit\n"
+        "  --version           print companion UI version and exit\n"
+        "  --status            show effective backend, mode, theme, and enrolled owner (JSON)\n"
+        "  --on                enable desktop UI (mode = auto) in host-local config\n"
+        "  --off               disable desktop UI (mode = off) in host-local config\n"
+        "  --cancel REQUEST_ID cancel an active desktop approval request\n"
+        "\n"
+        "Selectors:\n"
+        "  One or more contract files or directories (defaults to .drift/contracts\n"
+        "  inside a DRIFT area). Pre-rendered JSON files are rejected.\n"
+        "\n"
+        "Companion map explorer:\n"
+        "  drift-map-ui [<file|dir>] [--help]   read-only offline flow-map explorer\n"
+        "\n"
+        "Exit status:\n"
+        "  0  approved, command succeeded, or no user action needed\n"
+        "  1  rejected, amended, or preflight blocked\n"
+        "  2  usage or input error\n"
+        " 10  desktop unavailable or UI disabled (text fallback emitted)\n"
+    )
+
+
+def resolve_companion_version(here: Path) -> str:
+    try:
+        drift_bin = resolve_drift_cli(here)
+        vp = subprocess.run([drift_bin, "version"], capture_output=True, text=True, timeout=5)
+        if vp.returncode == 0:
+            line = (vp.stdout or "").strip().splitlines()[0].strip()
+            if line:
+                return f"drift-ask-ui ({line})"
+    except Exception:
+        pass
+    for cand in (here / "VERSION", here.parent / "VERSION", here.parent.parent / "VERSION"):
+        try:
+            if cand.is_file():
+                v = cand.read_text(encoding="utf-8").strip()
+                if v:
+                    return f"drift-ask-ui {v}"
+        except Exception:
+            pass
+    return "drift-ask-ui (companion UI)"
+
+
 def main() -> int:
     here = Path(sys.argv[1]).resolve()
     raw_args = sys.argv[2:]
+
+    if any(arg in ("-h", "--help") for arg in raw_args):
+        print(usage_text(), end="")
+        return 0
+
+    if len(raw_args) == 1 and raw_args[0] in ("--version", "-V"):
+        print(resolve_companion_version(here))
+        return 0
 
     if len(raw_args) == 1 and raw_args[0] == "--off":
         cfg_p = save_local_ui_fields({"mode": "off"})
@@ -1540,6 +1598,11 @@ def main() -> int:
 
     area = find_area(Path.cwd())
     if not selectors:
+        if not (area / ".drift" / "contracts").exists():
+            fail(
+                "no .drift/contracts directory found here; pass <file|dir> or run `drift-ask-ui --help` / `drift-ask-ui --status`",
+                2,
+            )
         selectors = [".drift/contracts"]
     drift_bin = resolve_drift_cli(here)
 

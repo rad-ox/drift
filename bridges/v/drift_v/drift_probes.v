@@ -10,7 +10,13 @@ const default_allowed_second_writes = ['AUDIT_LOG', 'audit_log', 'METRICS', 'met
 
 fn in_tree(c string, b string) bool {
 	s := os.path_separator
-	return c == b || c.starts_with(if b.ends_with(s) { b } else { b + s })
+	if c == b {
+		return true
+	}
+	if b.ends_with(s) {
+		return c.starts_with(b)
+	}
+	return c.len > b.len && c.starts_with(b) && c[b.len..].starts_with(s)
 }
 
 fn rpath(p string) string {
@@ -18,40 +24,182 @@ fn rpath(p string) string {
 }
 
 pub fn resolve_state_dir(cwd string) !string {
-	raw := os.getenv('DRIFT_STATE_DIR').trim_space()
+	raw := env_s('DRIFT_STATE_DIR')
 	if raw == '' {
 		return ''
 	}
 	sd, rc := rpath(raw), rpath(cwd)
-	mf := os.join_path(sd, 'shadow.toml')
-	if os.is_link(mf) || (os.exists(mf) && !os.is_file(mf)) {
+	fs(raw)
+	mf := pjoin(sd, 'shadow.toml')
+	mut ok := false
+	defer {
+		fs(rc)
+		fs(mf)
+		if !ok {
+			fs(sd)
+		}
+	}
+	if os.is_link(mf) || (os.exists(mf) && !path_is_file(mf)) {
 		return error('bad shadow.toml')
 	}
-	if os.is_file(mf) {
+	if path_is_file(mf) {
 		txt := os.read_file(mf)!
-		mut sr := os.getenv('DRIFT_SOURCE_ROOT').trim_space()
+		defer {
+			fs(txt)
+		}
+		mut sr := env_s('DRIFT_SOURCE_ROOT')
+		defer {
+			fs(sr)
+		}
 		if sr == '' {
-			for ln in txt.split_into_lines() {
+			mut lines := txt.split_into_lines()
+			for ln in lines {
 				t := ln.trim_space()
 				if t.starts_with('source_root') && t.contains('"') {
-					sr = t.all_after('"').all_before_last('"')
+					q1, q2 := t.index_u8(`"`), t.last_index_u8(`"`)
+					if q1 >= 0 && q2 > q1 {
+						fs(sr)
+						sr = t[q1 + 1..q2]
+					}
 				}
+				fs(t)
 			}
+			fstrs(lines)
 		}
-		rs := rpath(if os.is_abs_path(sr) { sr } else { os.join_path(sd, sr) })
-		if !txt.contains('"drift.shadow-area/1"') || sr == '' || in_tree(sd, rs) || !in_tree(rc, rs) {
+		joined := if os.is_abs_path(sr) { sr.clone() } else { pjoin(sd, sr) }
+		rs := rpath(joined)
+		fs(joined)
+		bad := !txt.contains('"drift.shadow-area/1"') || sr == '' || in_tree(sd, rs)
+			|| !in_tree(rc, rs)
+		fs(rs)
+		if bad {
 			return error('state_dir mismatch')
 		}
 	}
+	ok = true
 	return sd
 }
 
-pub fn default_state_events_dir(sd string) string {
-	if sd == '' || os.getenv('DRIFT_RESOLVED').trim_space() != '' {
-		return ''
+fn v2_norm(p string) string {
+	r := p.replace('\\', '/')
+	if r == '/' || r.len == 0 { return r }
+	t := r.trim_right('/')
+	fs(r)
+	return t
+}
+
+fn v2_tok(raw string, fb string) string {
+	mut b := []u8{cap: raw.len}
+	for c in raw {
+		b << if c.is_alnum() || c in [`-`, `_`, `.`] { c } else { `_` }
 	}
-	d := os.join_path(sd, '.drift', 'events')
-	return if os.is_dir(d) { d } else { os.join_path(sd, '.drift-work', 'events') }
+	s := b.bytestr()
+	t := s.trim('._')
+	fs(s)
+	if t != '' { return t }
+	fs(t)
+	return fb.clone()
+}
+
+fn v2_wt_id(root string) string {
+	rp := rpath(root)
+	ca := v2_norm(rp)
+	fs(rp)
+	mut cur, mut gd := ca.clone(), ''.clone()
+	s := os.path_separator
+	for {
+		dot := '${cur}${s}.git'
+		if path_is_dir(dot) || path_is_file(dot) {
+			mut j := dot.clone()
+			if path_is_file(dot) {
+				txt := os.read_file(dot) or { ''.clone() }
+				if txt.contains('gitdir:') {
+					mut lines := txt.split_into_lines()
+					for ln in lines {
+						tl := ln.trim_space()
+						if tl.starts_with('gitdir:') {
+							tgt := tl[7..].trim_space()
+							fs(j)
+							j = if os.is_abs_path(tgt) { tgt.clone() } else { '${cur}${s}${tgt}' }
+							fs(tgt)
+						}
+						fs(tl)
+					}
+					fstrs(lines)
+				}
+				fs(txt)
+			}
+			dr := rpath(j)
+			fs(gd)
+			gd = v2_norm(dr)
+			fs(dr)
+			fs(j)
+			fs(dot)
+			break
+		}
+		fs(dot)
+		par := os.dir(cur)
+		np := v2_norm(par)
+		fs(par)
+		if np == cur || np == '' {
+			fs(np)
+			break
+		}
+		fs(cur)
+		cur = np
+	}
+	fs(cur)
+	pay := 'drift.worktree/2\x00${ca}\x00${gd}'
+	hx := sha256_hex(pay.bytes())
+	sub := hx[..16]
+	res := 'wt-${sub}'
+	fs(ca)
+	fs(gd)
+	fs(pay)
+	fs(hx)
+	fs(sub)
+	return res
+}
+
+pub fn default_state_events_dir(sd string) string {
+	er := env_s('DRIFT_EVENTS_ROOT')
+	s := os.path_separator
+	mut base := er
+	if base == '' {
+		if sd == '' { return '' }
+		res := env_s('DRIFT_RESOLVED')
+		hr := res != ''
+		fs(res)
+		if hr { return '' }
+		d := '${sd}${s}.drift${s}events'
+		base = if path_is_dir(d) {
+			d
+		} else {
+			fs(d)
+			'${sd}${s}.drift-work${s}events'
+		}
+	}
+	cwd, sr := os.getwd(), env_s('DRIFT_SOURCE_ROOT')
+	wt := v2_wt_id(if sr != '' { sr } else { cwd })
+	fs(cwd)
+	fs(sr)
+	re, we := env_s('DRIFT_RUN_ID'), env_s('DRIFT_WORKER_ID')
+	run := if re != '' { v2_tok(re, 'local') } else { 'local'.clone() }
+	wk := if we != '' {
+		v2_tok(we, 'w0')
+	} else if re != '' {
+		'w-${os.getpid()}'
+	} else {
+		'w0'.clone()
+	}
+	out := '${base}${s}v2${s}${wt}${s}${run}${s}${wk}'
+	fs(base)
+	fs(wt)
+	fs(re)
+	fs(we)
+	fs(run)
+	fs(wk)
+	return out
 }
 
 fn is_frame_metadata_envelope(val Any) bool {
@@ -61,16 +209,25 @@ fn is_frame_metadata_envelope(val Any) bool {
 			continue
 		}
 		fields := j_map(entry) or { return false }
-		if !fields.keys().all(it in write_metrics || it in ['before', 'after', 'observed']) {
-			return false
+		for k, _ in fields {
+			ok := k in write_metrics || k in ['before', 'after', 'observed']
+			fs(k)
+			if !ok {
+				return false
+			}
 		}
 	}
 	return true
 }
 
 pub fn has_key_recursive(val Any, fk string, is_root bool) bool {
-	return scan_key(val, fk, is_root, 0) or { true }
+	return scan_key(val, fk, is_root, 0) or {
+		free_err(err)
+		return true
+	}
 }
+
+const trunc_keys = ['_truncated', '__truncated__']!
 
 fn scan_key(val Any, fk string, is_root bool, depth int) !bool {
 	if depth > 64 {
@@ -85,7 +242,7 @@ fn scan_key(val Any, fk string, is_root bool, depth int) !bool {
 		return false
 	}
 	m := j_map(val) or { return false }
-	for k in ['_truncated', '__truncated__'] {
+	for k in trunc_keys {
 		if j_bool(m[k] or { continue }) or { false } {
 			return error('observation.incomplete: truncated_capture')
 		}
@@ -94,8 +251,9 @@ fn scan_key(val Any, fk string, is_root bool, depth int) !bool {
 		return true
 	}
 	for k, v in m {
-		if !(is_root && k == '_frame' && is_frame_metadata_envelope(v))
-			&& scan_key(v, fk, false, depth + 1)! {
+		skip := is_root && k == '_frame' && is_frame_metadata_envelope(v)
+		fs(k)
+		if !skip && scan_key(v, fk, false, depth + 1)! {
 			return true
 		}
 	}
@@ -103,12 +261,21 @@ fn scan_key(val Any, fk string, is_root bool, depth int) !bool {
 }
 
 fn (mut ctx DriftContext) unverified(cid string, strict bool, reason string, detail string) !bool {
+	if prev := ctx.read_keys[cid] {
+		fbmap(prev)
+	}
 	ctx.read_keys[cid] = map[string]bool{}
 	return if strict { probe_error(ctx, cid, '${reason}: ${detail}') } else { false }
 }
 
 fn (mut ctx DriftContext) unobserved(cid string, strict bool, probe string) !bool {
-	return ctx.unverified(cid, strict, '${probe}.unobserved', 'unobserved')
+	r := '${probe}.unobserved'
+	res := ctx.unverified(cid, strict, r, 'unobserved') or {
+		fs(r)
+		return err
+	}
+	fs(r)
+	return res
 }
 
 fn probe_error(ctx &DriftContext, cid string, message string) IError {
@@ -122,15 +289,29 @@ fn is_non_neg_json_int(v Any) ?i64 {
 
 fn (mut ctx DriftContext) parse_probe(cid string, raw string, probe string, detail string) !(map[string]Any, bool) {
 	_ := ctx.case_map(cid)!
-	doc := json2.decode[Any](raw) or { return error('obs_json is not valid JSON') }
-	reason := '${probe}.unobserved'
+	doc := decode_observation(raw) or {
+		free_err(err)
+		return error('obs_json is not valid JSON')
+	}
 	m := j_map(doc) or {
-		ctx.unverified(cid, true, reason, 'expected object')!
+		free_any(doc)
+		r := '${probe}.unobserved'
+		ctx.unverified(cid, true, r, 'expected object') or {
+			fs(r)
+			return err
+		}
+		fs(r)
 		return no_obj, false
 	}
 	strict := bool_field(m, 'strict', true)
 	if !bool_field(m, 'observed', true) {
-		ctx.unverified(cid, strict, reason, detail)!
+		free_map(m)
+		r := '${probe}.unobserved'
+		ctx.unverified(cid, strict, r, detail) or {
+			fs(r)
+			return err
+		}
+		fs(r)
 		return no_obj, false
 	}
 	return m, strict
@@ -138,93 +319,88 @@ fn (mut ctx DriftContext) parse_probe(cid string, raw string, probe string, deta
 
 pub fn (mut ctx DriftContext) check_idempotency(cid string, obs_json string) !bool {
 	m, strict := ctx.parse_probe(cid, obs_json, 'idempotency', 'unobserved')!
-	s1, s2 := any_of(m, 'stateAfterFirst', 'state_after_first'), any_of(m, 'stateAfterSecond',
-		'state_after_second')
-	has_s := s1 !is json2.Null && s2 !is json2.Null
-	sw_map := j_map(any_of(m, 'secondWrites', 'second_writes'))
-	if !has_s && sw_map == none {
-		return ctx.unobserved(cid, strict, 'idempotency')
-	}
+	defer { free_map(m) }
+	s1, s2 := any_of(m, 'stateAfterFirst', 'state_after_first'), any_of(m, 'stateAfterSecond', 'state_after_second')
+	hs := s1 !is json2.Null && s2 !is json2.Null
+	swm := j_map(any_of(m, 'secondWrites', 'second_writes'))
+	if !hs && swm == none { return ctx.unobserved(cid, strict, 'idempotency') }
 	fa := at(m, 'first')
-	if fa !is json2.Null {
-		ctx.check_value(cid, fa)!
-	}
-	if has_s && !values_equal(s1, s2) {
+	if fa !is json2.Null { ctx.check_value(cid, fa)! }
+	if hs && !values_equal(s1, s2) {
 		return probe_error(ctx, cid, 'idempotency.domain_state_mutated')
 	}
-	if sw := sw_map {
-		a2 := j_arr(at(m, 'allowedSecondWrites')) or { default_allowed_second_writes.map(Any(it)) }
-		for res, wv in sw {
-			if Any(res) in a2 || Any(res.all_before('#')) in a2 {
-				continue
+	if sw := swm {
+		a2 := j_arr(at(m, 'allowedSecondWrites'))
+		for r, wv in sw {
+			b := base_resource(r)
+			ok := if ar := a2 {
+				Any(r) in ar || Any(b) in ar
+			} else {
+				r in default_allowed_second_writes || b in default_allowed_second_writes
 			}
-			if frame_count(wv) != 0 {
-				return probe_error(ctx, cid, 'idempotency.duplicate_write "${res}"')
+			if !ok && frame_count(wv) != 0 {
+				e := probe_error(ctx, cid, 'idempotency.duplicate_write "${r}"')
+				fs(r)
+				return e
 			}
+			fs(r)
 		}
 	}
 	f2 := map_field(m, 'second')
 	for k, v1 in map_field(m, 'first') {
-		v2 := f2[k] or { continue }
-		if k !in default_volatile_keys && k != '_frame' && !values_equal(v1, v2) {
-			return probe_error(ctx, cid, 'idempotency.response_diverged "${k}"')
+		v2 := f2[k] or {
+			fs(k)
+			continue
 		}
+		if k !in default_volatile_keys && k != '_frame' && !values_equal(v1, v2) {
+			e := probe_error(ctx, cid, 'idempotency.response_diverged "${k}"')
+			fs(k)
+			return e
+		}
+		fs(k)
 	}
 	return true
 }
 
 pub fn (mut ctx DriftContext) check_seam_probe(cid string, obs_json string) !bool {
 	m, strict := ctx.parse_probe(cid, obs_json, 'seam', 'unobserved')!
-	has_r := 'retryable' in m || 'maxAttempts' in m || 'max_attempts' in m
-	has_t := bool_field(m, 'timedOut', false)
-	has_q := 'maxQueries' in m || 'max_queries' in m
-	if !has_r && !has_t && !has_q {
-		return ctx.unobserved(cid, strict, 'seam')
-	}
-	if has_r {
-		att := is_non_neg_json_int(at(m, 'attempts')) or { -1 }
-		if att <= 0 {
-			return ctx.unobserved(cid, strict, 'seam')
-		}
-		if retry := j_bool(at(m, 'retryable')) {
-			if retry != (att > 1) {
-				return probe_error(ctx, cid, if retry {
+	defer { free_map(m) }
+	hr, ht, hq := 'retryable' in m || 'maxAttempts' in m || 'max_attempts' in m, bool_field(m, 'timedOut', false), 'maxQueries' in m || 'max_queries' in m
+	if !hr && !ht && !hq { return ctx.unobserved(cid, strict, 'seam') }
+	if hr {
+		a := is_non_neg_json_int(at(m, 'attempts')) or { -1 }
+		if a <= 0 { return ctx.unobserved(cid, strict, 'seam') }
+		if rt := j_bool(at(m, 'retryable')) {
+			if rt != (a > 1) {
+				return probe_error(ctx, cid, if rt {
 					'seam.retry_missing'
 				} else {
 					'seam.non_retryable_retried'
 				})
 			}
 		}
-		if ma_v := m['maxAttempts'] {
-			ma := is_non_neg_json_int(ma_v) or { -1 }
-			if ma < 0 || att > ma {
-				return probe_error(ctx, cid, 'seam.max_attempts_exceeded')
-			}
+		if mv := m['maxAttempts'] {
+			ma := is_non_neg_json_int(mv) or { -1 }
+			if ma < 0 || a > ma { return probe_error(ctx, cid, 'seam.max_attempts_exceeded') }
 		}
 	}
-	if has_t {
-		lw := is_non_neg_json_int(any_of(m, 'lateWrites', 'late_writes')) or {
-			return ctx.unobserved(cid, strict, 'seam')
-		}
-		if lw > 0 {
-			return probe_error(ctx, cid, 'seam.timeout_late_write')
-		}
+	if ht {
+		lw := is_non_neg_json_int(any_of(m, 'lateWrites', 'late_writes')) or { return ctx.unobserved(cid, strict, 'seam') }
+		if lw > 0 { return probe_error(ctx, cid, 'seam.timeout_late_write') }
 	}
-	if has_q {
-		mq := is_non_neg_json_int(any_of(m, 'maxQueries', 'max_queries')) or { -1 }
-		q := is_non_neg_json_int(at(m, 'queries')) or { -1 }
-		if q < 0 || mq < 0 {
-			return ctx.unobserved(cid, strict, 'queries')
-		}
-		if q > mq {
-			return probe_error(ctx, cid, 'seam.query_budget_exceeded')
-		}
+	if hq {
+		mq, q := is_non_neg_json_int(any_of(m, 'maxQueries', 'max_queries')) or { -1 }, is_non_neg_json_int(at(m, 'queries')) or { -1 }
+		if q < 0 || mq < 0 { return ctx.unobserved(cid, strict, 'queries') }
+		if q > mq { return probe_error(ctx, cid, 'seam.query_budget_exceeded') }
 	}
 	return true
 }
 
 pub fn (mut ctx DriftContext) check_rollback(cid string, obs_json string) !bool {
 	m, strict := ctx.parse_probe(cid, obs_json, 'rollback', 'unobserved')!
+	defer {
+		free_map(m)
+	}
 	bef, aft := at(m, 'before'), at(m, 'after')
 	if bef is json2.Null || aft is json2.Null {
 		return ctx.unobserved(cid, strict, 'rollback')
@@ -242,44 +418,72 @@ pub fn check_bola_variant_pair(pfx string, v_doc Any) !bool {
 	if 'actor_owner' !in b && 'resource_owner' !in b {
 		return false
 	}
-	actor := (j_str(at(b, 'actor_owner')) or { '' }).trim_space()
-	owner := (j_str(at(b, 'resource_owner')) or { '' }).trim_space()
-	if actor == '' || owner == '' || actor == owner {
+	a, o := (j_str(at(b, 'actor_owner')) or { '' }).trim_space(), (j_str(at(b, 'resource_owner')) or {
+		''
+	}).trim_space()
+	bad := a == '' || o == '' || a == o
+	fs(a)
+	fs(o)
+	if bad {
 		return error('${pfx}: bola.invalid_fixture')
 	}
 	return true
 }
 
 fn contains_str_leaf(val Any, needle string) bool {
-	return match val {
-		string { val.contains(needle) }
-		[]json2.Any { val.any(contains_str_leaf(it, needle)) }
-		map[string]json2.Any { val.values().any(contains_str_leaf(it, needle)) }
-		else { false }
+	match val {
+		string { return val.contains(needle) }
+		[]json2.Any {
+			for it in val {
+				if contains_str_leaf(it, needle) {
+					return true
+				}
+			}
+		}
+		map[string]json2.Any {
+			for _, it in val {
+				if contains_str_leaf(it, needle) {
+					return true
+				}
+			}
+		}
+		else {}
 	}
+	return false
 }
 
 pub fn (mut ctx DriftContext) check_log_sink(cid string, obs_json string) !bool {
-	m, strict := ctx.parse_probe(cid, obs_json, 'log_sink',
-		'log sink collector is unobserved')!
-	secrets := (j_arr(any_of(m, 'secretValues', 'secret_values')) or { []Any{} }).filter(it is string && it.str().trim_space() != '').map(it.str())
-	logs := any_of(m, 'logLines', 'log_lines')
-	payload := at(m, 'payload')
-	sink := if logs is string || logs is []Any { logs } else { at(no_obj, '') }
-	if secrets.len == 0 || (sink is json2.Null && payload is json2.Null) {
-		return ctx.unverified(cid, strict, 'log_sink.unobserved', 'missing secretValues')
+	m, strict := ctx.parse_probe(cid, obs_json, 'log_sink', 'log sink collector is unobserved')!
+	defer {
+		free_map(m)
 	}
-	for s in secrets {
-		if contains_str_leaf(sink, s) || contains_str_leaf(payload, s) {
-			return probe_error(ctx, cid, 'log_sink.secret_leaked')
+	raw_secrets := j_arr(any_of(m, 'secretValues', 'secret_values')) or { []Any{} }
+	logs, payload := any_of(m, 'logLines', 'log_lines'), at(m, 'payload')
+	sink := if logs is string || logs is []json2.Any { logs } else { at(no_obj, '') }
+	mut has_s := false
+	for item in raw_secrets {
+		if s := j_str(item) {
+			if s.trim_space() != '' {
+				has_s = true
+				if contains_str_leaf(sink, s) || contains_str_leaf(payload, s) {
+					return probe_error(ctx, cid, 'log_sink.secret_leaked')
+				}
+			}
 		}
+	}
+	if !has_s || (sink is json2.Null && payload is json2.Null) {
+		return ctx.unverified(cid, strict, 'log_sink.unobserved', 'missing secretValues')
 	}
 	return true
 }
 
-fn apply_mutant_to_view(base_view map[string]Any, cid string, path string, after Any) map[string]Any {
+fn apply_mutant_to_view(base_view map[string]Any, cid string, path string, after Any, mut shells []Any) map[string]Any {
 	parts := pointer_segments(path)
-	if parts.len < 4 || parts[0] != 'cases' || parts[1] != cid || parts[2] !in ['when', 'then'] || parts[3] == '' {
+	defer {
+		fstrs(parts)
+	}
+	if parts.len < 4 || parts[0] != 'cases' || parts[1] != cid || parts[2] !in ['when', 'then']
+		|| parts[3] == '' {
 		return base_view
 	}
 	doc := Any(base_view)
@@ -290,41 +494,73 @@ fn apply_mutant_to_view(base_view map[string]Any, cid string, path string, after
 		if a in side && b in side && a in pair && b in pair {
 			mut updated := side.clone()
 			updated[a], updated[b] = at(pair, a), at(pair, b)
-			return (write_seam_value(doc, parts[..3], Any(updated)) or { doc }).as_map()
+			push_a(mut shells, Any(updated))
+			res := write_seam_value(doc, parts[..3], Any(updated), mut shells) or {
+				free_err(err)
+				doc
+			}
+			return res.as_map()
 		}
 	}
-	return (write_seam_value(doc, parts, after) or { doc }).as_map()
+	res := write_seam_value(doc, parts, after, mut shells) or {
+		free_err(err)
+		doc
+	}
+	return res.as_map()
 }
 
 fn frame_entry_wrote(obs Any) bool {
 	m := j_map(obs) or { return (as_finite_f64(obs) or { 0 }) > 0 }
-	return write_metrics.any(frame_count(at(m, it)) > 0)
-		|| ('before' in m && 'after' in m && !values_equal(at(m, 'before'), at(m, 'after')))
+	for wk in write_metrics {
+		if frame_count(at(m, wk)) > 0 {
+			return true
+		}
+	}
+	return 'before' in m && 'after' in m && !values_equal(at(m, 'before'), at(m, 'after'))
 }
 
 const obs_max_safe_int = i64(1) << 53
 
 // True keeps target; false marks ancestors.
 fn add_obs_path(mut need map[string]bool, doc Any, ptr string) {
-	mut path := normalize_pointer(ptr)
-	if resolve_pointer(doc, path) == none {
+	path := normalize_pointer(ptr)
+	if resolve_pointer(doc, path) != none {
+		need[path] = true
+		mut end := path.len
+		for end > 0 {
+			mut slash := end - 1
+			for slash >= 0 && path[slash] != `/` {
+				slash--
+			}
+			end = if slash > 0 { slash } else { 0 }
+			anc := unsafe { path.substr_unsafe(0, end) }
+			if anc in need {
+				break
+			}
+			need[anc] = false
+		}
+	}
+	fs(path)
+}
+
+fn add_obs_peer_ref(mut need map[string]bool, doc Any, proj map[string]string, s string) {
+	if s.starts_with('when.') {
 		return
 	}
-	need[path] = true
-	for path != '' {
-		path = path.all_before_last('/')
-		if path in need {
-			break
-		}
-		need[path] = false
-	}
+	pp := peer_pointer(proj, s) or { return }
+	add_obs_path(mut need, doc, pp)
+	fs(pp)
 }
 
 fn add_obs_peers(mut need map[string]bool, doc Any, proj map[string]string, refs Any) {
-	for r in refs.as_array() {
-		s := j_str(r) or { continue }
-		if s.starts_with('when.') { continue }
-		add_obs_path(mut need, doc, peer_pointer(proj, s) or { continue })
+	if s := j_str(refs) {
+		add_obs_peer_ref(mut need, doc, proj, s)
+	} else if items := j_arr(refs) {
+		for r in items {
+			if s := j_str(r) {
+				add_obs_peer_ref(mut need, doc, proj, s)
+			}
+		}
 	}
 }
 
@@ -340,9 +576,9 @@ fn obs_clause_paths(mut need map[string]bool, doc Any, proj map[string]string, p
 	for k in ['eq_field', 'le_field', 'ge_field', 'sum_fields'] {
 		add_obs_peers(mut need, doc, proj, at(rel, k))
 	}
-	balance := map_field(rel, 'balance_fields')
+	bal := map_field(rel, 'balance_fields')
 	for k in ['add', 'sub'] {
-		add_obs_peers(mut need, doc, proj, at(balance, k))
+		add_obs_peers(mut need, doc, proj, at(bal, k))
 	}
 }
 
@@ -354,28 +590,31 @@ fn is_ui_observation(doc Any) bool {
 fn (mut ctx DriftContext) record_projected_obs(cid string, doc Any, need map[string]bool) ! {
 	if clean := sanitize_obs_value(doc, 0, need, '', false) {
 		if observation_fits(clean) {
-			ctx.observations[cid] = clean
+			ctx.set_obs(cid, clean)
 			return
 		}
+		free_any(clean)
 	}
 	id := '${ctx.contract_id}.${cid}'
 	eprintln('drift_v: warning: observation omitted for ${id} (payload limit)')
-	if os.getenv('DRIFT_STRICT_OBS').trim_space() in ['1', 'true'] {
-		return error('bridge.observation_too_large:${id}')
+	strict := env_s('DRIFT_STRICT_OBS')
+	is_s := strict in ['1', 'true']
+	fs(strict)
+	if is_s {
+		msg := 'bridge.observation_too_large:${id}'
+		fs(id)
+		return error(msg)
 	}
+	fs(id)
 }
 
-fn sanitize_obs_value(v Any, depth int, need map[string]bool, path string, full bool) ?Any {
-	if depth > 6 {
-		return none
-	}
-	all := full || need[path]
+fn sanitize_obs_value(v Any, d int, need map[string]bool, p string, full bool) ?Any {
+	if d > 16 { return none }
+	all := full || need[p]
 	match v {
-		json2.Null, bool, i32, i16, i8, u32, u16, u8 {
-			return v
-		}
+		json2.Null, bool, i32, i16, i8, u32, u16, u8 { return v }
 		string {
-			return if utf8.validate_str(v) && v.len_utf8() <= 1024 { v } else { none }
+			return if utf8.validate_str(v) && v.len_utf8() <= 1024 { Any(v.clone()) } else { none }
 		}
 		int, i64 {
 			n := v.i64()
@@ -385,9 +624,7 @@ fn sanitize_obs_value(v Any, depth int, need map[string]bool, path string, full 
 				obs_tag('i64', n.str())
 			}
 		}
-		u64 {
-			return if v < u64(obs_max_safe_int) { v } else { obs_tag('u64', v.str()) }
-		}
+		u64 { return if v < u64(obs_max_safe_int) { v } else { obs_tag('u64', v.str()) } }
 		f64, f32 {
 			n := as_finite_f64(v) or { return none }
 			return if math.f64_bits(n) == u64(0x8000000000000000) {
@@ -398,41 +635,70 @@ fn sanitize_obs_value(v Any, depth int, need map[string]bool, path string, full 
 		}
 		[]json2.Any {
 			mut out := []Any{cap: int_min(64, v.len)}
-			for i, item in v {
-				child := if all { '' } else { '${path}/${i}' }
-				if !all && child !in need {
+			for i, it in v {
+				ch := if all { '' } else { '${p}/${i}' }
+				if !all && ch !in need {
+					fs(ch)
 					continue
 				}
 				if i >= 64 {
+					fs(ch)
+					free_any(Any(out))
 					return none
 				}
-				for out.len < i {
-					out << json2.Null{}
+				for out.len < i { out << json2.Null{} }
+				sv := sanitize_obs_value(it, d + 1, need, ch, all) or {
+					fs(ch)
+					free_any(Any(out))
+					return none
 				}
-				out << sanitize_obs_value(item, depth + 1, need, child, all)?
+				fs(ch)
+				out << sv
 			}
 			return Any(out)
 		}
 		map[string]json2.Any {
 			mut out := map[string]Any{}
 			for k, val in v {
-				if depth == 0 && k in ['_frame', '_when_env'] {
+				if d == 0 && k in ['_frame', '_when_env'] {
+					fs(k)
 					continue
 				}
-				child := if all { '' } else { '${path}/${escape_pointer(k)}' }
-				if !all && child !in need {
+				mut ch := ''
+				if !all {
+					e := escape_pointer(k)
+					ch = '${p}/${e}'
+					fs(e)
+				}
+				if !all && ch !in need {
+					fs(ch)
+					fs(k)
 					continue
 				}
 				if out.len == 64 {
+					fs(ch)
+					fs(k)
+					free_map(out)
 					return none
 				}
-				ek := if k.starts_with('$') { '$' + k } else { k }
-				out[ek] = sanitize_obs_value(val, depth + 1, need, child, all)?
+				sv := sanitize_obs_value(val, d + 1, need, ch, all) or {
+					fs(ch)
+					fs(k)
+					free_map(out)
+					return none
+				}
+				fs(ch)
+				if k.starts_with('$') {
+					ek := '$' + k
+					out[ek] = sv
+					fs(ek)
+				} else {
+					out[k] = sv
+				}
+				fs(k)
 			}
 			return Any(out)
 		}
-		else {
-			return none
-		}
+		else { return none }
 	}
 }

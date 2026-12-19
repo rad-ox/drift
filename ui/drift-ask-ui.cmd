@@ -1,5 +1,6 @@
 @echo off
 setlocal
+rem Windows wrapper for drift-ask-ui (forwards -h/--help/--version/--status and selectors).
 set "HERE=%~dp0"
 if exist "%HERE%..\ui\drift-ask-ui.ps1" (
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%..\ui\drift-ask-ui.ps1" %*

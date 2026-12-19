@@ -631,7 +631,7 @@ try {
     if (Test-Path -LiteralPath (Join @($here, 'bridges'))) {
         Remove-Safely (Join @($Prefix, 'bridges')) 'bridges'
         Invoke-Step "copy bridges to $Prefix" { Copy-Item -LiteralPath (Join @($here, 'bridges')) -Destination (Join @($Prefix, 'bridges')) -Recurse -Force }
-        Ok "JS and Python bridges -> $(Show-Path (Join @($Prefix, 'bridges')))" "bridge JS e Python -> $(Show-Path (Join @($Prefix, 'bridges')))"
+        Ok "polyglot bridges (JS, Python, Rust, Go, V, C++, ...) -> $(Show-Path (Join @($Prefix, 'bridges')))" "bridge polyglot (JS, Python, Rust, Go, V, C++, ...) -> $(Show-Path (Join @($Prefix, 'bridges')))"
     }
     if (Test-Path -LiteralPath (Join @($here, 'schemas'))) {
         Remove-Safely (Join @($Prefix, 'schemas')) 'schemas'

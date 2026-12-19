@@ -1,11 +1,10 @@
 module drift_v
 
-import crypto.sha256
 import os
 import x.json2 { Any }
 
-pub const adapter_id = 'drift_v.v@0.16.2'
-pub const bridge_version = '0.16.2'
+pub const adapter_id = 'drift_v.v@0.17.0'
+pub const bridge_version = '0.17.0'
 pub const bridge_runtime_baseline = 'v-0.5.3'
 pub const bridge_capabilities_list = ['allowed_keys', 'case_frames', 'counterexample_replay',
 	'forbid_keys', 'inventory_sidecar', 'mutants', 'not_in', 'predicates', 'projections',
@@ -48,6 +47,44 @@ pub mut:
 	seam_mutant     map[string]Any
 }
 
+fn (mut ctx DriftContext) set_obs(cid string, val Any) {
+	if old := ctx.observations[cid] {
+		free_any(old)
+	}
+	ctx.observations[cid] = val
+}
+
+fn (mut ctx DriftContext) del_obs(cid string) {
+	if old := ctx.observations[cid] {
+		free_any(old)
+		ctx.observations.delete(cid)
+	}
+}
+
+fn (mut ctx DriftContext) del_frame(cid string) {
+	if mut old := ctx.obs_frames[cid] {
+		unsafe { old.free() }
+		ctx.obs_frames.delete(cid)
+	}
+}
+
+fn free_ctx_owned(mut ctx DriftContext) {
+	for _, rk in ctx.read_keys {
+		fbmap(rk)
+	}
+	unsafe { ctx.read_keys.free() }
+	for _, v in ctx.inputs {
+		fs(v)
+	}
+	fsmap(ctx.inputs)
+	fstrs(ctx.touched_symbols)
+	free_map(ctx.observations)
+	for _, fr in ctx.obs_frames {
+		fstrs(fr)
+	}
+	unsafe { ctx.obs_frames.free() }
+}
+
 pub fn normalize_crlf_bytes(raw []u8) []u8 {
 	if 0 in raw {
 		return raw
@@ -65,113 +102,160 @@ pub fn normalize_crlf_bytes(raw []u8) []u8 {
 }
 
 pub fn hash_fixture_bytes(raw []u8) string {
-	return 'sha256:${sha256.hexhash(normalize_crlf_bytes(raw).bytestr())}'
+	if 0 in raw {
+		h := sha256_hex(raw)
+		res := 'sha256:${h}'
+		fs(h)
+		return res
+	}
+	mut norm := normalize_crlf_bytes(raw)
+	h := sha256_hex(norm)
+	unsafe { norm.free() }
+	res := 'sha256:${h}'
+	fs(h)
+	return res
 }
 
 pub fn canonical_test_id(test string) !(string, string, string) {
 	trimmed := test.trim_space()
+	defer {
+		fs(trimmed)
+	}
 	hash := trimmed.index_u8(`#`)
 	if hash <= 0 || hash + 1 >= trimmed.len {
 		return error('test id "${test}" must have form <class>#<method>')
 	}
 	cls := trimmed[..hash]
-	mut mth := trimmed[hash + 1..]
-	idx := mth.index_any('([')
+	mut rm := unsafe { trimmed.substr_unsafe(hash + 1, trimmed.len) }
+	idx := rm.index_any('([')
 	if idx >= 0 {
-		mth = mth[..idx]
+		rm = unsafe { rm.substr_unsafe(0, idx) }
 	}
-	mth = mth.trim_space()
+	mth := rm.trim_space()
 	if mth == '' || mth.contains('#') {
+		fs(cls)
+		fs(mth)
 		return error('invalid test id "${test}"')
 	}
 	return cls, mth, '${cls}#${mth}'
 }
 
-fn resolve_env_map() !map[string]Any {
-	raw := os.getenv('DRIFT_ENV').trim_space()
-	pk := os.getenv('DRIFT_PROOF_KEY').trim_space()
-	if raw == '' && pk !in ['1', 'true'] {
-		return {}
-	}
-	values := [adapter_id, 'default', 'none', bridge_version, 'core@1', 'v-test', 'v@0.16.2']!
-	mut base := map[string]Any{}
-	for i, key in env_keys {
-		base[key] = values[i]
-	}
-	if raw != '' {
-		for k, v in (decode_object(raw) or { return error('DRIFT_ENV must be a JSON object') }) {
-			s := (j_str(v) or { '' }).trim_space()
-			if k !in base || s == '' {
-				return error('invalid DRIFT_ENV key "${k}"')
-			}
-			base[k] = s
-		}
-	}
-	return base
-}
-
 fn find_up(start string, rel string, matches fn (string) bool) string {
-	mut dir := start
+	mut dir := start.clone()
 	for {
-		cand := os.join_path(dir, rel)
+		cand := pjoin(dir, rel)
 		if matches(cand) {
+			fs(dir)
 			return cand
 		}
+		fs(cand)
 		parent := os.dir(dir)
 		if parent == dir {
+			fs(dir)
+			fs(parent)
 			return ''
 		}
+		fs(dir)
 		dir = parent
 	}
+	return ''
 }
 
 fn find_drift_cli() string {
-	raw := os.getenv('DRIFT_CLI').trim_space()
+	raw := env_s('DRIFT_CLI')
 	if raw != '' {
 		return raw
 	}
-	bin := find_up(os.getwd(), os.join_path('.build', 'drift'), os.is_executable)
+	fs(raw)
+	cwd, rel := os.getwd(), pjoin('.build', 'drift')
+	bin := find_up(cwd, rel, os.is_executable)
+	fs(cwd)
+	fs(rel)
 	return if bin == '' { 'drift' } else { bin }
 }
 
 fn from_env(option string, key string) string {
-	return if option != '' { option } else { os.getenv(key).trim_space() }
+	return if option != '' { option.clone() } else { env_s(key) }
 }
 
-fn load_contract_plan(contract_id string, resolved_dir string, view map[string]Any) map[string]Any {
-	rdir := from_env(resolved_dir, 'DRIFT_RESOLVED')
+fn load_contract_plan(cid string, rdir_opt string, view map[string]Any) map[string]Any {
+	rdir := from_env(rdir_opt, 'DRIFT_RESOLVED')
 	// No fallback: plan must match this generation.
-	if rdir == '' { return no_obj }
-	txt := os.read_file(os.join_path(rdir, '.plans', '${contract_id}.plan.json')) or { return {} }
-	pm := decode_object(txt) or { return {} }
+	if rdir == '' {
+		fs(rdir)
+		return no_obj
+	}
+	pdir, fnm := pjoin(rdir, '.plans'), '${cid}.plan.json'
+	pf := pjoin(pdir, fnm)
+	fs(rdir)
+	fs(pdir)
+	fs(fnm)
+	txt := os.read_file(pf) or {
+		fs(pf)
+		free_err(err)
+		return no_obj
+	}
+	fs(pf)
+	pm := decode_object(txt) or {
+		fs(txt)
+		free_err(err)
+		return no_obj
+	}
+	fs(txt)
 	pdig := str_field(pm, 'digest')
-	valid := str_field(pm, 'schema') == 'drift.bridge-plan/2' && pdig != ''
-		&& pdig in [str_field(view, 'digest'), str_field(view, 'ref')]
-	return if valid { pm } else { no_obj }
+	if str_field(pm, 'schema') == 'drift.bridge-plan/2' && pdig != ''
+		&& (pdig == str_field(view, 'digest') || pdig == str_field(view, 'ref')) {
+		return pm
+	}
+	free_map(pm)
+	return no_obj
 }
 
-fn load_contract_view(contract_id string, resolved_dir string) !map[string]Any {
-	sd := resolve_state_dir(os.getwd())!
-	rdir := from_env(resolved_dir, 'DRIFT_RESOLVED')
-	if rdir != '' {
-		p := os.join_path(rdir, '${contract_id}.json')
-		txt := os.read_file(p) or { return error('cannot read resolved view ${p}') }
-		return decode_object(txt) or { error('invalid resolved view ${p}: ${err.msg()}') }
+fn load_contract_view(cid string, ro string) !map[string]Any {
+	cwd := os.getwd()
+	defer { fs(cwd) }
+	sd := resolve_state_dir(cwd)!
+	rd := from_env(ro, 'DRIFT_RESOLVED')
+	defer {
+		fs(sd)
+		fs(rd)
 	}
-	rel := os.join_path('.drift', 'contracts', '${contract_id}.toml')
-	toml_path := if sd != '' { os.join_path(sd, rel) } else { find_up(os.getwd(), rel, os.is_file) }
-	if toml_path == '' || (sd != '' && !os.is_file(toml_path)) {
-		return error('contract not found: ${contract_id}')
+	if rd != '' {
+		fnm := '${cid}.json'
+		p := pjoin(rd, fnm)
+		fs(fnm)
+		defer { fs(p) }
+		txt := os.read_file(p) or {
+			free_err(err)
+			return error('cannot read ${p}')
+		}
+		defer { fs(txt) }
+		return decode_object(txt) or {
+			m := 'bad ${p}: ${err.msg()}'
+			free_err(err)
+			return error(m)
+		}
 	}
-	mut args := [find_drift_cli(), 'show', toml_path, '--as', 'json']
-	if sd != '' {
-		args << ['--state-dir', sd]
-	}
+	s := os.path_separator
+	rel := '.drift${s}contracts${s}${cid}.toml'
+	tp := if sd != '' { pjoin(sd, rel) } else { find_up(cwd, rel, path_is_file) }
+	fs(rel)
+	defer { fs(tp) }
+	if tp == '' || (sd != '' && !path_is_file(tp)) { return error('contract not found: ${cid}') }
+	cli := find_drift_cli()
+	defer { fs(cli) }
+	mut args := []string{cap: 7}
+	args << [cli, 'show', tp, '--as', 'json']
+	if sd != '' { args << ['--state-dir', sd] }
 	res := os.exec(args)
-	if res.exit_code != 0 {
-		return error('drift show ${toml_path}: ${res.output}')
+	fstr_buf(args)
+	defer { fs(res.output) }
+	if res.exit_code != 0 { return error('drift show ${tp}: ${res.output}') }
+	return decode_object(res.output) or {
+		m := 'bad JSON: ${err.msg()}'
+		free_err(err)
+		return error(m)
 	}
-	return decode_object(res.output) or { error('invalid JSON from drift show: ${err.msg()}') }
 }
 
 fn (ctx &DriftContext) case_map(cid string) !map[string]Any {
@@ -228,7 +312,10 @@ pub fn (ctx &DriftContext) when_int(case_id string, key string) !i64 {
 }
 
 pub fn (ctx &DriftContext) find_when_str(case_id string, key string, fallback string) string {
-	return ctx.when_str(case_id, key) or { fallback }
+	return ctx.when_str(case_id, key) or {
+		free_err(err)
+		return fallback
+	}
 }
 
 pub fn (mut ctx DriftContext) then_any(case_id string, key string) !Any {
@@ -251,46 +338,80 @@ pub fn (mut ctx DriftContext) then_bool(case_id string, key string) !bool {
 
 pub fn (mut ctx DriftContext) record_input(rel_path string, digest string) {
 	if !ctx.in_mutation {
-		ctx.inputs[rel_path.replace('\\', '/').trim_left('/')] = digest
+		norm := rel_path.replace('\\', '/')
+		key := norm.trim_left('/')
+		if old := ctx.inputs[key] {
+			fs(old)
+		}
+		ctx.inputs[key] = digest.clone()
+		fs(norm)
+		fs(key)
 	}
 }
 
 pub fn (mut ctx DriftContext) read_fixture(rel_path string) !string {
-	raw := os.read_bytes(rel_path) or { return error('cannot read fixture "${rel_path}"') }
-	ctx.record_input(rel_path, hash_fixture_bytes(raw))
-	return raw.bytestr()
+	mut raw := os.read_bytes(rel_path) or {
+		free_err(err)
+		return error('cannot read fixture "${rel_path}"')
+	}
+	dig := hash_fixture_bytes(raw)
+	ctx.record_input(rel_path, dig)
+	out := raw.bytestr()
+	fs(dig)
+	unsafe { raw.free() }
+	return out
 }
 
 pub fn (mut ctx DriftContext) verify_golden(rel_path string, actual string) ! {
-	expected_raw := os.read_bytes(rel_path) or { return error('cannot read golden "${rel_path}"') }
-	exp_dig := hash_fixture_bytes(expected_raw)
-	ctx.record_input(rel_path, exp_dig)
-	if exp_dig != hash_fixture_bytes(actual.bytes()) {
+	mut exp_raw := os.read_bytes(rel_path) or {
+		free_err(err)
+		return error('cannot read golden "${rel_path}"')
+	}
+	ed := hash_fixture_bytes(exp_raw)
+	ad := hash_fixture_bytes(unsafe { actual.str.vbytes(actual.len) })
+	ctx.record_input(rel_path, ed)
+	bad := ed != ad
+	unsafe { exp_raw.free() }
+	fs(ed)
+	fs(ad)
+	if bad {
 		return error('golden mismatch for "${rel_path}"')
 	}
 }
 
 pub type AdverseExecuteFn = fn (string) !string
 
-pub fn (mut ctx DriftContext) check_adverse(cid string, variants []string, exec AdverseExecuteFn) ! {
+pub fn (mut ctx DriftContext) check_adverse(cid string, vars []string, exec AdverseExecuteFn) ! {
 	cm := ctx.case_map(cid)!
 	pfx := '${ctx.contract_id}.${cid}'
-	if variants.len == 0 {
-		return error('${pfx}: no adverse variants')
-	}
+	defer { fs(pfx) }
+	if vars.len == 0 { return error('${pfx}: no adverse variants') }
 	ptrs := plan_side_pointers(ctx.plan, ctx.view, cid, 'when')
-	for v_json in variants {
-		v_doc := decode_observation(v_json)!
-		_ = check_bola_variant_pair(pfx, v_doc)!
-		if v_doc is map[string]Any {
-			for wk, wexp in map_field(cm, 'when') {
-				act := resolve_pointer(v_doc, pred_pointer(ptrs, wk)) or { continue }
-				if !values_equal(act, wexp) {
-					return error('${pfx}.when.${wk} fixture mismatch')
+	defer { fsmap(ptrs) }
+	for vj in vars {
+		vd := decode_observation(vj)!
+		_ = check_bola_variant_pair(pfx, vd) or {
+			free_any(vd)
+			return err
+		}
+		if vd is map[string]json2.Any {
+			for wk, we in map_field(cm, 'when') {
+				wp := pred_pointer(ptrs, wk)
+				act := resolve_pointer(vd, wp)
+				fs(wp)
+				if a := act {
+					if !values_equal(a, we) {
+						m := '${pfx}.when.${wk} fixture mismatch'
+						fs(wk)
+						free_any(vd)
+						return error(m)
+					}
 				}
+				fs(wk)
 			}
 		}
-		ctx.check_variant(cid, v_json, exec)!
+		free_any(vd)
+		ctx.check_variant(cid, vj, exec)!
 	}
 }
 
@@ -298,115 +419,146 @@ fn is_unobserved_frame_entry(obs Any) bool {
 	return if m := j_map(obs) { !bool_field(m, 'observed', true) } else { false }
 }
 
-fn verify_frame_entry(pfx string, res string, obs Any, is_ambient bool, strict bool) !bool {
-	unobserved := is_unobserved_frame_entry(obs)
+fn verify_frame_entry(pfx string, res string, obs Any, amb bool, strict bool) !bool {
+	un := is_unobserved_frame_entry(obs)
 	m := j_map(obs) or { no_obj }
-	if !unobserved || write_metrics.any(it in m) || ('before' in m && 'after' in m) {
-		verify_single_frame_obs(pfx, res, obs, is_ambient)!
+	mut hm := !un || ('before' in m && 'after' in m)
+	for wk in write_metrics { if wk in m { hm = true } }
+	if hm { verify_single_frame_obs(pfx, res, obs, amb)! }
+	if un && strict {
+		l := if amb { 'perimeter resource "${res}"' } else { '"${res}"' }
+		msg := '${pfx}: frame.observer_missing for ${l}'
+		fs(l)
+		return error(msg)
 	}
-	if unobserved && strict {
-		lbl := if is_ambient { 'perimeter resource "${res}"' } else { '"${res}"' }
-		return error('${pfx}: frame.observer_missing for ${lbl}')
-	}
-	return !unobserved
+	return !un
 }
 
-pub fn (mut ctx DriftContext) check_frame(case_id string, frame_json string) ! {
-	_ := ctx.case_map(case_id)!
-	ctx.check_frame_map(case_id, decode_object(frame_json)!, true)!
+pub fn (mut ctx DriftContext) check_frame(cid string, fj string) ! {
+	_ := ctx.case_map(cid)!
+	fm := decode_object(fj)!
+	defer { free_map(fm) }
+	ctx.check_frame_map(cid, fm, true)!
 }
 
-fn (mut ctx DriftContext) check_frame_map(cid string, fmap map[string]Any, strict bool) ! {
-	forbidden := forbidden_writes_of(ctx.view, cid)
+fn (mut ctx DriftContext) check_frame_map(cid string, fm map[string]Any, strict bool) ! {
 	pfx := '${ctx.contract_id}.${cid}'
-	mut checked := map[string]bool{}
-	mut all_obs := true
-	mut obs_writes := []string{cap: fmap.len}
-	for res in forbidden {
-		base_res := res.all_before('#')
-		checked[res], checked[base_res] = true, true
-		key := if res in fmap { res } else { base_res }
-		obs := fmap[key] or {
-			if strict {
-				return error('${pfx}: missing frame observation for "${res}"')
-			}
-			all_obs = false
+	ctx.check_frame_map_inner(cid, fm, strict, pfx) or {
+		fs(pfx)
+		return err
+	}
+	fs(pfx)
+}
+
+fn (mut ctx DriftContext) check_frame_map_inner(cid string, fm map[string]Any, strict bool, pfx string) ! {
+	forb := forbidden_writes_of(ctx.view, cid)
+	mut chk, mut ao, mut ow, mut kept := map[string]bool{}, true, []string{cap: fm.len}, false
+	defer {
+		fstrs(forb)
+		fbmap(chk)
+		if !kept { fstrs(ow) }
+	}
+	for r in forb {
+		br := base_resource(r)
+		chk[r], chk[br] = true, true
+		obs := fm[if r in fm { r } else { br }] or {
+			if strict { return error('${pfx}: missing frame for "${r}"') }
+			ao = false
 			continue
 		}
-		if verify_frame_entry(pfx, res, obs, false, strict)! {
-			ctx.mark_read(cid, '@frame:${res}')
+		if verify_frame_entry(pfx, r, obs, false, strict)! {
+			fk := '@frame:${r}'
+			ctx.mark_read(cid, fk)
+			fs(fk)
 		} else {
-			all_obs = false
+			ao = false
 		}
 	}
-	allowed := j_arr(at(plan_case(ctx.view, cid), 'writes')) or {
-		arr_field(map_field(ctx.view, 'scope'), 'writes')
-	}
-	mut fkeys := fmap.keys()
-	fkeys.sort()
-	for k in fkeys {
-		obs_k := fmap[k] or { continue }
-		if is_unobserved_frame_entry(obs_k) {
-			all_obs = false
-		}
-		if frame_entry_wrote(obs_k) {
-			obs_writes << k
-		}
-		if k !in checked && !is_write_resource_allowed(k, allowed) {
-			_ = verify_frame_entry(pfx, k, obs_k, true, strict)!
+	al := j_arr(at(plan_case(ctx.view, cid), 'writes')) or { arr_field(map_field(ctx.view, 'scope'), 'writes') }
+	mut fks := fm.keys()
+	fks.sort()
+	defer { fstrs(fks) }
+	for k in fks {
+		ov := fm[k] or { continue }
+		if is_unobserved_frame_entry(ov) { ao = false }
+		if frame_entry_wrote(ov) { ow << k.clone() }
+		if k !in chk && !is_write_resource_allowed(k, al) {
+			_ = verify_frame_entry(pfx, k, ov, true, strict)!
 		}
 	}
 	if !ctx.in_mutation {
-		if all_obs && (forbidden.len > 0 || obs_writes.len > 0) {
-			ctx.obs_frames[cid] = obs_writes
-		} else {
-			ctx.obs_frames.delete(cid)
+		ctx.del_frame(cid)
+		if ao && (forb.len > 0 || ow.len > 0) {
+			ctx.obs_frames[cid] = ow
+			kept = true
 		}
 	}
 }
 
 pub fn (mut ctx DriftContext) check_struct[T](cid string, obs T) ! {
-	ctx.check_projection(cid, json2.encode(obs, json5: true))!
+	raw := jenc5(obs)
+	defer {
+		fs(raw)
+	}
+	ctx.check_projection(cid, raw)!
 }
 
 pub fn (mut ctx DriftContext) check_projection(cid string, payload_json string) ! {
 	doc := decode_observation(payload_json) or {
-		ctx.observations.delete(cid)
-		return error('invalid observation JSON: ${err.msg()}')
+		ctx.del_obs(cid)
+		msg := 'invalid observation JSON: ${err.msg()}'
+		free_err(err)
+		return error(msg)
+	}
+	defer {
+		free_any(doc)
 	}
 	ctx.check_value(cid, doc)!
 }
 
-pub fn (mut ctx DriftContext) check_value(cid string, orig_doc Any) ! {
-	if !ctx.in_mutation {
-		ctx.observations.delete(cid)
+fn attach_when_env(orig_doc Any, cm map[string]Any) (Any, map[string]Any, map[string]Any, bool) {
+	dm_orig := j_map(orig_doc) or { return orig_doc, no_obj, no_obj, false }
+	if 'when' in dm_orig || 'before' in dm_orig {
+		return orig_doc, no_obj, no_obj, false
 	}
-	cm := ctx.case_map(cid)!
-	t_map := j_map(at(cm, 'then')) or {
-		return error('case "${cid}" has no then table')
-	}
-	mut doc := orig_doc
-	if dm_orig := j_map(doc) {
-		if 'when' !in dm_orig && 'before' !in dm_orig {
-			mut dm := dm_orig.clone()
-			mut w_env := map[string]Any{}
-			for wk, wv in map_field(cm, 'when') {
-				if wm := j_map(wv) {
-					if 'peer' in wm || 'eq_field' in wm {
-						continue
-					}
-					w_env[wk] = wm['eq'] or { continue }
-				} else {
-					w_env[wk] = wv
+	mut dm := dm_orig.clone()
+	mut w_env := map[string]Any{}
+	for wk, wv in map_field(cm, 'when') {
+		if wm := j_map(wv) {
+			if 'peer' !in wm && 'eq_field' !in wm {
+				if eqv := wm['eq'] {
+					w_env[wk] = eqv
 				}
 			}
-			unsafe { dm['_when_env'] = w_env }
-			doc = dm
+		} else {
+			w_env[wk] = wv
+		}
+		fs(wk)
+	}
+	unsafe { dm['_when_env'] = w_env }
+	return Any(dm), dm, w_env, true
+}
+
+pub fn (mut ctx DriftContext) check_value(cid string, orig_doc Any) ! {
+	if !ctx.in_mutation {
+		ctx.del_obs(cid)
+	}
+	cm := ctx.case_map(cid)!
+	t_map := j_map(at(cm, 'then')) or { return error('case "${cid}" has no then table') }
+	doc, dm, w_env, cloned_dm := attach_when_env(orig_doc, cm)
+	proj_then := extract_side_projections(ctx.view, 'then')
+	mut need := map[string]bool{}
+	defer {
+		fbmap(need)
+		fsmap(proj_then)
+		if cloned_dm {
+			unsafe {
+				w_env.free()
+				dm.free()
+			}
 		}
 	}
-	proj_then := extract_side_projections(ctx.view, 'then')
 	check_ui_projection_guards(ctx.contract_id, cid, doc, proj_then, t_map)!
-	mut need := map[string]bool{}
 	if !ctx.in_mutation && !ctx.self_stubbed && t_map.len > 0 && !is_ui_observation(orig_doc) {
 		need[''] = false
 	}
@@ -419,33 +571,67 @@ pub fn (mut ctx DriftContext) check_value(cid string, orig_doc Any) ! {
 		for p in preds {
 			ctx.mark_read(cid, p)
 		}
+		fstrs(preds)
 	}
 	if !used_plan {
-		for pred, raw_expected in t_map {
-			ctx.mark_read(cid, pred)
-			rel := if is_relational_table(raw_expected) {
-				normalize_rel(raw_expected.as_map(), ctx.view, pred)!
-			} else {
-				{
-					'eq': raw_expected
-				}
-			}
-			ptr := pred_pointer(proj_then, pred)
-			root_keys := keys_guard(rel) && pred !in proj_then
-			check_rel(doc, projected_value(doc, pred, ptr, root_keys)!, rel, proj_then, pred)!
-			obs_clause_paths(mut need, orig_doc, proj_then, ptr, rel, root_keys)
-		}
-		for pred, raw in map_field(ctx.view, 'invariants') {
-			rel := desugar_03_rel(j_map(raw) or { no_obj })
-			obs_clause_paths(mut need, orig_doc, proj_then, pred_pointer(proj_then, pred), rel,
-				keys_guard(rel) && pred !in proj_then)
-		}
+		ctx.check_unplanned(cid, doc, orig_doc, t_map, proj_then, mut need)!
 	}
 	if fr := j_map(at(j_map(doc) or { no_obj }, '_frame')) {
-		ctx.check_frame_map(cid, fr, !fr.values().any(is_unobserved_frame_entry(it)))!
+		mut all_obs := true
+		for _, fv in fr {
+			if is_unobserved_frame_entry(fv) {
+				all_obs = false
+				break
+			}
+		}
+		ctx.check_frame_map(cid, fr, all_obs)!
 	}
 	if need.len > 0 {
 		ctx.record_projected_obs(cid, orig_doc, need)!
+	}
+}
+
+fn (mut ctx DriftContext) check_unplanned(cid string, doc Any, orig_doc Any, t_map map[string]Any, proj map[string]string, mut need map[string]bool) ! {
+	mut shells := []Any{cap: t_map.len * 4 + 8}
+	defer {
+		free_shells(mut shells)
+	}
+	for pred, raw in t_map {
+		ctx.mark_read(cid, pred)
+		rel := if is_relational_table(raw) {
+			normalize_rel(raw.as_map(), ctx.view, pred, mut shells) or {
+				fs(pred)
+				return err
+			}
+		} else {
+			rm := {
+				'eq': raw
+			}
+			push_a(mut shells, Any(rm))
+			rm
+		}
+		ptr := pred_pointer(proj, pred)
+		rk := keys_guard(rel) && pred !in proj
+		pv := projected_value(doc, pred, ptr, rk) or {
+			fs(ptr)
+			fs(pred)
+			return err
+		}
+		check_rel(doc, pv, rel, proj, pred) or {
+			fs(ptr)
+			fs(pred)
+			return err
+		}
+		obs_clause_paths(mut need, orig_doc, proj, ptr, rel, rk)
+		fs(ptr)
+		fs(pred)
+	}
+	for pred, raw in map_field(ctx.view, 'invariants') {
+		rel := desugar_03_rel(j_map(raw) or { no_obj }, mut shells)
+		ptr := pred_pointer(proj, pred)
+		obs_clause_paths(mut need, orig_doc, proj, ptr, rel, keys_guard(rel) && pred !in proj)
+		fs(ptr)
+		fs(pred)
 	}
 }
 
@@ -471,8 +657,10 @@ fn (mut ctx DriftContext) build_self_stub(case_id string) !string {
 	if !ctx.in_mutation {
 		ctx.self_stubbed = true
 	}
-	ctx.record_input('.drift/self-stub/${ctx.contract_id}', 'sha256:self-stub')
-	return plan_stub(ctx.plan, case_id)!.json_str()
+	inp := '.drift/self-stub/${ctx.contract_id}'
+	ctx.record_input(inp, 'sha256:self-stub')
+	fs(inp)
+	return jenc_any(plan_stub(ctx.plan, case_id)!)
 }
 
 pub fn (mut ctx DriftContext) build_output(case_id string) !string {
@@ -487,192 +675,52 @@ pub fn (mut ctx DriftContext) build_stub(target string, case_id string, resolved
 		return ctx.build_self_stub(case_id)
 	}
 	view, plan := ctx.seam_producer(target, case_id, resolved_dir)!
-	return ctx.seam_payload(view, plan, case_id, plan_stub(plan, case_id)!)!.json_str()
+	defer {
+		free_map(view)
+		free_map(plan)
+	}
+	return ctx.seam_payload_json(view, plan, case_id, plan_stub(plan, case_id)!)
 }
 
 fn (ctx &DriftContext) fully_read_cases() []string {
-	mut out := []string{}
+	mut out := []string{cap: ctx.cases.len}
 	for cid in ctx.cases {
 		then := map_field(plan_case(ctx.view, cid), 'then')
-		if then.len > 0 && cid in ctx.read_keys && then.keys().all(ctx.read_keys[cid][it])
-			&& forbidden_writes_of(ctx.view, cid).all(ctx.read_keys[cid]['@frame:${it}']) {
-			out << cid
+		if then.len == 0 || cid !in ctx.read_keys {
+			continue
+		}
+		rk := ctx.read_keys[cid]
+		mut ok := true
+		for k, _ in then {
+			r := rk[k]
+			fs(k)
+			if !r {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		forb := forbidden_writes_of(ctx.view, cid)
+		for f in forb {
+			fk := '@frame:${f}'
+			if !rk[fk] {
+				ok = false
+			}
+			fs(fk)
+		}
+		fstrs(forb)
+		if ok {
+			out << cid.clone()
 		}
 	}
 	out.sort()
 	return out
 }
 
-fn inventory_ids(arr []Any, item string) []Any {
-	mut dst := []string{cap: arr.len + 1}
-	if item != '' {
-		dst << item
-	}
-	for v in arr {
-		s := v.str()
-		if s !in dst {
-			dst << s
-		}
-	}
-	if item != '' {
-		dst.sort()
-	}
-	return dst.map(Any(it))
-}
-
-fn update_shard_and_meta(events_dir string, event_line string, cls string, canon_test string, inputs map[string]string, self_stubbed bool) ! {
-	os.mkdir_all(events_dir)!
-	base := os.join_path(events_dir, 'v-shard')
-	// Keep lock inode shared by waiters.
-	handle := lock_shard(base + '.lock')!
-	defer {
-		unlock_shard(handle)
-	}
-	meta := base + '.meta.json'
-	raw := os.read_file(meta) or {
-		if !os.is_not_exist(err) {
-			return err
-		}
-		''
-	}
-	defer {
-		unsafe { raw.free() }
-	}
-
-	inv := if raw == '' {
-		no_obj
-	} else {
-		decode_object(raw) or { return error('corrupt v-shard.meta.json') }
-	}
-	mut all_inputs := map_field(inv, 'inputs').clone()
-	if inputs.len > 0 {
-		mut my_inps := map_field(all_inputs, canon_test).clone()
-		for k, v in inputs {
-			my_inps[k] = v
-		}
-		all_inputs[canon_test] = my_inps
-	}
-	mut meta_obj := {
-		'version': Any(1)
-		'classes': Any(inventory_ids(arr_field(inv, 'classes'), cls))
-		'tests':   Any(inventory_ids(arr_field(inv, 'tests'), canon_test))
-	}
-	snap := os.getenv('DRIFT_SNAPSHOT').trim_space()
-	if snap.len in [40, 64] {
-		meta_obj['snapshot'] = snap
-	}
-	if all_inputs.len > 0 {
-		meta_obj['inputs'] = all_inputs
-	}
-	stubs := inventory_ids(arr_field(inv, 'self_stubbed'), if self_stubbed {
-		canon_test
-	} else {
-		''
-	})
-	for k, v in {
-		'self_stubbed': Any(stubs)
-		'env':          Any(resolve_env_map()!)
-	} {
-		if v.as_array().len > 0 {
-			meta_obj[k] = v
-		}
-	}
-	tmp := '${base}.meta.${os.getpid()}.tmp'
-	os.rm(tmp) or {
-		if !os.is_not_exist(err) {
-			return err
-		}
-	}
-	stage := os.vfopen(tmp, 'wbx')!
-	defer {
-		os.rm(tmp) or {}
-	}
-	write_and_close(stage, Any(meta_obj).json_str() + '\n')!
-	write_and_close(os.vfopen(base + '.jsonl', 'ab')!, event_line + '\n')!
-	// os.mv can fall back to a non-atomic copy.
-	rename_shard(tmp, meta)!
-}
-
-fn write_and_close(f &C.FILE, text string) ! {
-	n := uint(text.len)
-	written := C.fwrite(text.str, 1, n, f)
-	if C.fclose(f) != 0 || written != n {
-		return error('cannot write V bridge output')
-	}
-}
-
-fn run_in_process_mutants(opts RunOptions, base DriftContext, cb fn (mut DriftContext) !) ! {
-	if opts.events_dir != '' && opts.mutation_events_dir == '' {
-		return
-	}
-	mut_dir := from_env(opts.mutation_events_dir, 'DRIFT_MUTATION_EVENTS')
-	mut_file := os.getenv('DRIFT_MUTANTS').trim_space()
-	if mut_dir == '' || !os.is_file(mut_file) {
-		return
-	}
-	raw := os.read_file(mut_file)!
-	manifest_id := 'sha256:${sha256.hexhash(raw)}'
-	doc := decode_object(raw) or { return error('invalid DRIFT_MUTANTS JSON') }
-	os.mkdir_all(mut_dir)!
-	out_file := os.join_path(mut_dir, 'v-${os.getpid()}-mutants.jsonl')
-	mut new_lines := ''
-	for c_item in arr_field(doc, 'contracts') {
-		cm := j_map(c_item) or { continue }
-		if str_field(cm, 'id') != opts.contract {
-			continue
-		}
-		cdig := str_field(cm, 'digest')
-		for item in arr_field(cm, 'mutants') {
-			mm := j_map(item) or { continue }
-			mcase, mid, mpath := str_field(mm, 'case'), str_field(mm, 'id'), str_field(mm, 'path')
-			mafter := mm['after'] or { continue }
-			if mcase !in opts.cases || mid == '' {
-				continue
-			}
-			mut checked := false
-			side := pointer_segments(mpath)[2] or { '' }
-			mut mut_ctx := DriftContext{
-				...base
-				view:               if side == 'seam' {
-					base.view
-				} else {
-					apply_mutant_to_view(base.view, mcase, mpath, mafter)
-				}
-				in_mutation:        true
-				mutant_case:        mcase
-				mutant_rel:         if side == 'when' { no_obj } else { map_field(mm, 'rel') }
-				seam_mutant:        if side == 'seam' { mm } else { no_obj }
-				mut_target_checked: &checked
-			}
-			mut outcome := 'survived'
-			cb(mut mut_ctx) or { outcome = if checked { 'killed' } else { 'inconclusive' } }
-			ev := {
-				'manifest': manifest_id
-				'contract': opts.contract
-				'digest':   cdig
-				'mutant':   mid
-				'case':     mcase
-				'outcome':  outcome
-				'control':  'passed'
-			}
-			new_lines += json2.encode(ev) + '\n'
-		}
-	}
-	write_and_close(os.vfopen(out_file, 'ab')!, new_lines)!
-}
-
-pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
-	if opts.contract.trim_space() == '' || opts.cases.len == 0 {
-		return error('contract and cases are required')
-	}
-	cls, _, canon_test := canonical_test_id(opts.test)!
-	view := load_contract_view(opts.contract, opts.resolved_dir)!
-	plan := load_contract_plan(opts.contract, opts.resolved_dir, view)
-	digest := (view['ref'] or { Any(str_field(view, 'digest')) }).str()
-	ev_raw := from_env(opts.events_dir, 'DRIFT_EVENTS')
-	sd := resolve_state_dir(os.getwd())!
-	ev_dir := if ev_raw == '' { default_state_events_dir(sd) } else { ev_raw }
-	base := DriftContext{
+fn new_ctx(opts RunOptions, canon_test string, view map[string]Any, plan map[string]Any) &DriftContext {
+	return &DriftContext{
 		contract_id:    opts.contract
 		test_id:        opts.test
 		canonical_test: canon_test
@@ -680,47 +728,208 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 		level:          if opts.level != '' { opts.level } else { 'unit' }
 		view:           view
 		plan:           plan
+		mutant_rel:     unsafe { no_obj }
+		seam_mutant:    unsafe { no_obj }
 	}
-	mut ctx := base
+}
+
+fn run_in_process_mutants(o RunOptions, ct string, view map[string]Any, plan map[string]Any, cb fn (mut DriftContext) !) ! {
+	if o.events_dir != '' && o.mutation_events_dir == '' { return }
+	md, mf := from_env(o.mutation_events_dir, 'DRIFT_MUTATION_EVENTS'), env_s('DRIFT_MUTANTS')
+	defer {
+		fs(md)
+		fs(mf)
+	}
+	if md == '' || !path_is_file(mf) { return }
+	raw := os.read_file(mf)!
+	defer { fs(raw) }
+	h := sha256_hex(unsafe { raw.str.vbytes(raw.len) })
+	mid_id := 'sha256:${h}'
+	fs(h)
+	defer { fs(mid_id) }
+	doc := decode_object(raw) or {
+		free_err(err)
+		return error('invalid DRIFT_MUTANTS JSON')
+	}
+	defer { free_map(doc) }
+	ensure_dir(md)!
+	fnm := 'v-${os.getpid()}-mutants.jsonl'
+	of := pjoin(md, fnm)
+	fs(fnm)
+	defer { fs(of) }
+	mut sb := new_sb(256)
+	defer { drop_sb(mut sb) }
+	for ci in arr_field(doc, 'contracts') {
+		cm := j_map(ci) or { continue }
+		if str_field(cm, 'id') != o.contract { continue }
+		cdig := str_field(cm, 'digest')
+		for it in arr_field(cm, 'mutants') {
+			mm := j_map(it) or { continue }
+			mc_id, mid, mp := str_field(mm, 'case'), str_field(mm, 'id'), str_field(mm, 'path')
+			ma := mm['after'] or { continue }
+			if mc_id !in o.cases || mid == '' { continue }
+			mut chk := false
+			segs := pointer_segments(mp)
+			side := segs[2] or { '' }
+			mut sh := []Any{cap: segs.len + 4}
+			mv := if side == 'seam' {
+				view
+			} else {
+				apply_mutant_to_view(view, mc_id, mp, ma, mut sh)
+			}
+			mut mc := DriftContext{
+				contract_id:        o.contract
+				test_id:            o.test
+				canonical_test:     ct
+				cases:              o.cases
+				level:              if o.level != '' { o.level } else { 'unit' }
+				view:               mv
+				plan:               plan
+				in_mutation:        true
+				mutant_case:        mc_id
+				mutant_rel:         if side == 'when' { no_obj } else { map_field(mm, 'rel') }
+				seam_mutant:        if side == 'seam' { mm } else { no_obj }
+				mut_target_checked: &chk
+			}
+			fstrs(segs)
+			mut out := 'survived'
+			cb(mut mc) or {
+				free_err(err)
+				out = if chk { 'killed' } else { 'inconclusive' }
+			}
+			free_ctx_owned(mut mc)
+			free_shells(mut sh)
+			ev := {
+				'manifest': mid_id
+				'contract': o.contract
+				'digest':   cdig
+				'mutant':   mid
+				'case':     mc_id
+				'outcome':  out
+				'control':  'passed'
+			}
+			json2.encode_append(ev, mut sb)
+			sb.write_u8(`\n`)
+			fsmap(ev)
+		}
+	}
+	out_s := sb.str()
+	defer {
+		fs(out_s)
+	}
+	write_and_close(os.vfopen(of, 'ab')!, out_s)!
+}
+
+fn str_any_arr(xs []string) []Any {
+	mut out := []Any{cap: xs.len}
+	for x in xs {
+		out << Any(x)
+	}
+	return out
+}
+
+pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
+	if opts.contract.trim_space() == '' || opts.cases.len == 0 {
+		return error('contract and cases are required')
+	}
+	cls, mth, canon_test := canonical_test_id(opts.test)!
+	defer {
+		fs(cls)
+		fs(mth)
+		fs(canon_test)
+	}
+	view := load_contract_view(opts.contract, opts.resolved_dir)!
+	plan := load_contract_plan(opts.contract, opts.resolved_dir, view)
+	defer {
+		free_map(view)
+		free_map(plan)
+	}
+	dref := str_field(view, 'ref')
+	dig := if dref != '' { dref } else { str_field(view, 'digest') }
+	ev_raw, cwd := from_env(opts.events_dir, 'DRIFT_EVENTS'), os.getwd()
+	defer {
+		fs(ev_raw)
+		fs(cwd)
+	}
+	sd := resolve_state_dir(cwd)!
+	ev_dir := if ev_raw == '' { default_state_events_dir(sd) } else { ev_raw.clone() }
+	defer {
+		fs(sd)
+		fs(ev_dir)
+	}
+	mut ctx := new_ctx(opts, canon_test, view, plan)
+	defer {
+		free_ctx_owned(mut ctx)
+		unsafe { free(ctx) }
+	}
 	mut outcome := 'passed'
 	mut run_err := ''
+	mut ret_err := false
+	defer {
+		if !ret_err {
+			fs(run_err)
+		}
+	}
 	cb(mut ctx) or {
 		outcome = 'failed'
-		run_err = err.msg()
+		run_err = err.msg().clone()
+		free_err(err)
 	}
 	if ev_dir != '' {
+		read_list := if outcome == 'passed' { ctx.fully_read_cases() } else { []string{} }
+		mut evs := []Any{cap: 16 + read_list.len * 3}
+		defer {
+			fstrs(read_list)
+			free_shells(mut evs)
+		}
+		ca := str_any_arr(opts.cases)
+		evs << Any(ca)
 		mut ev := {
-			'cases':    Any(opts.cases.map(Any(it)))
+			'cases':    Any(ca)
 			'contract': opts.contract
 			'level':    ctx.level
 			'outcome':  outcome
 			'test':     opts.test
 		}
-
-		if digest != '' {
-			ev['digest'] = digest
+		evs << Any(ev)
+		if dig != '' {
+			ev['digest'] = dig
 		}
-		read_list := if outcome == 'passed' { ctx.fully_read_cases() } else { []string{} }
 		if read_list.len > 0 {
-			ev['read'] = read_list.map(Any(it))
+			ra := str_any_arr(read_list)
+			evs << Any(ra)
+			ev['read'] = Any(ra)
 		}
 		if str_field(view, 'drift') == '0.3' {
-			supported_03 := ['rel-keys-guard/1', 'rel-linear-balance/1', 'rel-peer-sum/1',
-				'rel-series/1', 'rel-tol/1', 'unit-conversion/1']
+			sup := ['rel-keys-guard/1', 'rel-linear-balance/1', 'rel-peer-sum/1', 'rel-series/1',
+				'rel-tol/1', 'unit-conversion/1']!
 			for item in arr_field(view, 'required_capabilities') {
-				if item.str() !in supported_03 {
-					return error('bridge.capability_unsupported:${item.str()}')
+				s := j_str(item) or { '' }
+				if s !in sup {
+					return error('bridge.capability_unsupported:${s}')
 				}
 			}
 			ev['schema'] = '0.3'
-			ev['capabilities'] = supported_03.map(Any(it))
+			mut caps_a := []Any{cap: sup.len}
+			for sc in sup {
+				caps_a << Any(sc)
+			}
+			evs << Any(caps_a)
+			ev['capabilities'] = Any(caps_a)
 			if outcome == 'passed' && !ctx.self_stubbed && ctx.observations.len > 0 {
-				syms := ctx.touched_symbols.sorted().map(Any(it))
+				ss := ctx.touched_symbols.sorted()
+				syms := str_any_arr(ss)
+				fstr_buf(ss)
+				evs << Any(syms)
 				mut obs_out := map[string]Any{}
+				evs << Any(obs_out)
 				for ck in read_list {
 					payload := ctx.observations[ck] or { continue }
 					has_fr := ck in ctx.obs_frames
-					if !observation_fits(payload) || (!has_fr && forbidden_writes_of(view, ck).len > 0) {
+					forb := if has_fr { []string{} } else { forbidden_writes_of(view, ck) }
+					fl := forb.len
+					fstrs(forb)
+					if !observation_fits(payload) || (!has_fr && fl > 0) {
 						continue
 					}
 					mut env_m := {
@@ -728,42 +937,53 @@ pub fn run_drift_case(opts RunOptions, cb fn (mut DriftContext) !) !string {
 						'payload': payload
 						'schema':  Any('drift.observation/1')
 					}
+					evs << Any(env_m)
 					if syms.len > 0 {
-						env_m['touched_symbols'] = syms
+						env_m['touched_symbols'] = Any(syms)
 					}
 					if has_fr {
-						env_m['frame'] = {
-							'writes': Any(ctx.obs_frames[ck].map(Any(it)))
+						wa := str_any_arr(ctx.obs_frames[ck])
+						fm := {
+							'writes': Any(wa)
 						}
+						evs << Any(wa)
+						evs << Any(fm)
+						env_m['frame'] = Any(fm)
 					}
-					obs_out[ck] = env_m
+					obs_out[ck] = Any(env_m)
 				}
 				if obs_out.len > 0 {
-					ev['observations'] = obs_out
+					ev['observations'] = Any(obs_out)
 				}
 			}
 		}
-		update_shard_and_meta(ev_dir, Any(ev).json_str(), cls, canon_test, ctx.inputs,
-			ctx.self_stubbed)!
+		ev_json := jenc_any(Any(ev))
+		defer {
+			fs(ev_json)
+		}
+		update_shard_and_meta(ev_dir, ev_json, cls, canon_test, ctx.inputs, ctx.self_stubbed)!
 	}
 	if outcome != 'passed' {
+		ret_err = true
 		return error(run_err)
 	}
-	run_in_process_mutants(opts, base, cb)!
+	run_in_process_mutants(opts, canon_test, view, plan, cb)!
 	return outcome
 }
 
 pub fn (mut ctx DriftContext) record_touched_symbol(sym string) {
 	s := sym.trim_space()
 	if s != '' && s !in ctx.touched_symbols {
-		ctx.touched_symbols << s
+		push_s(mut ctx.touched_symbols, s)
+	} else {
+		fs(s)
 	}
 }
 
 fn observation_fits(payload Any) bool {
-	encoded := payload.json_str()
+	encoded := jenc_any(payload)
 	fits := encoded.len <= 4096
-	unsafe { encoded.free() }
+	fs(encoded)
 	return fits
 }
 
@@ -772,17 +992,21 @@ pub fn (mut ctx DriftContext) record_observation(case_id string, payload Any) {
 		return
 	}
 	if observation_fits(payload) {
-		ctx.observations[case_id] = payload
+		ctx.set_obs(case_id, clone_any(payload))
 	} else {
-		ctx.observations.delete(case_id)
+		ctx.del_obs(case_id)
 	}
 }
 
 pub fn require_capabilities(required []string) ! {
 	for cap in required {
 		k := cap.trim_space()
-		if k !in bridge_capabilities_list {
-			return error('bridge.capability_unsupported:${k}')
+		ok := k in bridge_capabilities_list
+		if !ok {
+			msg := 'bridge.capability_unsupported:${k}'
+			fs(k)
+			return error(msg)
 		}
+		fs(k)
 	}
 }

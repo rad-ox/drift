@@ -99,3 +99,13 @@ export declare function evaluateScenarioMatrix(...args: unknown[]): unknown;
 export declare function evaluateTaskRecovery(...args: unknown[]): unknown;
 export declare function expandDomain(domain: Record<string, unknown>, mutated?: boolean): Record<string, unknown>[];
 export declare function observeUiSequence(...args: unknown[]): unknown;
+
+export interface VitestGlobalSetupOptions {
+  cwd?: string;
+  cli?: string;
+  eventsRoot?: string;
+}
+
+export declare function createVitestGlobalSetup(
+  opts?: VitestGlobalSetupOptions
+): () => Promise<() => Promise<void>>;

@@ -159,142 +159,58 @@ export function observeUiSequence(spec) {
   const rawFocusTrace = transRaw.focus_trace ?? transRaw.focusTrace;
   const focusTrace = Array.isArray(rawFocusTrace) ? rawFocusTrace : [];
 
-  const noticeRole = roles.notice;
-  const detailRole = roles.detail;
-  const summaryRole = roles.summary;
-  const noticeSem = String(noticeRole?.semantic_role ?? noticeRole?.role ?? '').toLowerCase();
-
-  const afterFocusRole = String(afterRaw.input_focus_role ?? afterRaw.inputFocusRole ?? '');
-  const beforeFocusRole = String(before.input_focus_role ?? before.inputFocusRole ?? '');
-  const rawSteals = transRaw.unexpected_focus_steals ?? transRaw.unexpectedFocusSteals;
-  const hasFocusObs = isFinNum(rawSteals) || Array.isArray(rawFocusTrace) || Boolean(afterFocusRole || beforeFocusRole);
-  let unexpectedFocusSteals = isFinNum(rawSteals) ? Number(rawSteals) : (hasFocusObs ? 0 : null);
-  if (noticeRole?.presence === 'visible' && noticeSem === 'alert' && (focusTrace.includes('notice') || afterFocusRole === 'notice')) {
-    unexpectedFocusSteals = (unexpectedFocusSteals ?? 0) + 1;
+  const nr = roles.notice, dr = roles.detail, sr = roles.summary, nSem = String(nr?.semantic_role ?? nr?.role ?? '').toLowerCase();
+  const aFoc = String(afterRaw.input_focus_role ?? afterRaw.inputFocusRole ?? ''), bFoc = String(before.input_focus_role ?? before.inputFocusRole ?? '');
+  const rSt = transRaw.unexpected_focus_steals ?? transRaw.unexpectedFocusSteals;
+  let uSt = isFinNum(rSt) ? Number(rSt) : (Array.isArray(rawFocusTrace) || Boolean(aFoc || bFoc) ? 0 : null);
+  if (nr?.presence === 'visible' && nSem === 'alert' && (focusTrace.includes('notice') || aFoc === 'notice')) uSt = (uSt ?? 0) + 1;
+  const sBef = before.selected_entity_id ?? before.selectedEntityId, sAft = afterRaw.selected_entity_id ?? afterRaw.selectedEntityId ?? sr?.selected_entity_id;
+  const selP = boolOrNull(afterRaw.selection_preserved, sBef !== undefined && sAft !== undefined ? sBef === sAft : null);
+  const dBef = isObj(before.dirty_inputs ?? before.dirtyInputs) ? (before.dirty_inputs ?? before.dirtyInputs) : null;
+  const dAft = isObj(afterRaw.dirty_inputs ?? afterRaw.dirtyInputs) ? (afterRaw.dirty_inputs ?? afterRaw.dirtyInputs) : null;
+  const dirP = boolOrNull(afterRaw.dirty_inputs_preserved, dBef && dAft ? JSON.stringify(dBef) === JSON.stringify(dAft) : null);
+  const aBef = before.scroll_anchor_id ?? before.scrollAnchorId, aAft = afterRaw.scroll_anchor_id ?? afterRaw.scrollAnchorId;
+  const scrP = boolOrNull(afterRaw.scroll_context_preserved, aBef !== undefined && aAft !== undefined ? (aBef === aAft && Math.abs(Number(afterRaw.scroll_offset_delta ?? 0)) <= 2) : null);
+  const trgR = boolOrNull(afterRaw.trigger_restored, bFoc && aFoc ? aFoc === bFoc : null);
+  let nPre = boolOrNull(afterRaw.notice_precedes_detail, null);
+  if (nr?.presence === 'visible' && dr?.presence === 'visible') {
+    const nRk = nr.geometry?.reading_order_rank, dRk = dr.geometry?.reading_order_rank;
+    if (isFinNum(nRk) && isFinNum(dRk)) nPre = nRk < dRk;
+    else if (isFinNum(nr.geometry?.y) && isFinNum(dr.geometry?.y)) nPre = nr.geometry.y < dr.geometry.y || (nr.geometry.y === dr.geometry.y && Number(nr.geometry?.x ?? 0) <= Number(dr.geometry?.x ?? 0));
   }
-
-  const selectedBefore = before.selected_entity_id ?? before.selectedEntityId;
-  const selectedAfter = afterRaw.selected_entity_id ?? afterRaw.selectedEntityId ?? summaryRole?.selected_entity_id;
-  const selectionPreserved = boolOrNull(
-    afterRaw.selection_preserved,
-    selectedBefore !== undefined && selectedAfter !== undefined ? selectedBefore === selectedAfter : null,
-  );
-
-  const dirtyBefore = isObj(before.dirty_inputs ?? before.dirtyInputs) ? (before.dirty_inputs ?? before.dirtyInputs) : null;
-  const dirtyAfter = isObj(afterRaw.dirty_inputs ?? afterRaw.dirtyInputs) ? (afterRaw.dirty_inputs ?? afterRaw.dirtyInputs) : null;
-  const dirtyInputsPreserved = boolOrNull(
-    afterRaw.dirty_inputs_preserved,
-    dirtyBefore && dirtyAfter ? JSON.stringify(dirtyBefore) === JSON.stringify(dirtyAfter) : null,
-  );
-
-  const anchorBefore = before.scroll_anchor_id ?? before.scrollAnchorId;
-  const anchorAfter = afterRaw.scroll_anchor_id ?? afterRaw.scrollAnchorId;
-  const scrollDelta = Number(afterRaw.scroll_offset_delta ?? 0);
-  const scrollContextPreserved = boolOrNull(
-    afterRaw.scroll_context_preserved,
-    anchorBefore !== undefined && anchorAfter !== undefined ? (anchorBefore === anchorAfter && Math.abs(scrollDelta) <= 2) : null,
-  );
-
-  const triggerRestored = boolOrNull(
-    afterRaw.trigger_restored,
-    beforeFocusRole && afterFocusRole ? afterFocusRole === beforeFocusRole : null,
-  );
-
-  let noticePrecedesDetail = boolOrNull(afterRaw.notice_precedes_detail, null);
-  if (noticeRole?.presence === 'visible' && detailRole?.presence === 'visible') {
-    const nRank = noticeRole.geometry?.reading_order_rank;
-    const dRank = detailRole.geometry?.reading_order_rank;
-    if (isFinNum(nRank) && isFinNum(dRank)) {
-      noticePrecedesDetail = nRank < dRank;
-    } else if (isFinNum(noticeRole.geometry?.y) && isFinNum(detailRole.geometry?.y)) {
-      noticePrecedesDetail = noticeRole.geometry.y < detailRole.geometry.y
-        || (noticeRole.geometry.y === detailRole.geometry.y && Number(noticeRole.geometry?.x ?? 0) <= Number(detailRole.geometry?.x ?? 0));
-    }
+  const dMat = boolOrNull(afterRaw.detail_matches_selection, dr?.presence === 'visible' && dr.bound_entity_id !== undefined && sAft !== undefined ? dr.bound_entity_id === sAft : null);
+  const cSum = evaluateWcag22Contrast(elements), rCl = s.presentation?.clipping, rFv = s.presentation?.focus_visibility;
+  let uCl = finOrNull(rCl?.unintentional_clipped_count), sCon = finOrNull(rCl?.scrollable_containers_count);
+  let fObs = finOrNull(rFv?.fully_obscured_count), pObs = finOrNull(rFv?.partially_obscured_count);
+  if (elements.length > 0 && uCl === null && sCon === null) {
+    uCl = sCon = 0;
+    for (const el of elements) { const cr = evaluateElementClipping(el); if (cr.clipped) uCl += 1; if (cr.scrollable) sCon += 1; }
   }
-
-  const detailMatchesSelection = boolOrNull(
-    afterRaw.detail_matches_selection,
-    detailRole?.presence === 'visible' && detailRole.bound_entity_id !== undefined && selectedAfter !== undefined
-      ? detailRole.bound_entity_id === selectedAfter
-      : null,
-  );
-
-  const contrastSummary = evaluateWcag22Contrast(elements);
-  const rawClip = s.presentation?.clipping;
-  let unintentionalClipped = finOrNull(rawClip?.unintentional_clipped_count);
-  let scrollableContainers = finOrNull(rawClip?.scrollable_containers_count);
-  const rawFocusVis = s.presentation?.focus_visibility;
-  let fullyObscured = finOrNull(rawFocusVis?.fully_obscured_count);
-  let partiallyObscured = finOrNull(rawFocusVis?.partially_obscured_count);
-
-  if (elements.length > 0 && unintentionalClipped === null && scrollableContainers === null) {
-    unintentionalClipped = 0;
-    scrollableContainers = 0;
-    for (const el of elements) {
-      const cRes = evaluateElementClipping(el);
-      if (cRes.clipped) unintentionalClipped += 1;
-      if (cRes.scrollable) scrollableContainers += 1;
-    }
+  if (elements.length > 0 && fObs === null && pObs === null) {
+    let ff = 0, fp = 0, mf = 0;
+    for (const el of elements) { const fr = evaluateFocusObscuration(el, null); if (fr.status === 'measured') { mf += 1; if (fr.fullyObscured) ff += 1; if (fr.partiallyObscured) fp += 1; } }
+    if (mf > 0) { fObs = ff; pObs = fp; }
   }
-  if (elements.length > 0 && fullyObscured === null && partiallyObscured === null) {
-    let fFull = 0;
-    let fPart = 0;
-    let mFocus = 0;
-    for (const el of elements) {
-      const fRes = evaluateFocusObscuration(el, null);
-      if (fRes.status === 'measured') {
-        mFocus += 1;
-        if (fRes.fullyObscured) fFull += 1;
-        if (fRes.partiallyObscured) fPart += 1;
-      }
-    }
-    if (mFocus > 0) {
-      fullyObscured = fFull;
-      partiallyObscured = fPart;
-    }
-  }
-
-  const contrastUnverifiable = Number(s.presentation?.contrast_wcag22?.unverifiable_count ?? contrastSummary.unverifiableCount);
-  if (contrastUnverifiable > 0) {
-    unverifiableChecks += contrastUnverifiable;
-    unverifiableReasons.push(`contrast_unverifiable:${contrastUnverifiable}`);
-  }
-  if (surfaceFound && measuredChecks === 0 && contrastSummary.measuredCount === 0) {
-    unverifiableChecks += 1;
-    unverifiableReasons.push('ui.unmeasured_surface');
-  }
-
-  const hasVp = isFinNum(s.documentWidth) && isFinNum(s.viewportWidth) && Number(s.viewportWidth) > 0;
-  const rawContrast = s.presentation?.contrast_wcag22;
-  const presentation = {
-    horizontal_overflow_px: finOrNull(s.presentation?.horizontal_overflow_px) ?? (hasVp ? Math.max(0, Number(s.documentWidth) - Number(s.viewportWidth)) : null),
-    clipping: { unintentional_clipped_count: unintentionalClipped, scrollable_containers_count: scrollableContainers },
-    focus_visibility: { fully_obscured_count: fullyObscured, partially_obscured_count: partiallyObscured },
-    contrast_wcag22: {
-      text_normal_min: finOrNull(rawContrast?.text_normal_min) ?? contrastSummary.textNormalMin,
-      text_large_min: finOrNull(rawContrast?.text_large_min) ?? contrastSummary.textLargeMin,
-      ui_component_min: finOrNull(rawContrast?.ui_component_min) ?? contrastSummary.uiComponentMin,
-      violations_count: finOrNull(rawContrast?.violations_count) ?? (contrastSummary.measuredCount > 0 ? contrastSummary.violationsCount : null),
-      unverifiable_count: contrastUnverifiable,
-    },
+  const cUnv = Number(s.presentation?.contrast_wcag22?.unverifiable_count ?? cSum.unverifiableCount);
+  if (cUnv > 0) { unverifiableChecks += cUnv; unverifiableReasons.push(`contrast_unverifiable:${cUnv}`); }
+  if (surfaceFound && measuredChecks === 0 && cSum.measuredCount === 0) { unverifiableChecks += 1; unverifiableReasons.push('ui.unmeasured_surface'); }
+  const hVp = isFinNum(s.documentWidth) && isFinNum(s.viewportWidth) && Number(s.viewportWidth) > 0, rC = s.presentation?.contrast_wcag22;
+  const pres = {
+    horizontal_overflow_px: finOrNull(s.presentation?.horizontal_overflow_px) ?? (hVp ? Math.max(0, Number(s.documentWidth) - Number(s.viewportWidth)) : null),
+    clipping: { unintentional_clipped_count: uCl, scrollable_containers_count: sCon },
+    focus_visibility: { fully_obscured_count: fObs, partially_obscured_count: pObs },
+    contrast_wcag22: { text_normal_min: finOrNull(rC?.text_normal_min) ?? cSum.textNormalMin, text_large_min: finOrNull(rC?.text_large_min) ?? cSum.textLargeMin, ui_component_min: finOrNull(rC?.ui_component_min) ?? cSum.uiComponentMin, violations_count: finOrNull(rC?.violations_count) ?? (cSum.measuredCount > 0 ? cSum.violationsCount : null), unverifiable_count: cUnv },
   };
-
-  const recovery = evaluateTaskRecovery(s, before, afterRaw);
-  const capabilities = explicitCaps ?? deriveObservedCapabilities(s, rawRoles, elements, before, transRaw, afterRaw, contrastSummary);
-
+  const rec = evaluateTaskRecovery(s, before, afterRaw), caps = explicitCaps ?? deriveObservedCapabilities(s, rawRoles, elements, before, transRaw, afterRaw, cSum);
   return {
-    schema: 'drift.ui-observation/1', surface_found: surfaceFound, surfaceFound,
-    adapter: { name: adapterName, capabilities },
-    ...(s.environment_ref ? { environment_ref: s.environment_ref } : {}),
-    roles,
+    schema: 'drift.ui-observation/1', surface_found: surfaceFound, surfaceFound, adapter: { name: adapterName, capabilities: caps },
+    ...(s.environment_ref ? { environment_ref: s.environment_ref } : {}), roles,
     sequence: {
-      before: { ...before, ...(beforeFocusRole ? { input_focus_role: beforeFocusRole } : {}), ...(selectedBefore !== undefined ? { selected_entity_id: selectedBefore } : {}), ...(anchorBefore !== undefined ? { scroll_anchor_id: anchorBefore } : {}), ...(dirtyBefore ? { dirty_inputs: dirtyBefore } : {}) },
-      action,
-      transition: { configured_duration_ms: configuredMs, observed_duration_ms: observedMs, unexpected_focus_steals: unexpectedFocusSteals },
-      after: { ...afterRaw, input_focus_role: afterFocusRole, selection_preserved: selectionPreserved, dirty_inputs_preserved: dirtyInputsPreserved, scroll_context_preserved: scrollContextPreserved, trigger_restored: triggerRestored, notice_precedes_detail: noticePrecedesDetail, detail_matches_selection: detailMatchesSelection, ...recovery },
+      before: { ...before, ...(bFoc ? { input_focus_role: bFoc } : {}), ...(sBef !== undefined ? { selected_entity_id: sBef } : {}), ...(aBef !== undefined ? { scroll_anchor_id: aBef } : {}), ...(dBef ? { dirty_inputs: dBef } : {}) },
+      action, transition: { configured_duration_ms: configuredMs, observed_duration_ms: observedMs, unexpected_focus_steals: uSt },
+      after: { ...afterRaw, input_focus_role: aFoc, selection_preserved: selP, dirty_inputs_preserved: dirP, scroll_context_preserved: scrP, trigger_restored: trgR, notice_precedes_detail: nPre, detail_matches_selection: dMat, ...rec },
     },
-    presentation,
-    evidence: { measured_checks: measuredChecks, not_applicable_checks: notApplicableChecks, unverifiable_checks: unverifiableChecks, unverifiable_reasons: unverifiableReasons },
+    presentation: pres, evidence: { measured_checks: measuredChecks, not_applicable_checks: notApplicableChecks, unverifiable_checks: unverifiableChecks, unverifiable_reasons: unverifiableReasons },
     ...(elements.length ? { elements } : {}),
   };
 }

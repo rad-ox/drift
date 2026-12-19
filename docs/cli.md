@@ -14,6 +14,7 @@
 | Command | Tier | Synopsis |
 |---|---|---|
 | [`drift check`](#drift-check) | **Free** | `drift check <file\|dir>... [--profiles DIR] [--json \| --as text\|json\|diagnostics] [--stdin --stdin-path FILE]` |
+| [`drift dev`](#drift-dev) | **Free** | `drift dev [<file\|dir>...] [--prove] [--events FILE\|DIR...] [--profiles DIR] [--config FILE] [--state-dir DIR] [--json]` |
 | [`drift status`](#drift-status) | **Free** | `drift status [<file\|dir>...] [--events FILE\|DIR...] [--profiles DIR] [--config FILE] [--json \| --as summary]` |
 | [`drift show`](#drift-show) | **Free** | `drift show [<file\|dir>...] [--as json\|text\|md] [--out DIR] [--profiles DIR]` |
 | [`drift export`](#drift-export) | **Free** | `drift export views [<file\|dir>...] --out DIR [--profiles DIR]` |
@@ -22,19 +23,21 @@
 | [`drift approve`](#drift-approve) | **Free** | `drift approve <file\|dir>... --by OWNER [--at TIME] [--pin-sources] [--profiles DIR]` |
 | [`drift explain`](#drift-explain) | **Free** | `drift explain <code>` |
 | [`drift version`](#drift-version) | **Free** | `drift version` |
-| [`drift review`](#drift-review) | **Free** | `drift review <file\|dir>... [--brief] [--base <file\|dir\|ref> [--delta]] [--upstream FILE\|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE\|DIR...] [--as json\|md\|summary]` |
+| [`drift review`](#drift-review) | **Free** | `drift review <file\|dir>... [--brief] [--changed] [--split-groups] [--base <file\|dir\|ref> [--delta]] [--upstream FILE\|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE\|DIR...] [--as json\|md\|summary]` |
 | [`drift new`](#drift-new) | **Free** | `drift new <file> [--profile REF] [--from FILE \| --openapi FILE \| --from-upstream FILE\|DIR [--resource RES] \| --from-recall ID] [--code PATH...] [--intent TEXT] [--profiles DIR]` |
-| [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--bound] [--taplo]` |
+| [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--bound] [--taplo] [--harness RUNNER]` |
 | [`drift start`](#drift-start) | **Free** | `drift start <owner> [dir] [--pin TEST] [--profile REF]` |
 | [`drift case`](#drift-case) | **Free** | `drift case add <file> [<id>] [--case ID --ask TEXT [--blocks PHASE] \| --from-intent] [--profiles DIR]` |
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
 | [`drift run`](#drift-run) | **Free** | `drift run [--events DIR] [--gate] [--state-dir DIR] [--profiles DIR] [--config FILE] -- <cmd> [args...]` |
+| [`drift release-status`](#drift-release-status) | **Free** | `drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--profiles DIR] [--config FILE] [--state-dir DIR] [--json]` |
 | [`drift bridge`](#drift-bridge) | **Free** | `drift bridge certify --capabilities FILE [--with-verifier] [--timeout-ms N] [--as text\|json \| --json] -- <adapter-cmd> [args...]` |
 | [`drift eval`](#drift-eval) | **Free** | `drift eval <file\|id>#<case> --observation FILE\|- [--profiles DIR] [--as text\|json \| --json]` |
 | [`drift record`](#drift-record) | **Free** | `drift record [--out FILE] [--runs N] [--profile REF] [--redact RE...] -- <cmd> [args...]` |
 | [`drift map`](#drift-map) | **Free** | `drift map [<file\|dir>] [--view cases\|flow\|state] [--focus REF...] [--depth N] [--max-nodes N] [--skip N] [--flow] [--what-if FILE]... [--as text\|json\|mermaid \| --json] [--profiles DIR]` |
 | [`drift doctor`](#drift-doctor) | **Free** | `drift doctor [<dir>] [--json]` |
+| [`drift events`](#drift-events) | **Free** | `drift events prune [<dir>] [--keep-current] [--apply] [--events DIR] [--state-dir DIR] [--config FILE] [--json]` |
 | [`drift hook`](#drift-hook) | **Free** | `drift hook <session\|prompt\|stop\|notify>` |
 | [`drift completion`](#drift-completion) | **Free** | `drift completion <bash\|zsh\|fish\|pwsh>` |
 | [`drift lsp`](#drift-lsp) | **Free** | `drift lsp [--stdio] [--worker OP --root DIR... --path FILE --line N --char N --query TEXT]` |
@@ -69,6 +72,28 @@ Options:
   --stdin            read TOML buffer from stdin (requires --stdin-path)
   --stdin-path FILE  logical file path for --stdin buffer
   --state-dir DIR    keep area state in DIR outside the repository (shadow mode)
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift dev`
+
+**Tier:** Free
+
+```text
+drift dev [<file|dir>...] [--prove] [--events FILE|DIR...] [--profiles DIR] [--config FILE] [--state-dir DIR] [--json] [--help | -h]
+
+Options:
+  --prove               evaluate proof events against the draft contract digest
+  --events FILE|DIR...  proof events (*.jsonl files or directories)
+  --profiles DIR        profile directory (default: nearest .drift/profiles)
+  --config FILE         area config (default: nearest .drift/config.toml)
+  --state-dir DIR       keep area state in DIR outside the repository (shadow mode)
+  --json                print JSON instead of text
+  --as FORMAT           output: text or json
 
 Exit status:
   0  success
@@ -203,12 +228,13 @@ Exit status:
 
 ```text
 drift approve <file|dir>... --by OWNER [--at TIME] [--pin-sources] [--profiles DIR] [--help | -h]
-drift approve --reviewed FILE --expect-review REF --by OWNER [--at TIME] [--profiles DIR] [--help | -h]
+drift approve --reviewed FILE --expect-review REF [--changed] --by OWNER [--at TIME] [--profiles DIR] [--help | -h]
 
 Options:
   --by OWNER           approving owner
   --at TIME            approval time (UTC)
   --pin-sources        pin the digest of each bound source
+  --changed            seal only modified contracts (requires --reviewed and --expect-review)
   --reviewed FILE      review snapshot to approve
   --expect-review REF  sha256 reference the snapshot must match
   --expect-config REF  also seal the area config matching this exact file sha256 (with --reviewed)
@@ -264,10 +290,12 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift review <file|dir>... [--brief] [--base <file|dir|ref> [--delta]] [--upstream FILE|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE|DIR...] [--as json|md|summary] [--help | -h]
+drift review <file|dir>... [--brief] [--changed] [--split-groups] [--base <file|dir|ref> [--delta]] [--upstream FILE|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE|DIR...] [--as json|md|summary] [--help | -h]
 
 Options:
   --brief                 short review of what changed
+  --changed               select only contracts modified since approval or --base
+  --split-groups          partition reviewed contracts into independent approval groups
   --as FORMAT             output: json, packet, summary or text (md needs Pro)
   --tier 0|1|2            decision packet projection tier for --as packet (default: 2)
   --detail LEVEL          detail level: full, summary or guided
@@ -330,16 +358,17 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift init <owner> [dir] [--bound] [--taplo] [--help | -h]
+drift init <owner> [dir] [--bound] [--taplo] [--harness RUNNER] [--help | -h]
 
 Options:
-  --bound          scaffold core@1 policy with proof = "bound" (for shadow/JUnit onboarding)
-  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
-  --unshadow       unregister the shadow area of DIR
-  --graduate       promote a shadow area into tracked .drift/
-  --taplo          scaffold .taplo.toml mapping .drift TOML files to 0.3 JSON Schemas
-  --grant DIR      initialize the area from an exported grant directory
-  --pact FILE      initialize the area from a sealed drift.pact-lock/1 file
+  --bound           scaffold core@1 with proof = "bound" (shadow/JUnit onboarding)
+  --state-dir DIR   keep area state in DIR outside the repository (shadow mode)
+  --unshadow        unregister shadow area of DIR
+  --graduate        promote shadow area into tracked .drift/
+  --taplo           scaffold .taplo.toml for 0.3 JSON Schemas
+  --harness RUNNER  scaffold portable runner harness (vitest)
+  --grant DIR       initialize from an exported grant dir
+  --pact FILE       initialize from a sealed pact-lock file
 
 Exit status:
   0  success
@@ -507,6 +536,31 @@ Exit status:
   2  usage or input error
 ```
 
+### `drift release-status`
+
+**Tier:** Free
+
+```text
+drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--profiles DIR] [--config FILE] [--state-dir DIR] [--json] [--help | -h]
+
+Options:
+  --env ENV              target release environment (required, e.g. local, staging, prod)
+  --commit SHA           target commit SHA or git snapshot ref (default: git HEAD if available)
+  --profile NAME         filter obligations by resolved contract profile id
+  --events FILE|DIR...   proof events (*.jsonl files or directories)
+  --evidence-in FILE...  local evidence/1 receipt or attestation file (JSON or JSONL)
+  --profiles DIR         profile directory (default: nearest .drift/profiles)
+  --config FILE          area config (default: nearest .drift/config.toml)
+  --state-dir DIR        keep area state in DIR outside the repository (shadow mode)
+  --json                 print JSON instead of text
+  --as FORMAT            output: text or json
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
 ### `drift bridge`
 
 **Tier:** Free
@@ -581,7 +635,7 @@ Options:
   --focus REF...       narrow view around canonical handle or id
   --max-nodes N        maximum visible nodes (default: 40, max: 128)
   --skip N             offset into ordered nodes for pagination (default: 0)
-  --as FORMAT          output: text, json or mermaid
+  --as FORMAT          output: text, json, mermaid or svg
   --json               print JSON instead of text
   --profiles DIR       profile directory (default: nearest .drift/profiles)
   --state-dir DIR      keep area state in DIR outside the repository (shadow mode)
@@ -610,6 +664,28 @@ drift doctor [<dir>] [--json] [--help | -h]
 Options:
   --json           print JSON instead of text
   --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+  --as FORMAT      output: text or json
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift events`
+
+**Tier:** Free
+
+```text
+drift events prune [<dir>] [--keep-current] [--apply] [--events DIR] [--state-dir DIR] [--config FILE] [--json] [--help | -h]
+
+Options:
+  --keep-current   retain the latest completed run for each worktree (default)
+  --apply          quarantine, revalidate and remove eligible unreferenced completed runs
+  --events DIR     events root directory to prune
+  --config FILE    area config (default: nearest .drift/config.toml)
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+  --json           print JSON instead of text
   --as FORMAT      output: text or json
 
 Exit status:

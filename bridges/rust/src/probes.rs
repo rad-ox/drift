@@ -105,54 +105,51 @@ impl DriftContext {
         self.check_frame_with_mode(case_id, frame_json, true)
     }
 
-    pub(crate) fn check_frame_with_mode(&mut self, case_id: &str, frame_json: &str, strict: bool) -> Result<(), TestError> {
-        let _ = self.case_map(case_id)?;
-        let forbidden = forbidden_writes_of(&self.view, case_id);
-        let doc = parse_json(frame_json).map_err(|e| TestError::assertion(format!("bad frame_json: {e}")))?;
-        let fmap = doc.as_object().ok_or_else(|| TestError::assertion("frame_json must be object"))?;
-        let mut checked = BTreeSet::new();
-        let mut all_obs = true;
-        let mut obs_writes = Vec::new();
-        for res in &forbidden {
-            let base = res.split('#').next().unwrap_or(res.as_str());
-            checked.insert(res.as_str());
-            checked.insert(base);
-            let Some(obs) = fmap.get(res).or_else(|| fmap.get(base)) else {
-                all_obs = false;
-                if strict { return Err(TestError::assertion(format!("{}.{}: missing frame for '{}'", self.contract_id, case_id, res))); }
+    pub fn check_frame_with_mode(&mut self, cid: &str, fjson: &str, strict: bool) -> Result<(), TestError> {
+        let _ = self.case_map(cid)?;
+        let forb = forbidden_writes_of(&self.view, cid);
+        let doc = parse_json(fjson).map_err(|e| TestError::assertion(format!("bad frame_json: {e}")))?;
+        let fm = doc.as_object().ok_or_else(|| TestError::assertion("frame_json must be object"))?;
+        let (mut chk, mut a_obs, mut ow) = (BTreeSet::new(), true, Vec::new());
+        let pfx = format!("{}.{cid}", self.contract_id);
+        for res in &forb {
+            let base = res.split('#').next().unwrap_or(res);
+            chk.insert(res.as_str()); chk.insert(base);
+            let Some(o) = fm.get(res).or_else(|| fm.get(base)) else {
+                a_obs = false;
+                if strict { return Err(TestError::assertion(format!("{pfx}: missing frame for '{res}'"))); }
                 continue;
             };
-            if has_frame_metrics_entry(obs) { verify_single_frame_obs(&self.contract_id, case_id, res, obs, false)?; }
-            if is_unobserved_frame_entry(obs) {
-                all_obs = false;
-                if strict { return Err(TestError::assertion(format!("{}.{}: frame.observer_missing '{}'", self.contract_id, case_id, res))); }
+            let hm = has_frame_metrics_entry(o);
+            if hm { verify_single_frame_obs(&self.contract_id, cid, res, o, false)?; }
+            if is_unobserved_frame_entry(o) {
+                a_obs = false;
+                if strict { return Err(TestError::assertion(format!("{pfx}: frame.observer_missing '{res}'"))); }
                 continue;
             }
-            if !has_frame_metrics_entry(obs) { verify_single_frame_obs(&self.contract_id, case_id, res, obs, false)?; }
-            self.mark_read(case_id, &format!("@frame:{res}"));
+            if !hm { verify_single_frame_obs(&self.contract_id, cid, res, o, false)?; }
+            self.mark_read(cid, &format!("@frame:{res}"));
         }
-        let extra: Vec<(String, JsonValue)> = {
-            let (al, ab, _) = allowed_write_sets_of(&self.view, case_id);
-            fmap.iter().filter(|(k, obs_k)| {
-                if is_unobserved_frame_entry(obs_k) { all_obs = false; }
-                if frame_entry_wrote(obs_k) { obs_writes.push((*k).clone()); }
-                !checked.contains(k.as_str()) && !is_write_resource_allowed(k.as_str(), &al, &ab)
+        let ex: Vec<(String, JsonValue)> = {
+            let (al, ab, _) = allowed_write_sets_of(&self.view, cid);
+            fm.iter().filter(|(k, o)| {
+                if is_unobserved_frame_entry(o) { a_obs = false; }
+                if frame_entry_wrote(o) { ow.push((*k).clone()); }
+                !chk.contains(k.as_str()) && !is_write_resource_allowed(k, &al, &ab)
             }).map(|(k, v)| (k.clone(), v.clone())).collect()
         };
-        for (k, obs_k) in &extra {
-            if has_frame_metrics_entry(obs_k) { verify_single_frame_obs(&self.contract_id, case_id, k, obs_k, true)?; }
-            if is_unobserved_frame_entry(obs_k) {
-                all_obs = false;
-                if strict { return Err(TestError::assertion(format!("{}.{}: frame.observer_missing '{}'", self.contract_id, case_id, k))); }
+        for (k, o) in &ex {
+            let hm = has_frame_metrics_entry(o);
+            if hm { verify_single_frame_obs(&self.contract_id, cid, k, o, true)?; }
+            if is_unobserved_frame_entry(o) {
+                a_obs = false;
+                if strict { return Err(TestError::assertion(format!("{pfx}: frame.observer_missing '{k}'"))); }
                 continue;
             }
-            if !has_frame_metrics_entry(obs_k) { verify_single_frame_obs(&self.contract_id, case_id, k, obs_k, true)?; }
+            if !hm { verify_single_frame_obs(&self.contract_id, cid, k, o, true)?; }
         }
-        if !self.in_mutation && all_obs && (!forbidden.is_empty() || !obs_writes.is_empty()) {
-            self.obs_frames.insert(case_id.to_string(), obs_writes);
-        } else {
-            self.obs_frames.remove(case_id);
-        }
+        if !self.in_mutation && a_obs && (!forb.is_empty() || !ow.is_empty()) { self.obs_frames.insert(cid.into(), ow); }
+        else { self.obs_frames.remove(cid); }
         Ok(())
     }
 
@@ -278,94 +275,75 @@ pub fn canonical_test_id(test: &str) -> Result<(String, String, String), TestErr
     Ok((cls.to_string(), mth.to_string(), format!("{cls}#{mth}")))
 }
 
-pub fn parse_list_terse_output(crate_name: &str, list_stdout: &str) -> (Vec<String>, Vec<String>) {
-    let clean_crate = crate_name.trim().replace('-', "_");
-    let mut classes = BTreeSet::new();
-    let mut tests = BTreeSet::new();
-    for raw_line in list_stdout.lines() {
-        let line = raw_line.trim();
-        let Some(test_path) = line.strip_suffix(": test") else {
-            continue;
-        };
-        let test_path = test_path.trim();
-        if test_path.is_empty() {
-            continue;
-        }
-        let (mod_part, fn_part) = match test_path.rfind("::") {
-            Some(idx) if idx > 0 && idx + 2 < test_path.len() => {
-                (&test_path[..idx], &test_path[idx + 2..])
-            }
-            _ => ("", test_path),
-        };
-        let cls = if mod_part.is_empty() {
-            clean_crate.clone()
-        } else if clean_crate.is_empty() {
-            mod_part.to_string()
-        } else {
-            format!("{clean_crate}::{mod_part}")
-        };
-        let tid = format!("{cls}#{fn_part}");
-        classes.insert(cls);
-        tests.insert(tid);
+pub fn parse_list_terse_output(crate_name: &str, out: &str) -> (Vec<String>, Vec<String>) {
+    let cc = crate_name.trim().replace('-', "_");
+    let (mut cs, mut ts) = (BTreeSet::new(), BTreeSet::new());
+    for ln in out.lines() {
+        let Some(tp) = ln.trim().strip_suffix(": test").map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let (mp, fp) = match tp.rfind("::") { Some(i) if i > 0 && i + 2 < tp.len() => (&tp[..i], &tp[i + 2..]), _ => ("", tp) };
+        let c = if mp.is_empty() { cc.clone() } else if cc.is_empty() { mp.into() } else { format!("{cc}::{mp}") };
+        ts.insert(format!("{c}#{fp}")); cs.insert(c);
     }
-    (classes.into_iter().collect(), tests.into_iter().collect())
+    (cs.into_iter().collect(), ts.into_iter().collect())
 }
 
 fn run_list_terse(exe: &Path, extra: Option<&str>) -> Result<String, TestError> {
     let mut cmd = Command::new(exe);
     if let Some(a) = extra { cmd.arg(a); }
-    let out = cmd.args(["--list", "--format=terse"]).env("DRIFT_IN_LIST_DISCOVERY", "1")
-        .output().map_err(crate::ctx_err("failed --list discovery"))?;
+    let out = cmd.args(["--list", "--format=terse"]).env("DRIFT_IN_LIST_DISCOVERY", "1").output().map_err(crate::ctx_err("failed --list discovery"))?;
     if !out.status.success() { return Err(crate::herr(format!("--list discovery exited {}", out.status))); }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn discover_binary_tests(crate_name: &str, events_dir: &str) -> Result<(Vec<String>, Vec<String>), TestError> {
+pub fn discover_binary_tests(cn: &str, ev: &str) -> Result<(Vec<String>, Vec<String>), TestError> {
     if env::var("DRIFT_IN_LIST_DISCOVERY").as_deref() == Ok("1") { return Ok((Vec::new(), Vec::new())); }
-    let exe = env::current_exe().map_err(crate::ctx_err("current_exe"))?;
-    let args: Vec<String> = env::args().collect();
-    let inc_ign = args.iter().any(|a| a == "--include-ignored");
-    let only_ign = !inc_ign && args.iter().any(|a| a == "--ignored");
-    let all_out = run_list_terse(&exe, None)?;
-    let (classes, all_tests) = parse_list_terse_output(crate_name, &all_out);
-    let tests = if inc_ign {
-        all_tests
-    } else {
-        let ign_out = run_list_terse(&exe, Some("--ignored"))?;
-        if only_ign {
-            parse_list_terse_output(crate_name, &ign_out).1
-        } else {
-            let ign: BTreeSet<&str> = ign_out.lines().map(str::trim).filter(|l| l.ends_with(": test")).collect();
-            let active: String = all_out.lines().filter(|l| !ign.contains(l.trim())).collect::<Vec<_>>().join("\n");
-            parse_list_terse_output(crate_name, &active).1
+    let (exe, args) = (env::current_exe().map_err(crate::ctx_err("current_exe"))?, env::args().collect::<Vec<_>>());
+    let (ii, oi) = (args.iter().any(|a| a == "--include-ignored"), args.iter().any(|a| a == "--ignored"));
+    let all_o = run_list_terse(&exe, None)?;
+    let (cs, all_t) = parse_list_terse_output(cn, &all_o);
+    let ts = if ii { all_t } else {
+        let io = run_list_terse(&exe, Some("--ignored"))?;
+        if oi { parse_list_terse_output(cn, &io).1 } else {
+            let ig: BTreeSet<&str> = io.lines().map(str::trim).filter(|l| l.ends_with(": test")).collect();
+            let act: String = all_o.lines().filter(|l| !ig.contains(l.trim())).collect::<Vec<_>>().join("\n");
+            parse_list_terse_output(cn, &act).1
         }
     };
-    let ev_dir = if !events_dir.trim().is_empty() { events_dir.trim().into() } else { env_trim("DRIFT_EVENTS") };
-    if !ev_dir.is_empty() && (!classes.is_empty() || !tests.is_empty()) {
-        record_discovered_inventory(&ev_dir, &classes, &tests)?;
-    }
-    Ok((classes, tests))
+    let ed = if !ev.trim().is_empty() { ev.trim().into() } else { env_trim("DRIFT_EVENTS") };
+    if !ed.is_empty() && (!cs.is_empty() || !ts.is_empty()) { record_discovered_inventory(&ed, &cs, &ts)?; }
+    Ok((cs, ts))
 }
 
 fn find_drift_cli() -> String {
-    if let Ok(cli) = env::var("DRIFT_CLI") {
-        let t = cli.trim();
-        if !t.is_empty() {
-            return t.to_string();
-        }
-    }
-    if let Ok(mut dir) = env::current_dir() {
+    let c = env_trim("DRIFT_CLI");
+    if !c.is_empty() { return c; }
+    if let Ok(mut d) = env::current_dir() {
         loop {
-            let cand = dir.join(".build").join("drift");
-            if cand.is_file() {
-                return cand.to_string_lossy().into_owned();
-            }
-            if !dir.pop() {
-                break;
-            }
+            let f = d.join(".build").join("drift");
+            if f.is_file() { return f.to_string_lossy().into_owned(); }
+            if !d.pop() { break; }
         }
     }
-    "drift".to_string()
+    "drift".into()
+}
+
+pub fn v2_session_events_dir(base: &Path, wt_root: &Path) -> String {
+    let nm = |p: &Path| { let s = fs::canonicalize(p).unwrap_or_else(|_| p.into()).to_string_lossy().replace('\\', "/"); if s == "/" { s } else { s.trim_end_matches('/').into() } };
+    let (ca, mut cur, mut gd) = (nm(wt_root), fs::canonicalize(wt_root).unwrap_or_else(|_| wt_root.into()), String::new());
+    loop {
+        let d = cur.join(".git");
+        if d.is_dir() { gd = nm(&d); break; }
+        if d.is_file() {
+            let t = fs::read_to_string(&d).ok().and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("gitdir:").map(|r| cur.join(r.trim()))));
+            gd = nm(t.as_deref().unwrap_or(&d)); break;
+        }
+        if !cur.pop() { break; }
+    }
+    let wt = format!("wt-{}", &crate::json::sha256_hex(format!("drift.worktree/2\0{ca}\0{gd}").as_bytes())[..16]);
+    let tk = |r: &str, fb: &str| { let s: String = r.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect(); let t = s.trim_matches(['.', '_']); if t.is_empty() { fb.into() } else { t.into() } };
+    let (re, we) = (env_trim("DRIFT_RUN_ID"), env_trim("DRIFT_WORKER_ID"));
+    let (run, wk) = (if re.is_empty() { "local".into() } else { tk(&re, "local") }, if !we.is_empty() { tk(&we, "w0") } else if !re.is_empty() { format!("w-{}", std::process::id()) } else { "w0".into() });
+    base.join("v2").join(wt).join(run).join(wk).to_string_lossy().into_owned()
 }
 
 fn fallback_view_cache() -> &'static Mutex<BTreeMap<String, BTreeMap<String, JsonValue>>> {
@@ -400,49 +378,36 @@ pub fn resolve_state_root(cwd: &Path) -> Result<Option<PathBuf>, TestError> {
     Ok(Some(sd))
 }
 
-pub(crate) fn load_contract_view(contract_id: &str, resolved_dir: &str) -> Result<BTreeMap<String, JsonValue>, TestError> {
+pub(crate) fn load_contract_view(cid: &str, rdir_in: &str) -> Result<BTreeMap<String, JsonValue>, TestError> {
     let cwd = env::current_dir().map_err(crate::ctx_err("current_dir"))?;
-    let state_root = resolve_state_root(&cwd)?;
-    let rdir = if !resolved_dir.trim().is_empty() { resolved_dir.trim().into() } else { env_trim("DRIFT_RESOLVED") };
-    // Fail-closed when DRIFT_RESOLVED / resolved_dir is explicitly configured.
-    if !rdir.is_empty() {
-        let p = Path::new(&rdir).join(format!("{contract_id}.json"));
-        let txt = fs::read_to_string(&p).map_err(crate::ctx_err("cannot read resolved view"))?;
-        return match parse_json(&txt).map_err(crate::ctx_err("invalid resolved JSON"))? {
+    let sr = resolve_state_root(&cwd)?;
+    let rd = if !rdir_in.trim().is_empty() { rdir_in.trim().into() } else { env_trim("DRIFT_RESOLVED") };
+    if !rd.is_empty() {
+        let p = Path::new(&rd).join(format!("{cid}.json"));
+        let t = fs::read_to_string(&p).map_err(crate::ctx_err("cannot read resolved view"))?;
+        return match parse_json(&t).map_err(crate::ctx_err("invalid resolved JSON"))? {
             JsonValue::Object(m) => Ok(m),
             _ => Err(crate::herr(format!("resolved view '{}' is not a JSON object", p.display()))),
         };
     }
-
-    if state_root.is_none() {
-        if let Ok(g) = fallback_view_cache().lock() {
-            if let Some(cached) = g.get(contract_id) { return Ok(cached.clone()); }
-        }
-    }
-
-    let mut dir = state_root.clone().unwrap_or(cwd);
-    let mut toml_path = None;
+    if sr.is_none() { if let Ok(g) = fallback_view_cache().lock() { if let Some(c) = g.get(cid) { return Ok(c.clone()); } } }
+    let (mut dir, mut tp) = (sr.clone().unwrap_or(cwd), None);
     loop {
-        let cand = dir.join(".drift").join("contracts").join(format!("{contract_id}.toml"));
-        if cand.is_file() { toml_path = Some(cand); break; }
-        if state_root.is_some() || !dir.pop() { break; }
+        let c = dir.join(".drift").join("contracts").join(format!("{cid}.toml"));
+        if c.is_file() { tp = Some(c); break; }
+        if sr.is_some() || !dir.pop() { break; }
     }
-    let toml_path = toml_path.ok_or_else(|| {
-        crate::herr(format!("cannot locate contract '{contract_id}.toml' and DRIFT_RESOLVED is not set (mark DRIFT #[test] with #[ignore] and run via --include-ignored or drift select --cmd)"))
-    })?;
-    let cli = find_drift_cli();
-    let mut cmd = Command::new(&cli);
-    cmd.arg("show").arg(&toml_path);
-    if let Some(ref sd) = state_root { cmd.arg("--state-dir").arg(sd); }
+    let tp = tp.ok_or_else(|| crate::herr(format!("cannot locate contract '{cid}.toml' and DRIFT_RESOLVED is not set (use #[ignore] + --include-ignored)")))?;
+    let mut cmd = Command::new(find_drift_cli());
+    cmd.arg("show").arg(&tp);
+    if let Some(ref sd) = sr { cmd.arg("--state-dir").arg(sd); }
     let out = cmd.args(["--as", "json"]).output().map_err(crate::ctx_err("failed to invoke drift"))?;
-    if !out.status.success() {
-        return Err(crate::herr(format!("drift show failed for '{}': {}", toml_path.display(), String::from_utf8_lossy(&out.stderr))));
-    }
-    let JsonValue::Object(map) = parse_json(&String::from_utf8_lossy(&out.stdout)).map_err(crate::ctx_err("invalid drift show JSON"))? else {
+    if !out.status.success() { return Err(crate::herr(format!("drift show failed for '{}': {}", tp.display(), String::from_utf8_lossy(&out.stderr)))); }
+    let JsonValue::Object(m) = parse_json(&String::from_utf8_lossy(&out.stdout)).map_err(crate::ctx_err("invalid drift show JSON"))? else {
         return Err(crate::herr("drift show output is not a JSON object"));
     };
-    if let Ok(mut g) = fallback_view_cache().lock() { g.insert(contract_id.into(), map.clone()); }
-    Ok(map)
+    if let Ok(mut g) = fallback_view_cache().lock() { g.insert(cid.into(), m.clone()); }
+    Ok(m)
 }
 
 #[cfg(test)]

@@ -454,16 +454,12 @@ export function synthesizeViewVariants(view, caseId, base = {}) {
   return out;
 }
 
-import { validateShadowStateDir } from './drift_probes.mjs';
+import { findDriftCli, validateShadowStateDir } from './drift_ui_collector.mjs';
 
 export function autoResolveView(id, state, fs, path, execFileSync, readJson, parseJson, targetJson = '') {
   const sd = !targetJson ? validateShadowStateDir(process.cwd(), process.env, fs, path) : '';
   if (!targetJson && state.batch.has(id) && !sd) return state.batch.get(id);
   let cur = targetJson ? path.dirname(targetJson) : (sd || process.cwd());
-  const home = process.env.HOME || process.env.USERPROFILE || '';
-  const lCli = home ? path.join(home, '.local', 'bin', 'drift') : '';
-  const appD = process.env.LOCALAPPDATA || (home ? path.join(home, 'AppData', 'Local') : '');
-  const wCli = appD ? path.join(appD, 'Programs', 'drift', 'bin', 'drift.exe') : '';
   while (true) {
     const rc = targetJson
       ? (fs.existsSync(targetJson) ? targetJson : '')
@@ -488,14 +484,11 @@ export function autoResolveView(id, state, fs, path, execFileSync, readJson, par
       return attachBridgePlan(readJson(rc), rc, fs, path, readJson);
     }
     if (toml) {
-      const envCli = (process.env.DRIFT_CLI || '').trim();
-      const ck = `${envCli}\u0000${cur}`, bCli = path.join(cur, '.build', 'drift'), clis = [];
-      for (const c of [state.cachedCliKey === ck ? state.cachedCliPath : '', envCli, fs.existsSync(bCli) ? bCli : '', 'drift', lCli && fs.existsSync(lCli) ? lCli : '', wCli && fs.existsSync(wCli) ? wCli : '']) {
-        if (c && !clis.includes(c)) clis.push(c);
-      }
+      const ck = `${(process.env.DRIFT_CLI || '').trim()}\u0000${cur}`;
+      const cli = state.cachedCliKey === ck ? state.cachedCliPath : findDriftCli(cur, process.env, fs, path, execFileSync);
       const warm = !targetJson && state.warmed.has(cDir);
       if (!targetJson) state.warmed.add(cDir);
-      for (const cli of clis) {
+      if (cli) {
         let tmp = '';
         try {
           tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'drift-resolved-'));
