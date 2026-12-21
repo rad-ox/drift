@@ -1038,17 +1038,76 @@ def build_ui_request(
                 "proposed_cards": sum(1 for c in cards if c.get("card_kind") == "proposed_choice"),
                 "execution_settled": len(exec_choices),
             },
-            "diff_anchor": {
+            "diff_anchor": (lambda _profs: {
                 "review_ref": review_ref,
                 "diff_command": (
-                    "git diff HEAD -- " + " ".join(shlex.quote(t["path"]) for t in target_items)
+                    "git diff HEAD -- "
+                    + " ".join(shlex.quote(p) for p in [t["path"] for t in target_items] + [p for p in _profs if p not in {t["path"] for t in target_items}])
                     if target_items else ""
                 ),
+                "profile_paths": _profs,
                 "targets": target_items,
-            },
+            })(_collect_transitive_profile_paths(area, target_items)),
         },
     }
     return env, cur_hashes
+
+
+def _collect_transitive_profile_paths(area: Path, target_items: list[dict]) -> list[str]:
+    profiles_dir = area / ".drift" / "profiles"
+    if not profiles_dir.is_dir():
+        return []
+    try:
+        profiles_root = profiles_dir.resolve()
+    except OSError:
+        return []
+    queue: list[str] = []
+    for item in target_items:
+        rel = str(item.get("path") or "").strip()
+        if not rel:
+            continue
+        cpath = (area / rel).resolve()
+        try:
+            cpath.relative_to(area.resolve())
+        except ValueError:
+            continue
+        if not cpath.is_file():
+            continue
+        try:
+            doc = tomllib.loads(cpath.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        use_tbl = doc.get("use") if isinstance(doc.get("use"), dict) else {}
+        prof_ref = str(use_tbl.get("profile") or "").strip()
+        if prof_ref:
+            queue.append(prof_ref)
+    seen: set[str] = set()
+    found: set[str] = set()
+    while queue:
+        ref = queue.pop(0)
+        if ref in seen or "/" in ref or "\\" in ref or ".." in ref:
+            continue
+        seen.add(ref)
+        pfile = profiles_dir / f"{ref}.toml"
+        if not pfile.is_file():
+            continue
+        try:
+            pres = pfile.resolve()
+            pres.relative_to(profiles_root)
+            rel_posix = pres.relative_to(area.resolve()).as_posix()
+        except (OSError, ValueError):
+            continue
+        found.add(rel_posix)
+        try:
+            pdoc = tomllib.loads(pres.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        ext = pdoc.get("extends")
+        if isinstance(ext, list):
+            for base_ref in ext:
+                if isinstance(base_ref, str) and base_ref.strip():
+                    queue.append(base_ref.strip())
+    return sorted(found)
 
 
 def load_passkey_config(ui_cfg: dict) -> dict:

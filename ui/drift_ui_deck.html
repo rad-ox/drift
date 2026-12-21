@@ -377,6 +377,7 @@
   }
   .proj-meta { min-width: 0; flex: 1; }
   .proj-name {
+    margin: 0;
     font-size: 16.5px;
     font-weight: 750;
     letter-spacing: -0.02em;
@@ -1916,7 +1917,7 @@
         <div class="brand-head">
           <span id="brandEmblem" aria-hidden="true"></span>
           <div class="proj-meta">
-            <div class="proj-name" id="projTitle">workspace</div>
+            <h1 class="proj-name" id="projTitle">workspace</h1>
             <div class="proj-sub mono" id="projSub">DRIFT Review Dossier</div>
           </div>
         </div>
@@ -1985,20 +1986,20 @@
 
       <footer class="stage-footer" aria-label="Review actions">
         <div class="f-left">
-          <button type="button" class="btn mono" id="termOnceBtn"></button>
+          <button type="button" class="btn mono" id="termOnceBtn" aria-label="Answer in CLI once"></button>
           <button type="button" class="btn" id="moreBtn" aria-label="More options" aria-haspopup="menu" aria-expanded="false" aria-controls="moreMenu" title="Preferences and shortcuts">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>
           </button>
         </div>
         <div class="menu-pop" id="moreMenu" role="menu" aria-label="Preferences and shortcuts">
-          <button type="button" class="menu-item" id="cycleThemeBtn" role="menuitem"></button>
-          <button type="button" class="menu-item" id="alwaysTermBtn" role="menuitem"></button>
+          <button type="button" class="menu-item" id="cycleThemeBtn" role="menuitem" aria-label="Cycle theme mode"></button>
+          <button type="button" class="menu-item" id="alwaysTermBtn" role="menuitem" aria-label="Always use CLI (disable popups)"></button>
           <div style="border-top:1px solid var(--hairline-faint);margin:5px 0" role="separator"></div>
           <div class="mono" style="padding:5px 10px;font-size:11px;color:var(--ink-muted)">1–9 pick · Space apparatus · Arrows tabs/options · Ctrl/Cmd+Enter seal · Esc</div>
         </div>
         <div class="f-right">
-          <button type="button" class="btn" id="backBtn"></button>
-          <button type="button" class="btn cta-copper" id="primaryBtn"></button>
+          <button type="button" class="btn" id="backBtn" aria-label="Back"></button>
+          <button type="button" class="btn cta-copper" id="primaryBtn" aria-label="Continue"></button>
         </div>
       </footer>
     </main>
@@ -2473,11 +2474,13 @@
     document.getElementById("themeLabel").textContent = eff === "dark" ? "Dark" : "Light";
 
     const cyc = document.getElementById("cycleThemeBtn");
+    const cycLabel = curTheme === "auto"
+      ? ("Theme: Auto (" + eff + ") — lock to " + nextTheme)
+      : ("Reset theme to Auto (currently " + curTheme + ")");
     cyc.textContent = "";
     cyc.appendChild(makeUiIcon("theme", 14));
-    cyc.appendChild(el("span", "", curTheme === "auto"
-      ? ("Theme: Auto (" + eff + ") — lock to " + nextTheme)
-      : ("Reset theme to Auto (currently " + curTheme + ")")));
+    cyc.appendChild(el("span", "", cycLabel));
+    cyc.setAttribute("aria-label", cycLabel);
   }
   function toggleDirectTheme() {
     curTheme = effectiveTheme() === "dark" ? "light" : "dark";
@@ -3969,12 +3972,14 @@
     const priBtn = document.getElementById("primaryBtn");
 
     setBtnContent(backBtn, "arrow-left", "Back", null, null);
+    backBtn.removeAttribute("aria-label");
     backBtn.style.display = specOpen ? "none" : "inline-flex";
     backBtn.disabled = !specOpen && stepIdx === 0;
 
     if (specOpen) {
       priBtn.className = "btn cta-copper has-lead";
       setCtaGateContent(priBtn, "lead", "back", "Back to decision", null);
+      priBtn.removeAttribute("aria-label");
       priBtn.disabled = false;
       return;
     }
@@ -3984,6 +3989,7 @@
       const toSeal = (stepIdx + 1 === cards.length);
       priBtn.className = "btn cta-copper has-trail" + (armed ? "" : " unarmed");
       setCtaGateContent(priBtn, "trail", toSeal ? "seal-next" : "next", toSeal ? "Review & Seal" : "Continue", null);
+      priBtn.removeAttribute("aria-label");
       priBtn.disabled = !ready || submitting;
     } else {
       const amend = hasAmendments() || !REQ.can_seal_directly || !REQ.review_ref;

@@ -31,7 +31,7 @@
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
 | [`drift run`](#drift-run) | **Free** | `drift run [--events DIR] [--gate] [--state-dir DIR] [--profiles DIR] [--config FILE] -- <cmd> [args...]` |
-| [`drift release-status`](#drift-release-status) | **Free** | `drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--profiles DIR] [--config FILE] [--state-dir DIR] [--json]` |
+| [`drift release-status`](#drift-release-status) | **Free** | `drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--verify-time TIME] [--profiles DIR] [--config FILE] [--state-dir DIR] [--json]` |
 | [`drift bridge`](#drift-bridge) | **Free** | `drift bridge certify --capabilities FILE [--with-verifier] [--timeout-ms N] [--as text\|json \| --json] -- <adapter-cmd> [args...]` |
 | [`drift eval`](#drift-eval) | **Free** | `drift eval <file\|id>#<case> --observation FILE\|- [--profiles DIR] [--as text\|json \| --json]` |
 | [`drift record`](#drift-record) | **Free** | `drift record [--out FILE] [--runs N] [--profile REF] [--redact RE...] -- <cmd> [args...]` |
@@ -541,7 +541,7 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--profiles DIR] [--config FILE] [--state-dir DIR] [--json] [--help | -h]
+drift release-status [<dir>] --env <env> [--commit <sha>] [--profile <name>] [--events DIR] [--evidence-in FILE]... [--verify-time TIME] [--profiles DIR] [--config FILE] [--state-dir DIR] [--json] [--help | -h]
 
 Options:
   --env ENV              target release environment (required, e.g. local, staging, prod)
@@ -549,6 +549,7 @@ Options:
   --profile NAME         filter obligations by resolved contract profile id
   --events FILE|DIR...   proof events (*.jsonl files or directories)
   --evidence-in FILE...  local evidence/1 receipt or attestation file (JSON or JSONL)
+  --verify-time TIME     UTC timestamp for valid_until expiry checks (default: current UTC time)
   --profiles DIR         profile directory (default: nearest .drift/profiles)
   --config FILE          area config (default: nearest .drift/config.toml)
   --state-dir DIR        keep area state in DIR outside the repository (shadow mode)

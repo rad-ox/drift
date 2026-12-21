@@ -32,7 +32,7 @@ archive).
 ## JavaScript / TypeScript (`bridges/drift.mjs`)
 
 Install from npm with `npm i -D @rad-ox/drift-bridge`, vendor the offline
-tarball `bridges/drift-bridge-0.17.0.tgz` (`npm i -D ./vendor/drift-bridge-0.17.0.tgz`),
+tarball `bridges/drift-bridge-0.18.0.tgz` (`npm i -D ./vendor/drift-bridge-0.18.0.tgz`),
 or import `~/.local/share/drift/bridges/drift.mjs` (never copy `drift.mjs`
 without its sibling modules). Compatible with `node --test`, Vitest, and Jest;
 supports `strictWhen: true` / `DRIFT_STRICT_WHEN=1`, `check`, `checkBounds`,

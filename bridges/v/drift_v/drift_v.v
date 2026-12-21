@@ -3,8 +3,8 @@ module drift_v
 import os
 import x.json2 { Any }
 
-pub const adapter_id = 'drift_v.v@0.17.0'
-pub const bridge_version = '0.17.0'
+pub const adapter_id = 'drift_v.v@0.18.0'
+pub const bridge_version = '0.18.0'
 pub const bridge_runtime_baseline = 'v-0.5.3'
 pub const bridge_capabilities_list = ['allowed_keys', 'case_frames', 'counterexample_replay',
 	'forbid_keys', 'inventory_sidecar', 'mutants', 'not_in', 'predicates', 'projections',

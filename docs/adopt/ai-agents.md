@@ -64,3 +64,20 @@ drift-map-ui .drift/contracts                    # Isolated loopback SVG explore
 ```
 
 `drift-map-ui` runs completely separate from `drift-ask-ui` with **zero approval writes** and falls back to `drift map --as mermaid` in headless, SSH, or CI sessions.
+
+---
+
+## 5. Apparent Compliance Anti-Patterns
+
+Avoid mistaking DRIFT-shaped activity for verified behavioural assurance:
+
+- **Many `bound`-only contracts ≠ strong oracle coverage:** XML-credited or read-only runs prove test execution, not that assertions verified every `then.*` field; promote critical slices to `verified` (with `drift.observation/1` bridges) or `killed`.
+- **An AI-generated review summary ≠ proof:** Only deterministic `drift gate` / `verifier/drift_verify.py` verdicts over real test events and approved `dr2b:`/`dr2a:` seals count as gate evidence.
+- **A local Shadow Mode pass ≠ an isolated CI gate:** Protect `.drift/**` with `CODEOWNERS` and run acceptance tests outside the coding agent's write perimeter in CI.
+- **Unbounded drafts or skipped assertions hide regressions:** Do not rubber-stamp stale approvals or widen `then` clauses just to restore green CI.
+
+---
+
+## 6. First-Contact UX Rehearsal (Internal, Non-Evidence)
+
+Maintainers testing onboarding friction across `README.md`, `drift start`, `drift-demo`, and Shadow Mode can wrap a read-only rehearsal agent with `scripts/ux_rehearsal_guard.py` (a `SessionStart`/`PreToolUse` hook that blocks mutating tools, shell chaining/pipes, and mutating CLI subcommands while permitting `drift --help`, `drift status`, `drift doctor`, and `drift explain`). Rehearsal runs surface documentation or CLI clarity gaps for follow-up fixes; they are strictly internal DX checks and never count as external validation.

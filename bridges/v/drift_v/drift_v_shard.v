@@ -12,7 +12,7 @@ fn resolve_env_map() !map[string]Any {
 	if raw == '' && pk !in ['1', 'true'] {
 		return {}
 	}
-	values := [adapter_id, 'default', 'none', bridge_version, 'core@1', 'v-test', 'v@0.17.0']!
+	values := [adapter_id, 'default', 'none', bridge_version, 'core@1', 'v-test', 'v@0.18.0']!
 	mut base := map[string]Any{}
 	mut ok := false
 	defer {

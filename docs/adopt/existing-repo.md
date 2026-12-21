@@ -28,6 +28,13 @@ drift status /path/to/repo
 - Content-addressed baselines live in `<state-dir>/.drift-work/baselines/`.
 - External state is kept out of the target repo, while your test runner itself may still write its usual build/test output inside the checkout unless configured otherwise.
 
+### Choosing Your First 1–3 Slices (and When to Stop)
+
+- **Start from one observable boundary, not a bulk scan:** Pick a single HTTP endpoint, CLI command, or critical write seam you can test end to end today instead of trying to contract an entire `src/` tree up front.
+- **Stop and narrow first when expectations are still ambiguous:** If the owner cannot yet state concrete `when`/`then` outcomes for a boundary, leave it out of `.drift/contracts/` rather than encoding guesses as approved truth.
+- **Do not auto-broaden `[policy].uncovered`:** Keep uncovered globs explicit and owner-reviewed; overly broad `uncovered` patterns suppress unowned-code widening in `drift select`.
+- **Keep private evaluation outputs outside the target repo:** Use `--state-dir` outside the checkout so exploratory contracts and baselines never leak into the repository history before `--graduate`.
+
 ---
 
 ## 2. Credit Existing JUnit XML Suites (Two-Phase Provenance)

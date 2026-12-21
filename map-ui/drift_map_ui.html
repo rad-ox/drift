@@ -607,8 +607,8 @@ button.lg-item:hover { background: var(--bg-btn-hover); color: var(--ink-primary
 
       <div class="legend" id="legend" hidden></div>
 
-      <button type="button" id="cueL" class="btn sm cue cue-l" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
-      <button type="button" id="cueR" class="btn sm cue cue-r" hidden><span></span><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg></button>
+      <button type="button" id="cueL" class="btn sm cue cue-l" aria-label="Pan left to off-frame nodes" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
+      <button type="button" id="cueR" class="btn sm cue cue-r" aria-label="Pan right to off-frame nodes" hidden><span></span><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg></button>
 
       <div class="stage-msg" id="stageMsg" role="status" hidden>
         <h2 id="msgTitle"></h2>
@@ -620,16 +620,16 @@ button.lg-item:hover { background: var(--bg-btn-hover); color: var(--ink-primary
     <div class="stage-hud-bot" id="stageHudBot">
       <div class="fold-note" id="foldNote" hidden>
         <span class="fold-txt" id="foldTxt"></span>
-        <button type="button" id="hubBtn" class="btn sm" hidden></button>
-        <button type="button" id="budgetBtn" class="btn sm" hidden></button>
+        <button type="button" id="hubBtn" class="btn sm" aria-label="Open busiest node" hidden></button>
+        <button type="button" id="budgetBtn" class="btn sm" aria-label="Adjust node display budget" hidden></button>
         <span class="grow"></span>
         <button type="button" id="pagePrev" class="btn sm icon-only" aria-label="Previous page of nodes"><svg class="ic" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M11 3.8 5.8 9l5.2 5.2"/></svg></button>
         <button type="button" id="pageNext" class="btn sm icon-only" aria-label="Next page of nodes"><svg class="ic" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg></button>
       </div>
 
       <div class="ov ov-br" id="zoomBar" role="group" aria-label="Zoom and off-frame nodes">
-        <button type="button" id="cueT" class="btn sm dock-cue up" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
-        <button type="button" id="cueB" class="btn sm dock-cue down" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
+        <button type="button" id="cueT" class="btn sm dock-cue up" aria-label="Pan up to off-frame nodes" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
+        <button type="button" id="cueB" class="btn sm dock-cue down" aria-label="Pan down to off-frame nodes" hidden><svg class="ic" width="12" height="12" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span></span></button>
         <button type="button" id="zoomOut" class="btn sm icon-only" aria-label="Zoom out"><svg class="ic" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 9h10"/></svg></button>
         <button type="button" id="zoomRead" class="btn sm zoom-read mono" title="Reset to 100%">100%</button>
         <button type="button" id="zoomIn" class="btn sm icon-only" aria-label="Zoom in"><svg class="ic" width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 9h10M9 4v10"/></svg></button>
@@ -661,7 +661,7 @@ button.lg-item:hover { background: var(--bg-btn-hover); color: var(--ink-primary
     </section>
     <div class="rail-foot">
       <div id="statusMsg" class="status" role="status" aria-live="polite"></div>
-      <button type="button" id="limits" class="limits" aria-expanded="false" title="Show or hide the full claim limits" hidden><svg class="ic chev" width="11" height="11" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span class="lim-txt" id="limTxt"></span></button>
+      <button type="button" id="limits" class="limits" aria-expanded="false" aria-label="Show or hide the full claim limits" title="Show or hide the full claim limits" hidden><svg class="ic chev" width="11" height="11" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3.8 12.2 9 7 14.2"/></svg><span class="lim-txt" id="limTxt"></span></button>
     </div>
   </aside>
 
@@ -1951,6 +1951,7 @@ button.lg-item:hover { background: var(--bg-btn-hover); color: var(--ink-primary
     $("countsBadge").textContent = `${n.shown || 0}/${n.total || 0} nodes \u00b7 ${e.shown || 0}/${e.total || 0} links`;
     const limits = (doc.claim_limits || []).join(" \u00b7 ");
     $("limTxt").textContent = "Limits: " + limits;
+    $("limits").removeAttribute("aria-label");
     lim.hidden = !limits;
     if (S.baseBudget == null && doc.view && !S.budget) S.baseBudget = doc.view.max_nodes;
   }
@@ -1970,10 +1971,12 @@ button.lg-item:hover { background: var(--bg-btn-hover); color: var(--ink-primary
     hubBtn.hidden = !(hub && e && e.shown === 0 && S.nav.view !== "state");
     if (!hubBtn.hidden) {
       hubBtn.textContent = `Open ${hub.h}`;
+      hubBtn.removeAttribute("aria-label");
       hubBtn.title = `Open ${hub.h} ${nodeName(hub)}: the busiest node on this page, with ${plural(hub.folded_edges, "folded link")}`;
     }
     budgetBtn.hidden = !(S.budget || (n.folded > 0 && size < 128));
     budgetBtn.textContent = S.budget ? `Back to ${S.baseBudget || 40}` : "Show 128";
+    budgetBtn.removeAttribute("aria-label");
     budgetBtn.title = S.budget ? "Return to the session node budget" : "Raise the node budget for this session to the CLI cap";
     note.hidden = false;
   }

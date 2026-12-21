@@ -2,6 +2,14 @@
 
 User-visible changes and capabilities by release.
 
+## 0.18.0
+
+- Release `0.18.0`; CLI, verifier, bridges, and documentation release.
+- Fix `drift release-status` to enforce receipt expiry (`--verify-time`), require `drift.gate@1` receipts, reject missing digests, and respect local revocations and contradictions.
+- Show clear fix hints on `drift check` and `drift gate` failures, and show profile `extends` changes in the `drift-ask-ui` review card.
+- List when a narrowed test plan stops being sufficient (`escalation_triggers` and `non_claims`) in `drift select --plan` output.
+- Improve keyboard and screen-reader accessibility in `drift-ask-ui` and `drift-map-ui`, and add guidance for choosing your first brownfield slices and avoiding false assurance.
+
 ## 0.17.0
 
 - Release `0.17.0`.
