@@ -33,7 +33,7 @@ permissions:
 jobs:
   verify-release-assets:
     name: Verify Release Assets
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -154,7 +154,7 @@ jobs:
     name: Publish crates.io
     needs: [verify-release-assets]
     if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',crates,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',crates ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' crates,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' crates '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'crates')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: read
@@ -303,7 +303,7 @@ jobs:
     concurrency:
       group: publish-maven-${{ github.sha }}
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: read
@@ -566,7 +566,7 @@ jobs:
     name: Publish PyPI
     needs: [verify-release-assets]
     if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',pypi,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',pypi ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' pypi,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' pypi '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'pypi')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: read
@@ -747,7 +747,7 @@ jobs:
     name: Publish npm
     needs: [verify-release-assets]
     if: ${{ (github.event_name == 'release' && (vars.ENABLED_REGISTRIES == '' || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',npm,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ',npm ') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' npm,') || contains(format(',{0},', vars.ENABLED_REGISTRIES), ' npm '))) || (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'npm')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: read
