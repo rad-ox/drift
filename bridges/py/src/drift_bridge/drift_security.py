@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-import json
 from pathlib import Path
 import re
 from typing import Any
@@ -197,7 +196,7 @@ def bridge_capabilities() -> dict[str, Any]:
     'capabilities': list(BRIDGE_CAPABILITIES),
     'runtime_baseline': 'python-3.14',
     'schema': 'drift.bridge-capabilities/1',
-    'version': '0.18.0',
+    'version': '0.19.0',
   }
 def require_capabilities(required: list[str] | tuple[str, ...]) -> None:
   if not isinstance(required, (list, tuple)):
@@ -274,3 +273,31 @@ def capture_worktree_snapshot(area: Path) -> str:
   except Exception:
     pass
   return ''
+
+
+def observed_predicates(tt: Mapping[str, Any], inv: Any) -> list[str]:
+  """`then` predicates an observation must carry: the case's own plus those its constraints refer to."""
+  inv = inv if isinstance(inv, Mapping) else {}
+  need = list(dict.fromkeys([*tt, *inv]))
+  def add(x: Any) -> None:
+    if isinstance(x, str) and not x.startswith('when.'):
+      k = x.removeprefix('then.')
+      if k not in need: need.append(k)
+    elif isinstance(x, (list, tuple)):
+      for i in x: add(i)
+  for c in (*tt.values(), *inv.values()):
+    if not isinstance(c, Mapping): continue
+    p = c['peer'] if isinstance(c.get('peer'), Mapping) else {}
+    b = p['balance'] if isinstance(p.get('balance'), Mapping) else {}
+    for x in (*(p.get(k) for k in ('eq', 'le', 'ge', 'sum')), b.get('add'), b.get('sub'), *(c.get(k) for k in ('eq_field', 'le_field', 'ge_field', 'sum_fields'))): add(x)
+  return need
+
+
+def checked_observation(tt: Mapping[str, Any], inv: Any, proj: Mapping[str, str], checks: Any, put: Callable[..., Any], get: Callable[..., Any], differs: Callable[[Any, Any], bool]) -> Any:
+  """Payload for a declarative `check`, or None when callbacks or contradictory overlapping pointers leave no faithful one."""
+  src = checks.get('then') if isinstance(checks, Mapping) and isinstance(checks.get('then'), Mapping) and not any(k in checks for k in tt) else checks
+  if not isinstance(src, Mapping) or any(callable(src.get(k)) for k in tt): return None
+  ptrs = {k: proj.get(k) or '/' + k.replace('~', '~0').replace('/', '~1') for k in observed_predicates(tt, inv) if k in src}
+  out: Any = {}
+  for k in sorted(ptrs, key=lambda k: ptrs[k].count('/')): out = put(out, ptrs[k], src[k])
+  return None if any(differs(get(out, p)[1], src[k]) for k, p in ptrs.items()) else out

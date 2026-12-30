@@ -67,68 +67,75 @@ When an agent breaks `GET /items/1` and "fixes" CI by weakening or deleting the 
   <img src="assets/workflow.svg" alt="DRIFT 4-Stage Verification Pipeline" width="100%" />
 </p>
 
-Declare expected behaviour once in schema `0.3` TOML, seal it with `drift approve`, and bind your tests:
-
-```toml
-drift = "0.3"
-id = "item-get"
-intent = "Return catalog item 1 or 404 when absent."
-
-[use]
-profile = "http-json@1"
-
-[scope]
-surface = "GET /items/{id}"
-writes = []
-reads = ["items"]
-indirect = "none"
-
-[cases.found]
-at = ["http"]
-when.request = "GET /items/1"
-then.status = 200
-then.body = { eq = { name = "lamp" } }
-```
-
-Three standalone recipes (install verified CLI, bridges & skills with `./install.sh`, or skills only with `npx skills add rad-ox/drift`; zero-commit evaluation via **[Shadow Mode](docs/adopt/existing-repo.md)** or local `drift record --runs 3 -- pytest tests/test_items.py`):
+**See an agent's green build get blocked, in one paste.** Needs Python 3.11+, `git` and the CLI (`git clone --depth=1 https://github.com/rad-ox/drift && ./drift/install.sh`). Run it in an empty directory:
 
 ```bash
-# (a) JUnit ratchet & run (`bound` proof: proves execution, not payload — use a bridge for `verified`)
-drift run --gate --junit drift-junit.xml -- pytest --junitxml=drift-junit.xml
-python3 verifier/drift_junit_ratchet.py --base base.xml --head drift-junit.xml
-
-# (b) Zero-TOML Base-Tests Replay (no contracts; replays base-branch tests on PR code)
-python3 verifier/drift_base_replay.py --base-sha <base> --head-sha HEAD --test-cmd "pytest {files}"
-
-# (c) Approved contract + bridge (`verified` proof; runnable cold from an empty directory)
+git init -q && python3 -m venv .venv && . .venv/bin/activate && pip install -q pytest rad-ox-drift-bridge
 drift start alice . --profile http-json@1
-rm -f .drift/contracts/starter-check.toml          # save TOML above to .drift/contracts/item-get.toml
-drift fmt .drift/contracts/item-get.toml           # 1. Canonical layout
-drift check .drift/contracts/item-get.toml         # 2. Static validation
-drift approve .drift/config.toml .drift/contracts/item-get.toml --by alice  # 3. Owner seal
-drift run --gate -- pytest                         # 4. Bridge emits verified observations
+rm .drift/contracts/starter-check.toml && printf '.venv/\n__pycache__/\n' >> .gitignore
+cat > .drift/contracts/token.toml <<'EOF'
+drift = "0.3"
+id = "token"
+intent = "A token older than 10 seconds is refused."
+use = { profile = "http-json@1" }
+scope = { writes = [], reads = [], indirect = "none" }
+bind = { code = ["app.py"] }
+
+[cases]
+fresh = { when = { path = "/?age=10" }, then = { status = 200 } }
+expired = { when = { path = "/?age=11" }, then = { status = 401 } }
+EOF
+cat > app.py <<'EOF'
+def get(path):
+    return 200 if int(path.split("=")[1]) <= 10 else 401
+EOF
+cat > test_token.py <<'EOF'
+import drift
+from app import get
+
+def test_token():
+    def verify(d):
+        for case in ("fresh", "expired"):
+            d.check(case, {"status": get(d.when(case, "path"))})
+    drift.run_drift_case("token", "test_token#test_token", ["fresh", "expired"], verify)
+EOF
+drift fmt .drift/contracts
+drift approve .drift/config.toml .drift/contracts/token.toml --by alice   # you, the owner
+drift run --gate -- pytest -q                                             # gate green: 2 verified
+git add -A && git -c user.name=alice -c user.email=alice@example.com commit -qm "Approved rule"
 ```
+
+Now play the agent: extend the limit in the code **and** in the contract, so the tests still pass.
+
+```bash
+perl -pi -e 's/<= 10\b/<= 999/; s/age=11/age=1000/' app.py .drift/contracts/token.toml
+drift diff HEAD .drift/contracts/token.toml   # ~ cases.expired.when.path: "/?age=11" -> "/?age=1000"
+drift run --gate -- pytest -q                 # 1 passed, but the gate is red: contract.approval.stale
+```
+
+If the change is intended, the owner approves it again; otherwise `git checkout .` restores the rule. In a project with pytest, Vitest, `node --test` or `go test`, `drift start <name>` writes your first draft contract and its test stub. Next: [your own repository](docs/adopt/existing-repo.md) · [JS, Java, Go and other bridges](docs/bridges.md) · [AI agents](docs/adopt/ai-agents.md) (`npx skills add rad-ox/drift`).
 
 ---
 
 ## Add to GitHub Actions (4 Lines, Zero-Binary Default)
 
-Defaults to **`mode: verifier`** (MIT Python stdlib, no closed binary) and writes the receipt to `$GITHUB_STEP_SUMMARY` ([one-page CI quickstart](docs/workflows/github-actions.md#quickstart-choose-your-ci-mode-1-page-copy-paste)). Latest SHA: [GitHub Releases](https://github.com/rad-ox/drift/releases).
+CI needs no DRIFT binary: commit the resolved views next to the contracts, and refresh them after every approval.
+
+```bash
+drift export views .drift/contracts --out .plans && git add .plans
+```
 
 ```yaml
+- run: pytest -q                 # after installing your test dependencies and rad-ox-drift-bridge
+  env: { DRIFT_RESOLVED: .plans, DRIFT_EVENTS: .drift-work/events }
 - uses: rad-ox/drift@d2aff4fa8940288695882c8cb00b2202f0602a4f # v0.16.2
+  if: always()
   with:
     contracts: .drift/contracts
     events: .drift-work/events
-    test: pytest                 # Zero-TOML Base-Tests Replay
-    require-baseline: true       # Fail on uncomparable replay
-    pr-comment: false            # Set true with pull-requests: write
-    sarif-file: drift.sarif      # Inline PR Code Scanning annotations
-    junit-base: reports/base.xml # Fail if tests vanish or turn skipped
-    junit-head: reports/head.xml
 ```
 
-Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governance](docs/ci-governance.md)).
+The default **`mode: verifier`** runs only the MIT Python verifier. Protect `.drift/**`, `.plans/**` and the workflow with `CODEOWNERS` and required review ([CI governance](docs/ci-governance.md)). Options for JUnit ratchets, SARIF and PR comments: [CI guide](docs/workflows/github-actions.md#quickstart-choose-your-ci-mode-1-page-copy-paste).
 
 ---
 
@@ -144,7 +151,7 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
 
 ## Trust &amp; Independent Verifier
 
-- **Open MIT Verifier + Native V CLI:** Static compiled V binary (`drift`, `0` runtime deps, CLI release `0.18.0`, **376 self-hosted contracts**) paired with MIT Python stdlib [`verifier/drift_verify.py`](verifier/drift_verify.py) (`uvx --from git+https://github.com/rad-ox/drift@d2aff4fa8940288695882c8cb00b2202f0602a4f drift-verify` — `v0.16.2`), which recomputes `dr2b:`/`dr2a:`/`dr1:` digests offline without running `drift`.
+- **Open MIT Verifier + Native V CLI:** Static compiled V binary (`drift`, `0` runtime deps, CLI release `0.19.0`, **379 self-hosted contracts**) paired with MIT Python stdlib [`verifier/drift_verify.py`](verifier/drift_verify.py) (`uvx --from git+https://github.com/rad-ox/drift@d2aff4fa8940288695882c8cb00b2202f0602a4f drift-verify` — `v0.16.2`), which recomputes `dr2b:`/`dr2a:`/`dr1:` digests offline without running `drift`.
 - **Portable receipts:** Supports repeatable `--evidence-in FILE` / `--evidence-out FILE` across `evidence/1` profiles ([schemas](schemas/evidence/1/), `python3 verifier/drift_evidence.py --json FILE`).
 
 ## Evidence & Limits
@@ -155,7 +162,7 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
   **Distinct successor holdout:** Countergreen (`aacc251`) caught **14/16** false greens across 96 isolated sessions, a directional `+18.8 pp` vs B3 (`p=0.125`), with single-operator adjudication (not strongly independent). This does not revise Gate 0A or waive M4 thresholds; Countergreen S5 remains frozen pending prospective external Gate 0B/S4.
   Live PR showcases: **[FastAPI](https://github.com/rad-ox/drift-showcase-fastapi)** · **[Zod](https://github.com/rad-ox/drift-showcase-zod)** · **[serde_json](https://github.com/rad-ox/drift-showcase-serde-json)** · **[{fmt}](https://github.com/rad-ox/drift-showcase-fmt)** · **[Spring Petclinic REST](https://github.com/rad-ox/drift-showcase-spring-petclinic-rest)**.
 - **Prevalence study (564 agent PRs / 105 diff audits):** `3/564` (`0.53%`) **observed lower bound (floor)** of confirmed test erosion, `64.7%` merged with zero external review, `69.2%` of 2026 agent PRs touched tests, and static diff detectors had `84.8%–100%` false alarms.
-- **Scope boundary:** `proof = "killed"` verifies contract-oracle sensitivity, not implementation mutation; Residual B shortcuts require stronger oracles or independent acceptance suites. See [`DOGFOOD.md`](DOGFOOD.md) for the public blind-spot ledger (`D1`–`D5`, `D7`, `D8`) and permanent regression gates.
+- **Scope boundary:** `proof = "killed"` verifies contract-oracle sensitivity, not implementation mutation; Residual B shortcuts require stronger oracles or independent acceptance suites. See [`DOGFOOD.md`](DOGFOOD.md) for the public blind-spot ledger (`D1`, `D3`, `D4`, `D7`, `D8`) and permanent regression gates.
 
 > <sub>**Disambiguation:** **Not Pact's Drift**, the [provider API drift checker announced May 22, 2026](https://docs.pact.io/blog/2026/05/22/pact-open-source-update-may-2026). `drift pact` is DRIFT Assurance's internal bilateral contract equalizer (`drift.pact-lock/1`); OpenAPI scaffolding drafts schema `0.3` contracts for owner approval and does not passively monitor API drift. CLI: `drift` · Repo: `rad-ox/drift`.</sub>
 
@@ -165,7 +172,7 @@ Protect `.drift/**` with `CODEOWNERS` and required external review ([CI governan
 - **Supply Chain &amp; Proofs:** Differential fuzzers (`verifier/verdict_diff_fuzz.py`), Lean 4 + SMT-LIB2 oracles, signed archives (`SHA256SUMS`, OpenSSH `RELEASE_SIGNERS`, **SLSA v1.0**, **Sigstore Cosign**, **TUF**).
 - **Guides:** **[GUIDE.md](docs/GUIDE.md)** · **[INSTALL.md](docs/INSTALL.md)** · **[CLI Reference](docs/cli.md)** · **[Wire 0.3](docs/wire-protocol-0.3.md)** · **[Editors &amp; LSP](docs/editors.md)** · **[AI Agents &amp; UI](docs/adopt/ai-agents.md)** · **[Error Catalog](docs/errors.md)** · **[Waves](docs/workflows/incremental-and-waves.md)** *(IT: [Guida](docs/GUIDE.it.md) · [Installa](docs/INSTALL.it.md))*
 - **Workflows:** **[Formal](docs/workflows/formal-and-regulated.md)** · **[Legacy Cutover](docs/workflows/legacy-cutover.md)** · **[Real-Time](docs/workflows/realtime-and-simulation.md)** · **[UI Sequences](docs/workflows/ui-sequences.md)** · **[Multi-Repo](docs/workflows/multi-repo-governance.md)**
-- **Editions ([EDITIONS.md](EDITIONS.md)):** **Free** (core lifecycle, Shadow Mode, `drift lsp`, `drift-ask-ui`, all 12 bridges, MIT verifier) · **Pro** (`select`, `impact`, `recall`, `plan`, `merge`, `pact`, OpenAPI/AsyncAPI) · **Enterprise** (`mutants`, `sweep --flow`, `gate --attest`, `stats`; *free grant for public OSS*).
+- **Editions ([EDITIONS.md](EDITIONS.md)):** **Free** (core lifecycle, `review --base`, JUnit reports, Shadow Mode, `drift lsp`, `drift-ask-ui`, all 12 bridges, MIT verifier) · **Pro** (`select`, `impact`, `recall`, `plan`, `merge`, `pact`, OpenAPI/AsyncAPI) · **Enterprise** (`mutants`, `sweep --flow`, `gate --attest`, `stats`; *free grant for public OSS*).
 - **Dual-Surface License ([LICENSE](LICENSE) · [LICENSE-BINARY](LICENSE-BINARY)):** Open surface (`bridges/`, `verifier/`, `schemas/`, `conformance/`, `profiles/`, `hooks/`, `ui/`, `map-ui/`, `release/`, `skill/drift/`, `skill/drift-review/`, `skills/drift/`, `skills/drift-review/`, `example/`, `benchmarks/`, `.devcontainer/`, `assets/`, `templates/`, `action.yml`, `action/`, `pyproject.toml`, `drift-demo`, installers, docs) is **MIT**; CLI binaries follow [`LICENSE-BINARY`](LICENSE-BINARY). **[SECURITY](.github/SECURITY.md)** · **[CONTRIBUTING](.github/CONTRIBUTING.md)** · **[SUPPORT](.github/SUPPORT.md)** · **[CHANGELOG](CHANGELOG.md)**
 </details>
 
@@ -177,8 +184,8 @@ Each tool works standalone with zero cross-dependencies. **Which `rad-ox` tool f
 
 | Question | Tool | What It Checks |
 |---|---|---|
-| Did an AI agent weaken, skip, or delete my behavioural guarantees? | **DRIFT** *(here)* | Owner-approved `0.3` contracts, MIT verifier, Base-Tests Replay &amp; JUnit ratchet |
-| My PR is green — did a partial fix or weak assertion still slip through? | **[Countergreen](https://github.com/rad-ox/countergreen)** | Green-PR test adequacy against independent expected behaviour |
+| Did an AI agent weaken, skip, or delete my behavioural guarantees? | **DRIFT** *(here)* | Owner-approved `0.3` contracts, MIT verifier &amp; JUnit ratchet |
+| My PR is green — did a partial fix or weak assertion still slip through? | **[Countergreen](https://github.com/rad-ox/countergreen)** | Green-PR test adequacy against independent expected behaviour; runs your base tests on the PR code (`cg check`) |
 | Is this completion, benchmark, or release claim backed by verifiable receipts? | **[Assertide](https://github.com/rad-ox/assertide)** | Scoped claim admissibility against Git, CI, DRIFT &amp; signed receipts |
 | Did a dependency bump silently change consumer behaviour or keep a dead fallback? | **[Keelpin](https://github.com/rad-ox/keelpin)** | Consumer property locks (`behavior.lock.json`) &amp; workaround deletion checks |
 | Can I promote this stochastic / LLM change without peeking bias? | **[Riskweir](https://github.com/rad-ox/riskweir)** | Anytime-valid e-process promotion gates with hash-chained ledgers |

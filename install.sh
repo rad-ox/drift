@@ -468,7 +468,7 @@ printf '%sDRIFT %s%s  %s\n' "$bold" "$version" "$off" "$(
 
 # Entries of a previous install: paths that move are cleaned up, Maven
 # versions are kept because projects may pin them.
-old_skills='' old_bin='' old_mavens='' old_hooks='' old_hook_merges=''
+old_skills='' old_bins='' old_mavens='' old_hooks='' old_hook_merges=''
 if [ -f "$manifest" ]; then
 	while IFS=$tab read -r kind path; do
 		case $kind in

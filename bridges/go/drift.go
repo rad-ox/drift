@@ -14,7 +14,7 @@ import (
 )
 
 // Version is the synchronized DRIFT bridge release version.
-const Version = "0.18.0"
+const Version = "0.19.0"
 
 // SupportedCapabilities lists the schema 0.3 capabilities implemented by this Go bridge.
 var SupportedCapabilities = []string{
@@ -369,7 +369,7 @@ func RunDriftCase(spec Spec, fn func(*CaseHandle) error) error {
 		resDir = os.Getenv("DRIFT_RESOLVED")
 	}
 	if resDir == "" {
-		return errors.New("drift: DRIFT_RESOLVED is not set")
+		return errors.New(`drift: DRIFT_RESOLVED is not set; run tests with "drift run -- <cmd>", or without the CLI set DRIFT_RESOLVED to views committed with "drift export views .drift/contracts --out .plans"`)
 	}
 	viewPath := filepath.Join(resDir, spec.Contract+".json")
 	raw, err := os.ReadFile(viewPath)

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ def values_mismatch(a: Any, b: Any, *, exact: bool = False) -> bool:
         if isinstance(a, int) and abs(a) >= (1 << 53): return not b.is_integer() or int(b) != a
         if isinstance(b, int) and abs(b) >= (1 << 53): return not a.is_integer() or int(a) != b
         return abs(float(a) - float(b)) > 1e-9
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) != len(b) or any(values_mismatch(x, y, exact=exact) for x, y in zip(a, b))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) != len(b) or any(values_mismatch(x, y, exact=exact) for x, y in zip(a, b, strict=True))
     if isinstance(a, Mapping) and isinstance(b, Mapping): return len(a) != len(b) or any(k not in b or values_mismatch(v, b[k], exact=exact) for k, v in a.items())
     return a != b
 

@@ -8,17 +8,13 @@ import hmac
 import json
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from drift_verify import compare_gate_parity
-from drift_verify_base import canonical_json
 
 ALL_MODES = (
     "baseline-unit-tests",

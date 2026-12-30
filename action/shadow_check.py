@@ -151,7 +151,7 @@ def main(argv: list[str]) -> int:
         sys.stdout.buffer.write(("\n".join((*vals, "END")) + "\n").encode("utf-8"))
     except Exception as exc:
         sys.stderr.write(f"drift-action: {exc}\n")
-        raise SystemExit(2)
+        raise SystemExit(2) from exc
     return 0
 
 

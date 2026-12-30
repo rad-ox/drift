@@ -242,7 +242,7 @@ def _load_previous_ledger(ledger_path: Path | None) -> tuple[set[tuple[str, int,
     except ValueError:
         lines = [ln for ln in raw.splitlines() if ln.strip()]
         if len(lines) > MAX_LEDGER_LINES:
-            raise ValueError("previous ledger exceeds line limit")
+            raise ValueError("previous ledger exceeds line limit") from None
         for idx, line in enumerate(lines, 1):
             records.append((idx, _parse_json_obj(line)))
     for idx, rec in records:

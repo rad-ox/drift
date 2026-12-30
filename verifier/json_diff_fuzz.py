@@ -23,7 +23,6 @@ ROOT_DIR = SCRIPTS_DIR.parent
 DEFAULT_CORPUS = SCRIPTS_DIR / "json_diff_corpus.jsonl"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
-import drift_verify  # noqa: E402
 
 
 def _setup_fixture_area(base: Path, drift_bin: Path) -> tuple[Path, Path, str]:

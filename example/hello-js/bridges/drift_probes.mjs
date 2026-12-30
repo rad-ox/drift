@@ -239,7 +239,7 @@ export async function runCaseMutants(mutCfg, mutOut, ctx, contract, passed, elap
 
 export function buildEnvObj(adapterId, raw, nodeVer, parseJson, envKeys, errFn) {
   const m = /\b(mocha|vitest|jest|playwright)\b/iu.exec(`${process.env.DRIFT_TEST_CMD || ''} ${process.argv[1] || ''}`);
-  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.18.0', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
+  const base = { adapter: adapterId, config: 'default', deps: 'none', drift: '0.19.0', policy: 'core@1', runner: m ? m[1].toLowerCase() : 'node:test', toolchain: `node@${nodeVer}` };
   if (raw) {
     const parsed = parseJson(raw);
     if (!isObj(parsed)) errFn('DRIFT_ENV must be a JSON object');
@@ -251,23 +251,34 @@ export function buildEnvObj(adapterId, raw, nodeVer, parseJson, envKeys, errFn) 
   return base;
 }
 
+// Outside drift run, point at committed views that no longer match the approved contract.
+function warnStaleView(id, d, f, env, fs, path) {
+  const src = path.join('.drift', 'contracts', `${id}.toml`);
+  const ref = !env.DRIFT_RUN_ID && fs.existsSync(src) && /^behavior_ref = "([^"]+)"/m.exec(fs.readFileSync(src, 'utf8'))?.[1];
+  if (ref && d.behavior_ref && d.behavior_ref !== ref) console.warn(`drift: ${f} is ${d.behavior_ref} but ${src} is approved as ${ref}; refresh with "drift export views .drift/contracts --out ${path.dirname(f)}" and commit it`);
+}
+
 export function loadViewFromEnv(id, views, env, autoResolveFn, attachPlanFn, fs, path, readJson, errFn) {
   if (views.has(id)) return views.get(id);
   const res = env.DRIFT_RESOLVED || '';
   if (!res) {
     const d = autoResolveFn(id);
-    if (!d) errFn(`DRIFT_RESOLVED is not set and contract "${id}" could not be auto-resolved from .drift/`);
+    if (!d) errFn(`DRIFT_RESOLVED is not set and contract "${id}" could not be auto-resolved from .drift/; run tests with "drift run -- <cmd>", or without the CLI set DRIFT_RESOLVED to views committed with "drift export views .drift/contracts --out .plans"`);
     if (d.id !== id) errFn(`resolved view for "${id}" has id "${d.id}"`);
     return views.set(id, d).get(id);
   }
   const f = res.endsWith('.json') ? res : path.join(res, `${id}.json`);
   if (!res.endsWith('.json')) {
     const synced = autoResolveFn(id, path.resolve(f));
-    if (synced && synced.id === id) return views.set(id, attachPlanFn(synced, path.resolve(f), fs, path, readJson)).get(id);
+    if (synced && synced.id === id) {
+      warnStaleView(id, synced, f, env, fs, path);
+      return views.set(id, attachPlanFn(synced, path.resolve(f), fs, path, readJson)).get(id);
+    }
   }
   if (!fs.existsSync(f)) errFn(`contract "${id}" was not found at ${f}`);
   const d = attachPlanFn(readJson(f), f, fs, path, readJson);
   if (d.id !== id) errFn(`resolved view ${f} has id "${d.id}", expected "${id}"`);
+  warnStaleView(id, d, f, env, fs, path);
   return views.set(id, d).get(id);
 }
 

@@ -117,7 +117,6 @@ def check_d503_obs_default_parity(drift_bin, root, dv, profile_toml, seal_cfg, c
   base_ev = {"schema": "0.3", "digest": dig, "contract": "probe", "level": "unit", "test": "Suite#run", "cases": ["c1"], "read": ["c1"], "outcome": "passed"}
   obs_ok = {"c1": {"schema": "drift.observation/1", "outcome": "returned", "payload": {"status": 200}}}
   verifier = Path(__file__).resolve().parent / "drift_verify.py"
-  cfg_p = root / ".drift/config.toml"
   env_free = {**os.environ, "DRIFT_EDITION": "free", "DRIFT_NO_OPS_LOG": "1"}
   meta_txt = (ev_dir / "probe.meta.json").read_text("utf-8")
 

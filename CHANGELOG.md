@@ -2,6 +2,20 @@
 
 User-visible changes and capabilities by release.
 
+## 0.19.0
+
+- Release `0.19.0`.
+- `drift recall` notes can be marked `superseded`, `historical` or `unknown`; current notes always rank first (Pro).
+- `drift impact` and `drift plan` text shows at most 20 ordinary contracts and counts the rest; contracts that stop work are always listed first.
+- `drift review --base` reports a renamed state value as `when.shifted`, and shows where the cases of a removed, split or renamed contract went.
+- `drift start <name> --harness pytest|vitest|node|go` writes a draft contract and a runnable test stub; without the flag it uses the runner found in the project, if any.
+- Move `drift review --base` (with `--delta`, `--as md`) and `drift gate --as junit` to DRIFT Free; test selection, impact and wave plan stay in Pro.
+- Remove base-tests replay: `verifier/drift_base_replay.py` and the `test:` and `require-baseline:` inputs of the GitHub Action. To run your base tests on PR code, use Countergreen (`cg check`).
+- Fix `d.check` in the Python and JS bridges on profiles with `ptr` (all bundled ones): passing tests now reach `verified` instead of staying `bound`. Contracts do not change.
+- Replace the README Quick Start and CI recipe with one runnable path, tested exactly as published; name the refresh command when committed `.plans` are stale; `drift start` ignores `.drift-work/`.
+- Fix out-of-memory crash in `drift review --base` on large contract sets with dense read/write sharing.
+- Fix memory growth per request in `drift mcp` and per traced line in `drift record`.
+
 ## 0.18.0
 
 - Release `0.18.0`; CLI, verifier, bridges, and documentation release.

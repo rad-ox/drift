@@ -18,7 +18,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from drift_evidence_profiles import EFFECT_PROFILE, validate_extended_profile
+from drift_evidence_profiles import validate_extended_profile
 from drift_verify_base import (
     _check_trust_verify_time,
     _valid_ext_trust_root_py,
@@ -153,7 +153,7 @@ def _closed(value: object, required: str, optional=()) -> bool:
 
 def _sorted_unique(keys) -> bool:
     keys = list(keys)
-    return all(a < b for a, b in zip(keys, keys[1:]))
+    return all(a < b for a, b in zip(keys, keys[1:], strict=False))
 
 
 def _utf16(value: str) -> bytes:
@@ -493,11 +493,11 @@ def evaluate_evidence_inputs(paths: list[Path], trust_root: Path | None = None, 
             raise ValueError(f"evidence input exceeds {MAX_RECEIPTS} receipts")
         inputs.extend((receipt, path, len(receipts) == 1) for receipt in receipts)
     evaluated = [_evaluate(receipt, path, single, trust_root, clock) for receipt, path, single in inputs]
-    origins = Counter(origin for (receipt, _, _), (_, node) in zip(inputs, evaluated)
+    origins = Counter(origin for (receipt, _, _), (_, node) in zip(inputs, evaluated, strict=True)
                       if node is not None for origin in receipt["origins"])
     graph = evaluate_evidence_graph([node for _, node in evaluated if node is not None])
     rows = []
-    for (receipt, _, _), (summary, node) in zip(inputs, evaluated):
+    for (receipt, _, _), (summary, node) in zip(inputs, evaluated, strict=True):
         if node is not None:
             own_origins = receipt["origins"]
             summary["independent"] = bool(own_origins) and all(origins[origin] == 1 for origin in own_origins)

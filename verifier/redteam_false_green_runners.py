@@ -157,7 +157,7 @@ def _run_py_bridge_wrapped(runner: str, payload: str, env: dict[str, str]) -> su
                 verified = secrets.compare_digest(status_path.read_text(encoding="utf-8"), token)
             except OSError:
                 verified = False
-        setattr(res, "_drift_assertion_verified", verified)
+        res._drift_assertion_verified = verified
         return res
 
 

@@ -47,6 +47,7 @@ exit `1` is expected when approval is missing or stale (inspect structured
 blockers). Add `--changed`, `--as packet [--tier 0|1|2]`, or `--split-groups --as json`
 for intra-repo waves; for multiple independent repositories, read
 [multi-repo batch](references/multi-repo-batch.md).
+- Baseline: `drift review <file|dir>... --brief --base HEAD --delta --as md`.
 
 Relay the opening `drift.guided/1` block verbatim before prose. When more
 than five choices exist, show at most five and include `5 of N` / `5 di N`

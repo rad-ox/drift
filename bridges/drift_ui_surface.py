@@ -1,7 +1,6 @@
 """Surface key evaluation helper for the DRIFT Python bridge."""
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -319,7 +318,7 @@ def run_precheck_test_literals(test_files: list[str], res_dir: Any, area: Any) -
                 then_tbl = (cases_tbl.get(case_id) or {}).get('then') or {}
                 top_keys = [k.value for k in map_node.keys]
                 if 'then' in top_keys and not any(k in then_tbl for k in top_keys):
-                    then_v = [v for k, v in zip(top_keys, map_node.values) if k == 'then'][-1]
+                    then_v = [v for k, v in zip(top_keys, map_node.values, strict=True) if k == 'then'][-1]
                     if not _str_dict(then_v): unverified += 1; dyn_cases.add(case_id); continue
                     map_node = then_v
                 proj_tbl = _map(_map(view, 'projections'), 'then')

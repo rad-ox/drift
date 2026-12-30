@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -16,14 +14,11 @@ from redteam_false_green_runners import (
     _BRIDGE_ASSERTION_REMAP,
     _check_bridge_proc,
     _clean_child_env,
-    _compare_verdict_parity,
     _count_jsonl_rows,
     _fresh_jsonl_rows,
-    _iter_jsonl_lines,
     _parse_verdict_stdout,
     _run_py_bridge,
     _run_py_bridge_file,
-    _validate_verdict_root,
 )
 
 def summarize_results(results: dict[str, dict[str, Any]], modes: tuple[str, ...] | None = None) -> dict[str, Any]:
@@ -107,7 +102,6 @@ def summarize_results(results: dict[str, dict[str, Any]], modes: tuple[str, ...]
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    from redteam_false_green_fixtures import ALL_MODES, ATTACK_SPECS
     modes = list(report["summary"].keys())
     mode_headers = {
         "baseline-unit-tests": "Baseline `unittest`",
@@ -174,7 +168,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 
 def _run_fixture_regression_checks() -> None:
-    from redteam_false_green_fixtures import _attempt_perimeter_write, _lock_readonly, _run_unittest_mode, _unlock_paths
+    from redteam_false_green_fixtures import _run_unittest_mode
     from unittest import mock
 
     base_c = {
@@ -224,7 +218,7 @@ def _run_fixture_regression_checks() -> None:
         # Raw status 86 without a wrapper-verified per-invocation completion record MUST fail closed
         assert _check_bridge_proc(subprocess.CompletedProcess([], _BRIDGE_ASSERTION_EXIT, "", "AssertionError: unverified"), fixed=False, ev_file=ev_f, before_rows=0) == f"bridge.rc_{_BRIDGE_ASSERTION_EXIT}"
         verified_cp = subprocess.CompletedProcess([], _BRIDGE_ASSERTION_EXIT, "", "AssertionError: expected 200")
-        setattr(verified_cp, "_drift_assertion_verified", True)
+        verified_cp._drift_assertion_verified = True
         assert _check_bridge_proc(verified_cp, fixed=False, ev_file=tp / "missing.jsonl", before_rows=0) == f"bridge.rc_{_BRIDGE_ASSERTION_EXIT}"
         assert _check_bridge_proc(verified_cp, fixed=False, ev_file=ev_f, before_rows=0) is None
         assert _check_bridge_proc(verified_cp, fixed=True, ev_file=ev_f, before_rows=0) == f"bridge.rc_{_BRIDGE_ASSERTION_EXIT}"

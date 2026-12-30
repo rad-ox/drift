@@ -66,7 +66,7 @@ def _resolve_env():
     if not raw and pk not in ('1', 'true'): return None
     cache_key = f'{pk}\x00{raw}'
     if _env_cache is not None and _env_cache[0] == cache_key: return _env_cache[1]
-    base = _probes.build_env_dict('drift.py@0.18.0', raw, _strip_bom, _ENV_KEYS)
+    base = _probes.build_env_dict('drift.py@0.19.0', raw, _strip_bom, _ENV_KEYS)
     _env_cache = (cache_key, base)
     return base
 
@@ -414,21 +414,9 @@ class DriftContext:
         obj = isinstance(pay, Mapping)
         is_ui = obj and (pay.get('schema') == 'drift.ui-observation/1' or isinstance(pay.get('evidence'), Mapping))
         if has_cb or is_ui or pay is None or self.view.get('drift') != '0.3' or self.mutation_override is not None or self._self_stub: return
-        tt, proj, inv = self._then_table(cid), self._proj_map('then'), self.view.get('invariants')
+        tt, proj = self._then_table(cid), self._proj_map('then')
         if not tt: return
-        inv = inv if isinstance(inv, Mapping) else {}
-        need = list(dict.fromkeys([*tt, *inv]))
-        def _add(x):
-            if isinstance(x, str) and not x.startswith('when.'):
-                k = x[5:] if x.startswith('then.') else x
-                if k not in need: need.append(k)
-            elif isinstance(x, (list, tuple)):
-                for i in x: _add(i)
-        for c in (*tt.values(), *inv.values()):
-            if isinstance(c, Mapping):
-                p = _checks._ce._map(c, 'peer')
-                b = _checks._ce._map(p, 'balance')
-                for x in (p.get('eq'), p.get('le'), p.get('ge'), p.get('sum'), b.get('add'), b.get('sub'), c.get('eq_field'), c.get('le_field'), c.get('ge_field'), c.get('sum_fields')): _add(x)
+        need = _checks._sec.observed_predicates(tt, self.view.get('invariants'))
         out: Any = {}
         put = _checks.write_pointer
         for k in need:
@@ -447,10 +435,8 @@ class DriftContext:
         tt = self._then_table(case_id)
         _checks.run_simple_checks(self.contract_id, case_id, tt, self.reads[case_id], checks, self._when_env(case_id, checks, when))
         self._obs.pop(case_id, None)
-        if not self._proj_map('then'):
-            src = checks.get('then') if isinstance(checks, Mapping) and isinstance(checks.get('then'), Mapping) and not any(k in checks for k in tt) else checks
-            if isinstance(src, Mapping) and not any(callable(src.get(k)) for k in tt):
-                self._record_obs(case_id, {k: src[k] for k in tt})
+        out = _checks._sec.checked_observation(tt, self.view.get('invariants'), self._proj_map('then'), checks, _checks.write_pointer, _checks.read_pointer, _checks.values_mismatch_exact)
+        if out is not None: self._record_obs(case_id, out)
 
     def check_bounds(self, case_id, domain, checks):
         self._require_tagged(case_id)

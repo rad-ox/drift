@@ -8,6 +8,38 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+function execFileText(
+  command: string,
+  args: string[],
+  options: { cwd?: string; timeout?: number },
+): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(
+      command,
+      args,
+      {
+        cwd: options.cwd,
+        encoding: "utf-8",
+        timeout: options.timeout,
+        maxBuffer: 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const enriched: any = err;
+          if (typeof enriched.status !== "number" && typeof enriched.code === "number") {
+            enriched.status = enriched.code;
+          }
+          enriched.stdout = stdout ?? "";
+          enriched.stderr = stderr ?? "";
+          rejectPromise(enriched);
+          return;
+        }
+        resolvePromise(stdout ?? "");
+      },
+    );
+  });
+}
+
 // Set only in installer-rendered copies, never in source-linked extensions.
 const releaseDirectory = "";
 
@@ -312,6 +344,10 @@ export default function (pi: any) {
   }
 
   function installCustomFooter(ctx: any) {
+    const owner = (globalThis as Record<symbol, unknown>)[Symbol.for("pi.footer.owner")];
+    if (owner && owner !== "drift") {
+      return;
+    }
     if (footerInstalled || !ctx || ctx.mode !== "tui" || typeof ctx.ui?.setFooter !== "function") {
       return;
     }
@@ -573,11 +609,9 @@ export default function (pi: any) {
     const contractsDir = join(area, ".drift", "contracts");
     if (bin && existsSync(contractsDir)) {
       try {
-        const out = execFileSync(bin, ["status", contractsDir], {
+        const out = await execFileText(bin, ["status", contractsDir], {
           cwd: area,
-          encoding: "utf-8",
           timeout: 2000,
-          stdio: ["ignore", "pipe", "ignore"],
         });
         statsSummary = " " + out.trim().replace(/\s+/g, " ");
       } catch (e: any) {
@@ -673,11 +707,9 @@ export default function (pi: any) {
       return;
     }
     try {
-      execFileSync(bin, ["check", join(area, ".drift"), "--json"], {
+      await execFileText(bin, ["check", join(area, ".drift"), "--json"], {
         cwd: area,
-        encoding: "utf-8",
         timeout: 3000,
-        stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (err) {
       settledForCurrentPrompt = true;
@@ -688,10 +720,8 @@ export default function (pi: any) {
       return;
     }
     try {
-      const st = execFileSync("git", ["-C", area, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], {
-        encoding: "utf-8",
+      const st = await execFileText("git", ["-C", area, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], {
         timeout: 2000,
-        stdio: ["ignore", "pipe", "ignore"],
       });
       const changed = st
         .split(/\r?\n/u)
@@ -707,32 +737,38 @@ export default function (pi: any) {
         .slice(0, 25);
       if (changed.length > 0) {
         const contractsDir = join(area, ".drift", "contracts");
+        const dirtyContractsPromise = execFileText(
+          "git",
+          ["-C", area, "status", "--porcelain", "--untracked-files=normal", "--", ".drift/contracts"],
+          { timeout: 2000 },
+        );
         let impOut = "";
         let impOk = true;
+        let dirtyC = "";
         if (existsSync(contractsDir)) {
-          try {
-            const impArgs = ["impact", contractsDir, ...changed.flatMap((f) => ["--code", f]), "--json"];
-            impOut = execFileSync(bin, impArgs, {
-              cwd: area,
-              encoding: "utf-8",
-              timeout: 3000,
-              stdio: ["ignore", "pipe", "ignore"],
-            }).replace(/\s+/gu, "");
-          } catch {
+          const impArgs = ["impact", contractsDir, ...changed.flatMap((f) => ["--code", f]), "--json"];
+          const [impRes, dirtyRes] = await Promise.allSettled([
+            execFileText(bin, impArgs, { cwd: area, timeout: 3000 }),
+            dirtyContractsPromise,
+          ]);
+          if (impRes.status === "fulfilled") {
+            impOut = impRes.value.replace(/\s+/gu, "");
+          } else {
             impOk = false;
+          }
+          if (dirtyRes.status === "fulfilled") {
+            dirtyC = dirtyRes.value.trim();
+          } else if (impOk) {
+            throw dirtyRes.reason;
           }
         } else {
           impOut = '{"contracts":[],"unmatched_code":["uncontracted"]}';
+          dirtyC = (await dirtyContractsPromise).trim();
         }
         if (impOk) {
           if (!impOut) {
             impOut = '{"contracts":[],"unmatched_code":["uncontracted"]}';
           }
-          const dirtyC = execFileSync("git", ["-C", area, "status", "--porcelain", "--untracked-files=normal", "--", ".drift/contracts"], {
-            encoding: "utf-8",
-            timeout: 2000,
-            stdio: ["ignore", "pipe", "ignore"],
-          }).trim();
           if (impOut.includes('"unmatched_code":["') && (dirtyC || impOut.includes('"contracts":[]'))) {
             const unownedKey = `${area}:${changed.join("\n")}`;
             if (lastUnownedKey !== unownedKey) {

@@ -244,11 +244,6 @@
       "in_tcb": false
     },
     {
-      "module": "drift_base_replay",
-      "role": "companion",
-      "in_tcb": false
-    },
-    {
       "module": "drift_blackbox_observer",
       "role": "companion",
       "in_tcb": false

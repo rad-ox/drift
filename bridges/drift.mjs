@@ -11,7 +11,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { applyMutation, attachBridgePlan, bindUiEnvironment, buildWhenEnv, CAPS_03, captureSurfaceView, checkProjectedLeaf, checkRelationalLeaf, checkViewTable, cloneJson, collectPlaywrightSequence, collectUiSequence, escapePointer, evaluateScenarioMatrix, evaluateTaskRecovery, expandDomain, invokeVerifiedCallback, isAssertErr, isObj, isStr, observeUiSequence, parseMutationSegments, readPointer, resolveSelectedFiles, runDriftCli, sidecarHead, throwAssertionError as aErr, throwError as err, unwrap03Eq, writePointer } from './drift_checks.mjs';
 import { buildEnvObj, discoverEventsDirFrom, loadViewFromEnv, parseMutantsManifest, parseSelectionJson, recordContextInput, recordDiscoveryInto, verifyRecordedInputs } from './drift_probes.mjs';
-import { extractTestOrigin, forbiddenWritesOf, requiredProbesOf, resolveSeamMutatedThen, runAdverseChecks, runIdempotencyProbe, runLogSinkProbe, runProjectionChecks, runRollbackProbe, runSeamBoundsChecks, runSeamProbe, verifyCaseFrame } from './drift_security.mjs';
+import { checkedObservation, extractTestOrigin, forbiddenWritesOf, observedPredicates, requiredProbesOf, resolveSeamMutatedThen, runAdverseChecks, runIdempotencyProbe, runLogSinkProbe, runProjectionChecks, runRollbackProbe, runSeamBoundsChecks, runSeamProbe, verifyCaseFrame } from './drift_security.mjs';
 import { autoResolveView, clearUpstreamCache, extractProjectionMap, findUpstreamContract, resolveStubCaseId, runCaseMutants, synthesizeViewOutput, synthesizeViewVariants } from './drift_upstream.mjs';
 export { bindUiEnvironment, captureSurfaceView, checkViewTable, collectPlaywrightSequence, collectUiSequence, evaluateScenarioMatrix, evaluateTaskRecovery, expandDomain, observeUiSequence };
 const VIEWS = new Map(), METRICS = new Map(), DIGESTS = new Map(), TOML_DIRS = new Map(), WARMED = new Set(), BATCH = new Map(), INVENTORIES = new Map(), DERIVED = new Map(), DISCOVERED_CLASSES = new Set(), DISCOVERED_TESTS = new Set(), CTX_ALS = new AsyncLocalStorage(), MUT_ALS = new AsyncLocalStorage();
@@ -34,7 +34,7 @@ function resolveEnv() {
  if (!raw && pk !== '1' && pk !== 'true') return null;
  const key = `${pk}\u0000${raw}`;
  if (envCache && envCache.key === key) return envCache.value;
- return (envCache = { key, value: buildEnvObj('drift.mjs@0.18.0', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
+ return (envCache = { key, value: buildEnvObj('drift.mjs@0.19.0', raw, process.versions.node, parseJson, ENV_KEYS, err) }).value;
 }
 function flushInventory(out, inv) {
  inv.scheduled = false;
@@ -278,16 +278,8 @@ export class DriftContext {
   const hasCb = isObj(ch) && Object.entries(ch).some(([k, v]) => k !== 'frame' && k !== 'strictFrame' && typeof v === 'function');
   const obj = isObj(pay), isUi = obj && (pay.schema === 'drift.ui-observation/1' || isObj(pay.evidence));
   if (hasCb || isUi || pay == null || this.view.drift !== '0.3' || this.mutationOverride || this.selfStub) return;
-  const tt = this._tt(cid), proj = this._projMap('then'), inv = isObj(this.view.invariants) ? this.view.invariants : {};
-  const need = new Set(Object.keys(tt));
-  if (!need.size) return;
-  for (const k of Object.keys(inv)) need.add(k);
-  const add = (x) => { if (isStr(x) && !x.startsWith('when.')) need.add(x.startsWith('then.') ? x.slice(5) : x); else if (Array.isArray(x)) x.forEach(add); };
-  for (const c of [...Object.values(tt), ...Object.values(inv)]) {
-   if (!isObj(c)) continue;
-   const p = isObj(c.peer) ? c.peer : null;
-   for (const x of [p?.eq, p?.le, p?.ge, p?.sum, p?.balance?.add, p?.balance?.sub, c.eq_field, c.le_field, c.ge_field, c.sum_fields]) add(x);
-  }
+  const tt = this._tt(cid), proj = this._projMap('then'), need = observedPredicates(tt, this.view.invariants);
+  if (!Object.keys(tt).length) return;
   let out = {};
   for (const k of need) {
    const inTt = k in tt;
@@ -306,16 +298,16 @@ export class DriftContext {
   const seen = this.reads.get(caseId), tt = this._tt(caseId), whenEnv = this._whenEnv(caseId, checks, when);
   const src = isObj(checks) && isObj(checks.then) && !Object.keys(tt).some((k) => k in checks) ? checks.then : checks;
   let decl = true;
-  const pay = {};
   for (const [k, exp] of Object.entries(tt)) {
    if (!isObj(src) || !(k in src)) aErr(`${this.contractId}.${caseId}: no check for then.${k}`);
    const fn = src[k];
    if (typeof fn === 'function') { decl = false; await invokeVerifiedCallback(fn, this.contractId, caseId, k, unwrap03Eq(exp)); }
-   else { checkProjectedLeaf(this.contractId, caseId, k, exp, checks, {}, this.mutationOverride, false, 'no check for', whenEnv); pay[k] = fn; }
+   else { checkProjectedLeaf(this.contractId, caseId, k, exp, checks, {}, this.mutationOverride, false, 'no check for', whenEnv); }
    seen.add(k);
   }
-  if (decl && !Object.keys(this._projMap('then')).length) this._recordObs(caseId, pay);
-  else delete this.obs[caseId];
+  delete this.obs[caseId];
+  const out = decl ? checkedObservation(tt, this.view.invariants, this._projMap('then'), src) : null;
+  if (out) this._recordObs(caseId, out);
  }
  async checkBounds(caseId, domain, checks) {
   this._tag(caseId);

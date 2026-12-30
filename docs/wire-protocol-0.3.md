@@ -7,7 +7,7 @@ This document is the self-contained MIT-licensed specification of the **DRIFT `0
 ## 1. Protocol & CLI Versions
 
 - **Contract, profile, and area config schema:** `drift = "0.3"` (legacy `0.2` files are rejected with `DR-E002`).
-- **Reference CLI release:** `0.18.0`.
+- **Reference CLI release:** `0.19.0`.
 - **Compatibility policy:** Any change to canonical JSON serialization or digest inputs bumps the schema/digest version. Released kernels read schema versions `N` and `N-1` starting from `0.3`.
 - **Key JSON formats & schemas:**
   - `drift gate --json` — unversioned JSON gate verdict object (`passed`, `exit_code`, `contracts`, `proofs`, `errors`, etc.)
@@ -95,7 +95,7 @@ The MIT-licensed offline verifier ([`verifier/manifest.json`](../verifier/manife
 
 - **23 `trusted_core` verdict modules:** Zero third-party Python dependencies (Python 3.11+ stdlib only, ~7,001 LOC), forming an acyclic import DAG checked by `python3 -I -B verifier/verifier_manifest.py --check`.
 - **1 isolated `selftest` module:** `drift_verify_selftest.py` (~159 LOC), outside the runtime verdict DAG.
-- **11 companion tools (outside TCB, `in_tcb: false`):** `drift_base_authority.py`, `drift_base_replay.py`, `drift_blackbox_observer.py`, `drift_build_graph.py`, `drift_demo.py`, `drift_junit_ratchet.py`, `drift_profile_lock.py`, `drift_sarif.py`, `drift_sarif_ingest.py`, `drift_shadow_junit.py`, and `proves_bindings.py` (alongside [`verifier/verifier_manifest.py`](../verifier/verifier_manifest.py)).
+- **10 companion tools (outside TCB, `in_tcb: false`):** `drift_base_authority.py`, `drift_blackbox_observer.py`, `drift_build_graph.py`, `drift_demo.py`, `drift_junit_ratchet.py`, `drift_profile_lock.py`, `drift_sarif.py`, `drift_sarif_ingest.py`, `drift_shadow_junit.py`, and `proves_bindings.py` (alongside [`verifier/verifier_manifest.py`](../verifier/verifier_manifest.py)).
 
 ---
 

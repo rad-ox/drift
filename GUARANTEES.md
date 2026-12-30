@@ -66,7 +66,7 @@ In our public CI ([`.github/workflows/verify.yml`](.github/workflows/verify.yml)
 
 [`verifier/manifest.json`](verifier/manifest.json) inventories the 23-module verdict core, its module roles, and import edges. Run `python3 -I -B verifier/verifier_manifest.py --check` to compare it with the Python source structure. It contains no content digests and does not authenticate release archives; for that, use signed archive checksums, OpenSSH signatures, and TUF metadata (see [installation](docs/INSTALL.md)).
 
-[`drift_base_replay.py`](verifier/drift_base_replay.py), [`drift_base_authority.py`](verifier/drift_base_authority.py), and [`drift_blackbox_observer.py`](verifier/drift_blackbox_observer.py) are [companion tools](docs/workflows/github-actions.md#standalone-verifier-companions), not part of the verdict core. They replay tests, stage base authority, or capture boundary observations; they do not decide contract proof verdicts.
+[`drift_base_authority.py`](verifier/drift_base_authority.py) and [`drift_blackbox_observer.py`](verifier/drift_blackbox_observer.py) are [companion tools](docs/workflows/github-actions.md#standalone-verifier-companions), not part of the verdict core. They stage base authority or capture boundary observations; they do not decide contract proof verdicts.
 
 > **Scope note (`policy.sweep = "soundness"`):** Area-wide soundness gating (`policy.sweep = "soundness"` in `.drift/config.toml`) requires the whole-area graph engine in **DRIFT Pro / Enterprise**. On **DRIFT Free** and `verifier/drift_verify.py`, single-contract proofs still fail closed, and an explicit warning is written to `stderr` whenever `policy.sweep = "soundness"` is active so area soundness is never silently assumed.
 

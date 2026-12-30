@@ -11,7 +11,6 @@ if sys.version_info < (3, 11):
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import tomllib

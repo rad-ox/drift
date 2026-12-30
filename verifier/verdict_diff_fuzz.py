@@ -336,7 +336,7 @@ peer_z = { type = "any" }
         ('then.peer_x = "9007199254740992.5"\nthen.peer_y = { peer = { le = "then.peer_x" } }\n',
          (("dec", "9007199254740992.5"), ("i64", "9007199254740993")), 0),
     ):
-        payload = {f"peer_{key}": {"$t": typ, "v": value} for key, (typ, value) in zip("xyz", operands)}
+        payload = {f"peer_{key}": {"$t": typ, "v": value} for key, (typ, value) in zip("xyz", operands, strict=False)}
         queue_observation(clauses, payload, expected)
 
     # D493: collapsed presence parity on not_in and keys (gate + 3-valued eval parity).

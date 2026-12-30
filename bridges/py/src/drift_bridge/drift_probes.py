@@ -1,7 +1,7 @@
 """Reusable observable behavioral probes for the DRIFT Python bridge."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 import hashlib
 import json
 import os
@@ -33,7 +33,6 @@ def sib(pkg: str | None, base: str, *names: str) -> Any:
   return out[0] if len(out) == 1 else tuple(out)
 
 
-import hashlib, os, re
 
 
 def _wt_id(root: Path) -> str:
@@ -174,7 +173,7 @@ def _is_non_neg_int(v: Any) -> bool:
 
 
 def mark_unobserved(ctx: Any, case_id: str) -> None:
-  if not hasattr(ctx, 'unobserved_cases') or not isinstance(getattr(ctx, 'unobserved_cases'), set):
+  if not hasattr(ctx, 'unobserved_cases') or not isinstance(ctx.unobserved_cases, set):
     try:
       ctx.unobserved_cases = set()
     except Exception:
@@ -348,7 +347,7 @@ def ensure_export_generation(area, cli, ids, tomls, res_dir):
   if p_dir.is_dir():
     for pf in sorted(p_dir.glob('*.toml')):
       h.update(f'p:{pf.name}:'.encode('utf-8')); h.update(pf.read_bytes())
-  for cid, tf in zip(ids, tomls):
+  for cid, tf in zip(ids, tomls, strict=False):  # deduplicated independently by the caller
     tp = Path(tf)
     if tp.is_file():
       h.update(f'c:{cid}:'.encode('utf-8')); h.update(tp.read_bytes())

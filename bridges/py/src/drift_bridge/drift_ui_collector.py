@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -211,7 +212,7 @@ def eval_plan_case_impl(contract_id: str, case_id: str, plan_case: Mapping[str, 
 def build_env_dict(adapter_id, raw, strip_bom, env_keys):
     import json, os, platform, sys
     rn = 'pytest' if (os.environ.get('PYTEST_CURRENT_TEST') or re.search(r'\bpytest\b', f"{os.environ.get('DRIFT_TEST_CMD', '')} {sys.argv[0] if sys.argv else ''}", re.I)) else 'python-unittest'
-    base = {'adapter': adapter_id, 'config': 'default', 'deps': 'none', 'drift': '0.18.0', 'policy': 'core@1', 'runner': rn, 'toolchain': f'python@{platform.python_version()}'}
+    base = {'adapter': adapter_id, 'config': 'default', 'deps': 'none', 'drift': '0.19.0', 'policy': 'core@1', 'runner': rn, 'toolchain': f'python@{platform.python_version()}'}
     if raw:
         parsed = json.loads(strip_bom(raw))
         if not isinstance(parsed, dict):
@@ -229,6 +230,16 @@ def _split_tid(t):
     return (s[:h], re.split(r'[(\[]', s[h + 1:], maxsplit=1)[0]) if h > 0 else ('', '')
 
 
+def _warn_stale_view(contract_id, doc, fp, environ):
+    """Outside drift run, point at committed views that no longer match the approved contract."""
+    src = Path('.drift/contracts') / f'{contract_id}.toml'
+    if environ.get('DRIFT_RUN_ID') or not src.is_file(): return
+    m = re.search(r'^behavior_ref = "([^"]+)"', src.read_text('utf-8'), re.M)
+    if m and doc.get('behavior_ref') not in (None, m[1]):
+        warnings.warn(f'drift: {fp} is {doc["behavior_ref"]} but {src} is approved as {m[1]}; refresh with '
+                      f'"drift export views .drift/contracts --out {fp.parent}" and commit it', stacklevel=2)
+
+
 def load_view_doc(contract_id, views, environ, auto_resolve_fn, attach_plan_fn, read_json_fn):
     if contract_id in views:
         return views[contract_id]
@@ -236,7 +247,8 @@ def load_view_doc(contract_id, views, environ, auto_resolve_fn, attach_plan_fn, 
     if not res:
         doc = auto_resolve_fn(contract_id)
         if doc is None:
-            raise RuntimeError(f'DRIFT_RESOLVED is not set and contract "{contract_id}" could not be auto-resolved from .drift/')
+            raise RuntimeError(f'DRIFT_RESOLVED is not set and contract "{contract_id}" could not be auto-resolved from .drift/; '
+                               'run tests with "drift run -- <cmd>", or without the CLI set DRIFT_RESOLVED to views committed with "drift export views .drift/contracts --out .plans"')
         if doc.get('id') != contract_id:
             raise ValueError(f'resolved view for "{contract_id}" has id "{doc.get("id")}"')
         views[contract_id] = doc
@@ -245,6 +257,7 @@ def load_view_doc(contract_id, views, environ, auto_resolve_fn, attach_plan_fn, 
     if not res.endswith('.json'):
         synced = auto_resolve_fn(contract_id, fp.resolve())
         if isinstance(synced, dict) and synced.get('id') == contract_id:
+            _warn_stale_view(contract_id, synced, fp, environ)
             views[contract_id] = attach_plan_fn(synced, fp.resolve(), read_json_fn)
             return views[contract_id]
     if not fp.is_file():
@@ -252,6 +265,7 @@ def load_view_doc(contract_id, views, environ, auto_resolve_fn, attach_plan_fn, 
     doc = attach_plan_fn(read_json_fn(fp), fp, read_json_fn)
     if doc.get('id') != contract_id:
         raise ValueError(f'resolved view {fp} has id "{doc.get("id")}", exp "{contract_id}"')
+    _warn_stale_view(contract_id, doc, fp, environ)
     views[contract_id] = doc
     return doc
 

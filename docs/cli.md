@@ -26,7 +26,7 @@
 | [`drift review`](#drift-review) | **Free** | `drift review <file\|dir>... [--brief] [--changed] [--split-groups] [--base <file\|dir\|ref> [--delta]] [--upstream FILE\|DIR...] [--profiles DIR] [--base-profiles DIR] [--events FILE\|DIR...] [--as json\|md\|summary]` |
 | [`drift new`](#drift-new) | **Free** | `drift new <file> [--profile REF] [--from FILE \| --openapi FILE \| --from-upstream FILE\|DIR [--resource RES] \| --from-recall ID] [--code PATH...] [--intent TEXT] [--profiles DIR]` |
 | [`drift init`](#drift-init) | **Free** | `drift init <owner> [dir] [--bound] [--taplo] [--harness RUNNER]` |
-| [`drift start`](#drift-start) | **Free** | `drift start <owner> [dir] [--pin TEST] [--profile REF]` |
+| [`drift start`](#drift-start) | **Free** | `drift start <owner\|name> [dir] [--harness pytest\|vitest\|node\|go] [--pin TEST] [--profile REF]` |
 | [`drift case`](#drift-case) | **Free** | `drift case add <file> [<id>] [--case ID --ask TEXT [--blocks PHASE] \| --from-intent] [--profiles DIR]` |
 | [`drift prove`](#drift-prove) | **Free** | `drift prove <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--explain] [--test-classes DIR] [--profiles DIR] [--json]` |
 | [`drift gate`](#drift-gate) | **Free** | `drift gate <file\|dir>... --events FILE\|DIR... [--at LEVEL...] [--phase execution\|release] [--mutants FILE --mutation-events DIR] [--base FILE\|DIR\|REF] [--changed FILE...] [--changed-list FILE...] [--changed-none] [--compare-before FILE] [--upstream FILE\|DIR...] [--explain] [--attest FILE] [--test-classes DIR] [--profiles DIR] [--config FILE] [--as junit\|summary\|md \| --json]` |
@@ -296,14 +296,14 @@ Options:
   --brief                 short review of what changed
   --changed               select only contracts modified since approval or --base
   --split-groups          partition reviewed contracts into independent approval groups
-  --as FORMAT             output: json, packet, summary or text (md needs Pro)
+  --as FORMAT             output: json, md, packet, summary or text (digest needs Pro)
+  --base FILE|DIR|REF     baseline to compare with (a path or a git ref)
+  --delta                 show only what changed since --base
   --tier 0|1|2            decision packet projection tier for --as packet (default: 2)
   --detail LEVEL          detail level: full, summary or guided
   --previous-guided FILE  earlier guided output to continue (needs --detail guided)
   --profiles DIR          profile directory (default: nearest .drift/profiles)
   --state-dir DIR         keep area state in DIR outside the repository (shadow mode)
-  --base FILE|DIR|REF     baseline to compare with (a path or a git ref) [Pro]
-  --delta                 show only what changed since --base [Pro]
   --base-profiles DIR     profile directory of the baseline [Pro]
   --events FILE|DIR...    proof events (*.jsonl files or directories) [Pro]
   --upstream FILE|DIR...  upstream contracts or profiles [Pro]
@@ -381,12 +381,13 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift start <owner> [dir] [--pin TEST] [--profile REF] [--help | -h]
+drift start <owner|name> [dir] [--harness pytest|vitest|node|go] [--pin TEST] [--profile REF] [--help | -h]
 
 Options:
-  --pin TEST       test name or node to record in the starter contract intent
-  --profile REF    starter profile to materialize (default: library-api@1)
-  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+  --harness RUNNER  draft contract NAME and its test: pytest, vitest, node, go (default: detected)
+  --pin TEST        test name or node to record in the starter contract intent
+  --profile REF     starter profile to materialize (default: library-api@1)
+  --state-dir DIR   keep area state in DIR outside the repository (shadow mode)
 
 Exit status:
   0  success
@@ -477,7 +478,7 @@ Options:
   --pact-lock FILE...       authoritative bilateral pact lock file to enforce
   --evidence-in FILE...     classify external evidence receipts without changing the gate
   --evidence-out FILE       export unsigned gate evidence as deterministic JSONL
-  --as FORMAT               output: summary, json or md (junit needs Enterprise)
+  --as FORMAT               output: junit, summary, json or md
   --json                    print JSON instead of text
   --detail LEVEL            detail level: full, summary or guided
   --previous-guided FILE    earlier guided output to continue (needs --detail guided)

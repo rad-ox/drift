@@ -1,7 +1,6 @@
 """Zero-dependency COBOL 85 copybook PIC parser and fixed-width record marshaler."""
 from __future__ import annotations
 
-from typing import Any
 
 
 def _to_snake(name):

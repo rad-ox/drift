@@ -14,7 +14,13 @@ uses: rad-ox/drift@<40-char-release-commit-sha>
 
 Save this as `.github/workflows/drift-gate.yml`. Replace the release SHA placeholder with the full commit SHA from [GitHub Releases](https://github.com/rad-ox/drift/releases). This example runs on trusted pushes to `main` and assumes an npm project whose tests already bind to contracts. Replace the install/test commands with your project's equivalents, including any bridge setup needed to emit proof events into `DRIFT_EVENTS`.
 
-**Mode 1 — Free MIT Verifier.** Use this default on `ubuntu-latest` to verify contracts and proofs with the MIT Python verifier, without downloading or running a closed binary.
+**Mode 1 — Free MIT Verifier.** Use this default on `ubuntu-latest` to verify contracts and proofs with the MIT Python verifier, without downloading or running a closed binary. The tests read the contracts from resolved views committed in `.plans`, so run this locally after every approval, and protect `.plans/**` like `.drift/**`:
+
+```bash
+drift export views .drift/contracts --out .plans && git add .plans
+```
+
+If `.plans` is older than the approved contract, the gate stays red and the JS and Python bridges print the refresh command.
 
 ```yaml
 name: DRIFT proof gate
@@ -30,6 +36,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Run bound tests
         env:
+          DRIFT_RESOLVED: .plans
           DRIFT_EVENTS: .drift-work/events
         run: |
           npm ci
@@ -83,6 +90,9 @@ jobs:
     steps:
       - uses: actions/checkout@<40-char-commit-sha>
       - name: Run test suite emitting proof events
+        env:
+          DRIFT_RESOLVED: .plans          # drift export views .drift/contracts --out .plans
+          DRIFT_EVENTS: .drift-work/events
         run: npm test
       - name: Verify contracts & proofs (MIT verifier)
         uses: rad-ox/drift@<40-char-release-commit-sha>
@@ -123,10 +133,6 @@ All Action inputs fail closed with exit code **`2`** on invalid values rather th
 | `sarif-file` | `''` | Optional SARIF 2.1.0 output path |
 | `junit-base` / `junit-head` | `''` | Optional Zero-TOML JUnit XML test-erosion ratchet inputs |
 | `junit-waivers` | `''` | Optional external waiver policy JSON path for JUnit Ratchet (requires `junit-base` and `junit-head`) |
-| `test` | `''` | Test command (for example `pytest`); a non-empty value enables Zero-TOML Base-Tests Replay |
-| `require-baseline` | `false` | With replay enabled, `true` exits `1` on any `uncomparable` result |
-| `max-files-per-runner` | `''` | Optional positive integer cap on base test files replayed per runner (requires `test`) |
-| `max-targets` | `''` | Optional positive integer cap on total base test targets replayed (requires `test`) |
 
 ---
 
@@ -157,12 +163,12 @@ Security and parity guarantees:
 
 ## 3. Correctness Receipt and Opt-In PR Comments
 
-The final receipt step runs even after a check fails. When at least one check produces a report or the gate reports an error, it writes one **Correctness Receipt** to `$GITHUB_STEP_SUMMARY`, combining the available JUnit Ratchet, Base-Tests Replay, and Contract Proof Gate results. It distinguishes `verified` from `bound` and shows four verdict states:
+The final receipt step runs even after a check fails. When at least one check produces a report or the gate reports an error, it writes one **Correctness Receipt** to `$GITHUB_STEP_SUMMARY`, combining the available JUnit Ratchet and Contract Proof Gate results. It distinguishes `verified` from `bound` and opens with one of two verdicts:
 
-- **A — Passed:** the active checks passed.
-- **B — Blocked (replay):** base tests failed against the PR code.
-- **C — Blocked (gate/ratchet):** the contract gate or JUnit ratchet failed, or there was a verification error.
-- **D — Not Comparable:** replay could not judge test erosion (for example, missing base, removed API, missing prerequisite, flaky base, or budget exhaustion). Set `require-baseline: true` to make any `uncomparable` replay result fail the Action.
+- **Passed:** the active checks passed.
+- **Blocked:** the contract gate or JUnit ratchet failed, or there was a verification error.
+
+To run the base commit's tests against the PR code, use [Countergreen](https://github.com/rad-ox/countergreen) (`cg check`), the suite's dedicated tool for green-PR test adequacy.
 
 PR comments are disabled by default (`pr-comment: false`). With `pr-comment: true` and a token with `pull-requests: write`, the Action posts or updates a single sticky comment marked with `<!-- drift-release-gate-summary -->`, using the same Markdown-escaped receipt.
 
@@ -170,7 +176,6 @@ PR comments are disabled by default (`pr-comment: false`). With `pr-comment: tru
 
 These helpers are outside the 23-module verdict core; [`drift_verify.py`](../../verifier/drift_verify.py) still decides contract proof verdicts.
 
-- [`verifier/drift_base_replay.py`](../../verifier/drift_base_replay.py) runs changed or deleted base tests against the PR code to detect test erosion without TOML.
 - [`verifier/drift_base_authority.py`](../../verifier/drift_base_authority.py) stages protected base-commit policy, and optionally contracts, for separate verification. Supply trust roots from outside the untrusted PR checkout.
 - [`verifier/drift_blackbox_observer.py`](../../verifier/drift_blackbox_observer.py) captures HTTP or CLI observations from trusted CI for reconciliation by the gate; capture alone does not establish conformance.
 

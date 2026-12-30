@@ -59,3 +59,5 @@ steps: a first passing execution can bind or verify without a prior red run.
   with the same scope and admissible inputs. Preserve warnings and scope
   limitations in the result.
 
+For CI test reports use `drift gate .drift/contracts --events <dir> --as junit`.
+

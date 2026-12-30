@@ -1,6 +1,6 @@
 # Incremental Selection, `@recall`, Wave Scheduling & Mutation Proofs
 
-> **Tier:** Pro (Selection, `--base` proof reuse, `impact`, `recall`, `plan`, `merge`, spec scaffolding, `review --base`) · Enterprise (`mutants`, `sweep --flow --simplify --promote`, `stats`)
+> **Tier:** Pro (Selection, `--base` proof reuse, `impact`, `recall`, `plan`, `merge`, spec scaffolding) · Free (`review --base`, without test selection, impact and wave plan) · Enterprise (`mutants`, `sweep --flow --simplify --promote`, `stats`)
 
 As a repository grows from one slice to hundreds, DRIFT keeps feedback sub-second through causal graphs, symbolic context capsules, wave scheduling, and mutation campaigns.
 

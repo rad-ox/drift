@@ -15,9 +15,7 @@ Shadow Mode stores `.drift/` configuration, profiles, contracts, baselines, and 
 drift init alice /path/to/repo --state-dir ~/.drift-shadows/my-service
 drift approve ~/.drift-shadows/my-service/.drift/config.toml --by alice
 
-# 2. Add a profile and scaffold your first slice contract inside the shadow area
-mkdir -p ~/.drift-shadows/my-service/.drift/profiles
-cp ~/.local/share/drift/example/.drift/profiles/http-json@1.toml ~/.drift-shadows/my-service/.drift/profiles/
+# 2. Scaffold your first slice contract inside the shadow area (adds the bundled profile)
 drift new ~/.drift-shadows/my-service/.drift/contracts/item-get.toml --profile http-json@1 --intent "Return one catalog item by id."
 
 # 3. Check status from inside the target repo (auto-discovered via ~/.config/drift/shadows.toml)

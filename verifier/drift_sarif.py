@@ -35,7 +35,7 @@ def _rule_meta(reason: str) -> tuple[str, str, str]:
     return rule_id, desc, ERROR_DOC_BASE
 
 
-def build_sarif(report: dict[str, Any], version: str = "0.18.0") -> dict[str, Any]:
+def build_sarif(report: dict[str, Any], version: str = "0.19.0") -> dict[str, Any]:
     contracts = report.get("contracts")
     if not isinstance(contracts, list):
         raise ValueError("input JSON must contain a 'contracts' list")
@@ -221,7 +221,7 @@ def _validate_junit_ratchet_report(diff: dict[str, Any]) -> bool:
     return ok
 
 
-def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.18.0") -> dict[str, Any]:
+def build_junit_ratchet_sarif(diff: dict[str, Any], version: str = "0.19.0") -> dict[str, Any]:
     _validate_junit_ratchet_report(diff)
 
     rules_by_id: dict[str, dict[str, Any]] = {}
@@ -407,17 +407,10 @@ def _import_receipt_renderer():
     return drift_sarif_receipt
 
 
-def _validate_base_replay_report(report: dict[str, Any]) -> None:
-    _import_receipt_renderer().validate_base_replay_report(report)
-
-
 def render_correctness_receipt(
     gate_report: dict[str, Any] | None = None,
     junit_report: dict[str, Any] | None = None,
-    replay_report: dict[str, Any] | None = None,
     *,
-    release_replay_report: dict[str, Any] | None = None,
-    release_base_sha: str = "",
     review_delta_report: dict[str, Any] | None = None,
     gate_error: str = "",
     parity_note: str = "",
@@ -427,9 +420,6 @@ def render_correctness_receipt(
     return _import_receipt_renderer().render_correctness_receipt(
         gate_report=gate_report,
         junit_report=junit_report,
-        replay_report=replay_report,
-        release_replay_report=release_replay_report,
-        release_base_sha=release_base_sha,
         review_delta_report=review_delta_report,
         gate_error=gate_error,
         parity_note=parity_note,
@@ -474,9 +464,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--parity-note", default="", help="Optional cross-verify note for --compose")
     parser.add_argument("--cross-verify-note", default="", help="Optional cross-verify not-run note for --compose")
     parser.add_argument("--junit-json", default="", help="Optional JUnit ratchet JSON path for --compose")
-    parser.add_argument("--replay-json", default="", help="Optional Base-Tests Replay JSON path for --compose")
-    parser.add_argument("--release-replay-json", default="", help="Optional second Base-Tests Replay JSON against validated release base")
-    parser.add_argument("--release-base-sha", default="", help="Optional validated release base SHA for second replay row")
     parser.add_argument("--review-delta-json", default="", help="Optional drift review --delta JSON path for relaxation witnesses")
     parser.add_argument("--commit-sha", default="", help="Optional commit SHA for --compose header")
     args = parser.parse_args(argv)
@@ -485,12 +472,6 @@ def main(argv: list[str] | None = None) -> int:
         try:
             gate_doc = _load_json_obj(args.gate_json, "gate") if args.gate_json else None
             junit_doc = _load_json_obj(args.junit_json, "junit") if args.junit_json else None
-            replay_doc = _load_json_obj(args.replay_json, "replay") if args.replay_json else None
-            rel_replay_doc = (
-                _load_json_obj(args.release_replay_json, "release-replay")
-                if args.release_replay_json
-                else None
-            )
             review_delta_doc = (
                 _load_json_obj(args.review_delta_json, "review-delta")
                 if args.review_delta_json
@@ -499,9 +480,6 @@ def main(argv: list[str] | None = None) -> int:
             receipt_md = render_correctness_receipt(
                 gate_report=gate_doc,
                 junit_report=junit_doc,
-                replay_report=replay_doc,
-                release_replay_report=rel_replay_doc,
-                release_base_sha=args.release_base_sha,
                 review_delta_report=review_delta_doc,
                 gate_error=args.gate_error,
                 parity_note=args.parity_note,

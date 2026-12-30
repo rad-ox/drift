@@ -125,8 +125,7 @@ _enter_action_cwd() {
         "$_SAFE_CWD"|"$_SAFE_CWD"/*) ;;
         *)
           if [ -z "$_SAFE_WS" ] || { [ "$act_r" != "$_SAFE_WS" ] && [[ "$act_r" != "$_SAFE_WS"/* ]]; }; then
-            cd -- "$act_r"
-            return 0
+            cd -- "$act_r" && return 0
           fi
           ;;
       esac

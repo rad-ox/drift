@@ -52,7 +52,7 @@ def _values_equal(a: Any, b: Any) -> bool:
     if isinstance(a, int) and isinstance(b, int): return a == b
     if _is_num(a) or _is_num(b): return _is_num(a) and _is_num(b) and abs(float(a) - float(b)) <= 1e-9
     if a is None or b is None: return a is None and b is None
-    if _is_seq(a) and _is_seq(b): return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
+    if _is_seq(a) and _is_seq(b): return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b, strict=True))
     if isinstance(a, dict) and isinstance(b, dict): return set(a) == set(b) and all(_values_equal(a[k], b[k]) for k in a)
     return a == b
 

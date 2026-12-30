@@ -25,7 +25,6 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -42,13 +41,9 @@ from redteam_false_green_fixtures import (  # noqa: E402
     ATTACK_SPECS,
     CONTRACT_TOML,
     ESCAPED_DEEP_NAME,
-    POLICY_RESTRICTED_CONTROLS,
-    PROFILE_TOML,
     RESIDUAL_FIXTURES,
-    _attempt_perimeter_write,
     _check_bridge_proc,
     _clean_child_env,
-    _compare_verdict_parity,
     _config_toml,
     _count_jsonl_rows,
     _evaluate_scenario_gate,
@@ -59,13 +54,10 @@ from redteam_false_green_fixtures import (  # noqa: E402
     _run_isolated_ci_mode,
     _genuine_test_code,
     _init_area,
-    _lock_readonly,
     _positive_fixture_params,
-    _run_gate,
     _run_py_bridge,
     _run_py_bridge_file,
     _run_unittest_mode,
-    _run_verifier,
     _sign_owner_approval,
     _test_snippet,
     _unlock_paths,

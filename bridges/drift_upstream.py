@@ -82,7 +82,7 @@ def read_pointer(target, raw_ptr, bare: bool = False):
         elif callable(cur):
             cur = cur(seg)
             if cur is None: return (False, None)
-        elif hasattr(cur, 'getAttribute') and callable(getattr(cur, 'getAttribute')):
+        elif hasattr(cur, 'getAttribute') and callable(cur.getAttribute):
             if seg == 'dataset':
                 el = cur
                 cur = lambda k, e=el: e.getAttribute('data-' + re.sub(r'[A-Z]', lambda m: '-' + m.group(0).lower(), k))

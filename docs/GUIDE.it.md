@@ -61,6 +61,8 @@ rilascio.
 
 Per un nuovo progetto, [`drift start <owner>`](cli.md#drift-start) crea l'area `.drift` con un profilo incluso e un contratto in bozza. Per questo esempio HTTP, esegui `drift start alice . --profile http-json@1`. Sostituisci i valori `todo` nella bozza prima dell'approvazione del proprietario.
 
+In un progetto che usa già pytest, Vitest, `node --test` o `go test`, esegui `drift start <nome>` con il nome del comportamento, per esempio `drift start checkout-total`. Il comando crea il contratto in bozza e un test di partenza, poi stampa i passi successivi. Il test fallisce finché non chiama il tuo codice. Passa `--harness pytest|vitest|node|go` se il progetto ha più di un runner.
+
 In alternativa, inizializza solo la configurazione dell'area. Di default usa `proof = "verified"` con osservazioni e blocco dell'erosione attivi; passa `--bound` per iniziare con shadow/JUnit oppure esegui `drift explain policy` per vedere tutte le opzioni:
 
 ```bash
@@ -234,7 +236,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.18.0</version>
+    <version>0.19.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -244,7 +246,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.18.0</version>
+      <version>0.19.0</version>
       <executions>
         <execution>
           <goals>
@@ -271,7 +273,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.18.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.19.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -289,7 +291,7 @@ class ItemSuite extends munit.FunSuite:
 
 ### Opzione B: JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs`)
 
-Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.18.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.18.0.tgz`):
+Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.19.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.19.0.tgz`):
 
 ```js
 import { test } from 'node:test';
@@ -349,7 +351,7 @@ Quando i Livelli 0–1 sono verdi sulle prime slice, aggiungi solo i moduli di w
 - **CI incrementale e wave multi-agente (`Pro`):** esegui solo i test impattati (`drift select --plan/--cmd/--build-graph`), riusa le prove delle slice intatte (`gate --base HEAD`), orienta gli agenti con `@recall`, pianifica wave parallele (`drift plan --pack ready --active --compile-edges`), verifica i confini della slice prima della review (`drift plan --verify-slice`), emetti certificati `drift.certificate/1` verificabili (`--certificates`) e genera scaffold da OpenAPI/AsyncAPI → **[docs/workflows/incremental-and-waves.md](workflows/incremental-and-waves.md)**.
   - **Triage delle sovrapposizioni tra worker:** esegui `drift plan .drift/contracts --overlaps compact --json` per distinguere i conflitti di mutua esclusione `ww:` (scrittura/scrittura) dalle dipendenze ordinate `rw:` (lettura/scrittura).
 - **Igiene dello sweep (`Pro` e superiori; `--flow` richiede Enterprise):** con `[policy]` `pack = "core@1"`, usa `[policy].ignore` per fixture, valutazioni e spike e sopprimi così i rilievi `code.unowned_import` (e il rumore di dead-glob/simboli duplicati sui file ignorati). Gli elenchi grezzi `unowned` e `suggested_ignores` continuano a censire i file non associati a contratti. Usa invece `[policy].uncovered` per i moduli effettivi non ancora coperti da contratti.
-- **Policy ad alta assurance e mutation proof (`Enterprise`):** attiva `[policy]` `pack = "core@1"` con `approvers` e `proof = "killed"` (`drift mutants`), audit cross-contratto (`sweep --flow --simplify`), spiegazioni di conflitto e relief witness (`review --base --explain-conflicts`) e attestazioni di rilascio firmate OpenSSH (`gate --attest --ssh-sign --trust-root --as junit`) → **[docs/workflows/incremental-and-waves.md](workflows/incremental-and-waves.md)** e **[docs/workflows/formal-and-regulated.md](workflows/formal-and-regulated.md)**.
+- **Policy ad alta assurance e mutation proof (`Enterprise`):** attiva `[policy]` `pack = "core@1"` con `approvers` e `proof = "killed"` (`drift mutants`), audit cross-contratto (`sweep --flow --simplify`), spiegazioni di conflitto e relief witness (`review --base --explain-conflicts`) e attestazioni di rilascio firmate OpenSSH (`gate --attest --ssh-sign --trust-root`) → **[docs/workflows/incremental-and-waves.md](workflows/incremental-and-waves.md)** e **[docs/workflows/formal-and-regulated.md](workflows/formal-and-regulated.md)**.
   - **Cosa prova `killed`:** i test collegati rilevano mutazioni sintetiche delle asserzioni del contratto. Usa `drift mutants` con `--cases <id>` per concentrarti su un caso. Non è mutation testing del codice applicativo né una revisione avversariale del codice.
 - **Workflow specialistici:**
   - **[Shadow Mode e Adozione Brownfield](adopt/existing-repo.md)** (`Free` / `Pro`)

@@ -16,20 +16,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drift_verify as dv
-from drift_verify_base import SNAPSHOT_RE, canonical_json
+from drift_verify_base import SNAPSHOT_RE
 from proves_bindings import collect_proves_entries, read_proves_table
 from drift_verify_subject import (
-    SHADOW_RUN_KEYS,
     SHADOW_RUN_SCHEMA,
     _CLS_RE,
     _MTH_RE,
     collect_shadow_inputs,
-    file_sha256,
-    lookup_registered_shadow_py,
     normalize_bytes,
-    order_shadow_shards_py,
-    resolve_shadow_roots_impl,
-    shadow_inputs_fresh,
     validate_shadow_run_dict,
 )
 

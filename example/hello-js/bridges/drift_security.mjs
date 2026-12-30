@@ -14,6 +14,8 @@ import {
   throwError,
   unwrap03Eq,
   valuesEqual,
+  valuesEqualExact,
+  writePointer,
 } from './drift_checks.mjs';
 import {
   checkBolaVariantPair,
@@ -27,34 +29,6 @@ import {
 } from './drift_probes.mjs';
 
 export { hasKeyRecursive, isFrameMetadataEnvelope, requiredProbesOf, runIdempotencyProbe, runLogSinkProbe, runRollbackProbe, runSeamProbe };
-
-export function checkNegativeLeaf(pfx, key, exp, act, mutationOverride) {
-  if ('not_in' in exp) {
-    if (act === null || act === undefined) {
-      fail(`${pfx}: expected non-null value for then.${key}.not_in`);
-    }
-    if (Array.isArray(exp.not_in)) {
-      if (exp.not_in.some((x) => valuesEqual(act, x))) {
-        fail(`${pfx}: forbidden value ${JSON.stringify(act)} in then.${key}.not_in ${JSON.stringify(exp.not_in)}`);
-      }
-    } else if (!valuesEqual(act, exp.not_in)) {
-      fail(`${pfx}: pick-forbidden-value mutant on then.${key}.not_in killed (got ${JSON.stringify(act)})`);
-    }
-  }
-  if ('forbid_keys' in exp) {
-    if (!isObj(act) || !Array.isArray(exp.forbid_keys)) {
-      fail(`${pfx}: expected object for then.${key}.forbid_keys`);
-    }
-    if (mutationOverride && typeof mutationOverride.path === 'string' && mutationOverride.path.endsWith(`/${escapePointer(key)}/forbid_keys`)) {
-      fail(`${pfx}: drop-forbid-key mutant killed on then.${key}.forbid_keys`);
-    }
-    for (const fk of exp.forbid_keys.map(String)) {
-      if (hasKeyRecursive(act, fk, true)) {
-        fail(`${pfx}: forbidden key "${fk}" present on then.${key}`);
-      }
-    }
-  }
-}
 
 function caseWriteLists(view, caseId) {
   return [Array.isArray(view?.scope?.writes) ? view.scope.writes.map(String) : [], view?.cases?.[caseId]?.writes];
@@ -354,7 +328,7 @@ export function bridgeCapabilities() {
     capabilities: [...BRIDGE_CAPABILITIES],
     runtime_baseline: 'node-24-lts',
     schema: 'drift.bridge-capabilities/1',
-    version: '0.18.0',
+    version: '0.19.0',
   };
 }
 
@@ -387,3 +361,25 @@ export async function replayCounterexamples(ctx, caseId, fixtures, sut, checks =
   return count;
 }
 
+// `then` predicates an observation must carry: the case's own plus those its constraints refer to.
+export function observedPredicates(tt, inv) {
+  const extra = isObj(inv) ? inv : {};
+  const need = new Set([...Object.keys(tt), ...Object.keys(extra)]);
+  const add = (x) => { if (isStr(x) && !x.startsWith('when.')) need.add(x.startsWith('then.') ? x.slice(5) : x); else if (Array.isArray(x)) x.forEach(add); };
+  for (const c of [...Object.values(tt), ...Object.values(extra)]) {
+    if (!isObj(c)) continue;
+    const p = isObj(c.peer) ? c.peer : null;
+    for (const x of [p?.eq, p?.le, p?.ge, p?.sum, p?.balance?.add, p?.balance?.sub, c.eq_field, c.le_field, c.ge_field, c.sum_fields]) add(x);
+  }
+  return need;
+}
+
+// Payload for a declarative check, or null when contradictory overlapping pointers leave no faithful one.
+export function checkedObservation(tt, inv, proj, src) {
+  if (!isObj(src)) return null;
+  const depth = (p) => p.split('/').length;
+  const ptrs = [...observedPredicates(tt, inv)].filter((k) => k in src).map((k) => [k, proj[k] || `/${escapePointer(k)}`]).sort((a, b) => depth(a[1]) - depth(b[1]));
+  let out = {};
+  for (const [k, p] of ptrs) out = writePointer(out, p, src[k]);
+  return ptrs.every(([k, p]) => valuesEqualExact(readPointer(out, p).value, src[k])) ? out : null;
+}
