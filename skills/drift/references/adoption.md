@@ -41,20 +41,71 @@ the four impacts with the approval request.
    `companion_edits = "imports_only"`, `performance_reuse = "execution"`, and
    `warn_ratio = 0.85`.
 
-2. Create one profile per kind of surface, `.drift/profiles/<name>@1.toml`
-   (or compose base profiles with `extends = ["http@1", "ui@1"]` and add
-   slice-specific predicates in the contract's `[use.vocabulary]`):
-   `kit = "drift-junit"` on the JVM (`drift-node` on Node.js, `drift-pytest`
-   on Python), `vocabulary.when` for what a test sets up, `vocabulary.then`
-   for what it can observe, and `[requires]` for scope values every contract
-   on that surface must hold, such as `writes = []` for a surface that never
-   writes.
-3. Write the contracts with workflow steps 2 to 4. When execution is
-   authorized, wire the runtime bridge ([jvm-bridge.md](jvm-bridge.md) for
-   Maven/Scala/JUnit 4, or [polyglot-bridges.md](polyglot-bridges.md) for
-   Node.js, Python, Rust, Go, V, and other non-JVM runtimes), then bind and
-   run the tests before asking for approval: the digest excludes
-   `[approval]`, so the events stay valid after it.
+2. Copy one starter profile per kind of surface and share it across contracts:
+   `drift new .drift/profiles/http-json@1.toml --from http-json@1` (also
+   `library-api@1`, `cli-command@1`, `ui-surface@1`, `event-worker@1`). When a
+   surface needs more words, extend it (one level of `extends`) rather than
+   copying it, and do not create a one-off profile per contract:
+
+   ```toml
+   drift = "0.3"
+   profile = "items-api@1"
+   extends = ["http-json@1"]
+   kit = "drift-pytest"
+
+   [schema.then]
+   name = { type = "string", ptr = "/body/name" }
+   ```
+
+   `[schema.when]` declares what a test sets up, `[schema.then]` what it can
+   observe, `kit` the bridge (`drift-junit` on the JVM, `drift-node` on
+   Node.js, `drift-pytest` on Python), and `[requires]` the scope values every
+   contract on that surface must hold, such as `writes = []` for a surface that
+   never writes.
+3. Write the contracts with workflow steps 2 to 4. `[invariants]` hold in every
+   case, so the cases do not repeat them; `when` carries real inputs:
+
+   ```toml
+   drift = "0.3"
+   id = "item-read"
+   intent = "Return one item by id without changing any data."
+
+   [use]
+   profile = "items-api@1"
+
+   [scope]
+   surface = "GET /items/{id}"
+   writes = []
+   reads = ["items"]
+   indirect = "unknown"
+
+   [bind]
+   code = ["src/items/read.py#get_item"]
+
+   [invariants]
+   headers = { keys = { forbid = ["set-cookie"] } }
+
+   [cases.found]
+   at = ["unit"]
+   when.method = "GET"
+   when.path = "/items/1"
+   then.status = 200
+   then.name = "lamp"
+
+   [cases.missing]
+   at = ["unit"]
+   when.method = "GET"
+   when.path = "/items/9"
+   then.status = 404
+   then.error = "not found"
+   ```
+
+   When execution is authorized, wire the runtime bridge
+   ([jvm-bridge.md](jvm-bridge.md) for Maven/Scala/JUnit 4, or
+   [polyglot-bridges.md](polyglot-bridges.md) for Node.js, Python, Rust, Go, V,
+   and other non-JVM runtimes), then bind and run the tests before asking for
+   approval: the digest excludes `[approval]`, so the events stay valid after
+   it.
 4. Ask one approval for the configuration and the contracts together, stating
    the four impacts. On approval run `drift approve .drift --by <owner>`, then
    the gate.

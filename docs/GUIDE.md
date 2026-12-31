@@ -70,7 +70,7 @@ For optional local-only trace capture, see [`drift record`](cli.md#drift-record)
 
 ### 2. Scaffold a Slice Contract
 
-`init` creates only configuration. For new services, copy one of the four curated MIT starter profiles (`http-json@1`, `cli-command@1`, `event-worker@1`, `library-api@1`) into your area with `--from` (re-running never overwrites an existing profile), then add any domain-specific `then` predicates (for example `name = { type = "string" }` below):
+`init` creates only configuration. For new services, copy one of the five curated MIT starter profiles (`library-api@1`, `http-json@1`, `cli-command@1`, `ui-surface@1`, `event-worker@1`) into your area with `--from` (re-running never overwrites an existing profile), then add any domain-specific `then` predicates (for example `name = { type = "string" }` below). Share that copy across contracts: when several profiles need their own words, add them in a child profile with `extends = ["http-json@1"]` rather than repeating the common predicates:
 
 ```bash
 drift new .drift/profiles/http-json@1.toml --from http-json@1
@@ -232,7 +232,7 @@ Add the dependency and plugin to `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.19.0</version>
+    <version>0.20.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -242,7 +242,7 @@ Add the dependency and plugin to `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.19.0</version>
+      <version>0.20.0</version>
       <executions>
         <execution>
           <goals>
@@ -269,7 +269,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (such as **MUnit** `FunSuite`), resolve `drift-junit` (`0.19.0`) from local Maven and call `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (such as **MUnit** `FunSuite`), resolve `drift-junit` (`0.20.0`) from local Maven and call `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -287,7 +287,7 @@ class ItemSuite extends munit.FunSuite:
 
 ### Option B: JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs`)
 
-Install the bundled local package into `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.19.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.19.0.tgz`):
+Install the bundled local package into `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.20.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.20.0.tgz`):
 
 ```js
 import { test } from 'node:test';

@@ -1,5 +1,5 @@
 name: 'DRIFT Release Gate & Test Integrity'
-description: 'Fail CI when an AI coding agent weakens, skips, or deletes a test — via MIT verifier, isolated Free CLI, or SHA-256 BYO CLI.'
+description: 'Verify owner-approved behavior contracts in CI — zero-binary MIT verifier or isolated Free CLI.'
 author: 'Lukasz Radkiewicz (rad-ox)'
 branding:
   icon: 'shield'

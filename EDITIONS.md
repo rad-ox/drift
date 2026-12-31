@@ -43,7 +43,8 @@ The [guide](docs/GUIDE.md) uses **contract/profile/config schema `0.3`**: code b
 | `drift status` | ✅ | ✅ | ✅ | Compact summary of area approval and proof states (`--detail summary\|guided`) |
 | `drift show` | ✅ | ✅ | ✅ | Export resolved contract views (`--as json\|text\|md`, `--detail full`, `--out`; `--boundary` in **Pro**) |
 | `drift export` | ✅ | ✅ | ✅ | Export contract views (`export views` in **Free**; `export boundary` and `export grant` in **Pro**) |
-| `drift fmt` | ✅ | ✅ | ✅ | Canonical TOML formatter (`--check`, `--diff`, `--sync-vocab`) |
+| `drift fmt` | ✅ | ✅ | ✅ | Canonical TOML formatter (`--check`, `--diff`, `--dedupe`, `--sync-vocab`) |
+| `drift migrate` | ✅ | ✅ | ✅ | Schema migration of contracts, profiles and config (`migrate <path> [--to VER] [--apply]`): preview by default, all-or-nothing write, `[approval]` never rewritten; no migration step ships yet |
 | `drift diff` | ✅ | ✅ | ✅ | Structural, semantic, and `--behavior` (2-file guarantee) diff between two contracts |
 | `drift approve` | ✅ | ✅ | ✅ | Owner approval seal (`--by OWNER`, `--pin-sources`, `--reviewed --expect-review`, `--ssh-sign`, `--sig-out`) |
 | `drift run` | ✅ | ✅ | ✅ | Export canonical `DRIFT_RESOLVED` views atomically, prepare `DRIFT_EVENTS` without deleting shards, execute `<cmd>` directly with live stdio (`-- <cmd> [args...]`), and optionally chain `drift gate` on exit `0` (`--gate`) |

@@ -18,7 +18,8 @@
 | [`drift status`](#drift-status) | **Free** | `drift status [<file\|dir>...] [--events FILE\|DIR...] [--profiles DIR] [--config FILE] [--json \| --as summary]` |
 | [`drift show`](#drift-show) | **Free** | `drift show [<file\|dir>...] [--as json\|text\|md] [--out DIR] [--profiles DIR]` |
 | [`drift export`](#drift-export) | **Free** | `drift export views [<file\|dir>...] --out DIR [--profiles DIR]` |
-| [`drift fmt`](#drift-fmt) | **Free** | `drift fmt <file\|dir>... [--check] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR]` |
+| [`drift fmt`](#drift-fmt) | **Free** | `drift fmt <file\|dir>... [--check] [--dedupe] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR]` |
+| [`drift migrate`](#drift-migrate) | **Free** | `drift migrate <path> [--to VER] [--apply] [--state-dir DIR] [--json \| --as text\|json]` |
 | [`drift diff`](#drift-diff) | **Free** | `drift diff <a\|ref\|approved> <b> [--json]` |
 | [`drift approve`](#drift-approve) | **Free** | `drift approve <file\|dir>... --by OWNER [--at TIME] [--pin-sources] [--profiles DIR]` |
 | [`drift explain`](#drift-explain) | **Free** | `drift explain <code>` |
@@ -185,16 +186,37 @@ Exit status:
 **Tier:** Free
 
 ```text
-drift fmt <file|dir>... [--check] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR] [--help | -h]
+drift fmt <file|dir>... [--check] [--dedupe] [--sync-vocab] [--stdin --stdin-path FILE] [--profiles DIR] [--help | -h]
 
 Options:
   --check            report files that need formatting, change nothing
   --diff             print unified diff of formatting changes without writing
+  --dedupe           also drop case then values that repeat an [invariants] eq
   --sync-vocab       sync the profile vocabulary into the contracts
   --stdin            format TOML buffer from stdin to stdout without writing disk
   --stdin-path FILE  logical file path for --stdin buffer
   --profiles DIR     profile directory (default: nearest .drift/profiles)
   --state-dir DIR    keep area state in DIR outside the repository (shadow mode)
+
+Exit status:
+  0  success
+  1  findings or a not-green verdict
+  2  usage or input error
+```
+
+### `drift migrate`
+
+**Tier:** Free
+
+```text
+drift migrate <path> [--to VER] [--apply] [--state-dir DIR] [--json | --as text|json] [--help | -h]
+
+Options:
+  --to VER         schema to migrate to (default: the current schema)
+  --apply          write the files; without it the changes are only shown
+  --state-dir DIR  keep area state in DIR outside the repository (shadow mode)
+  --json           print JSON instead of text
+  --as FORMAT      output: text or json
 
 Exit status:
   0  success

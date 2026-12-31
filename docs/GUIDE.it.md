@@ -74,7 +74,7 @@ Per acquisire facoltativamente tracce solo in locale, vedi [`drift record`](cli.
 
 ### 2. Crea lo Scaffold di una Slice
 
-`init` crea solo la configurazione. Per nuovi servizi, copia uno dei quattro profili starter MIT curati (`http-json@1`, `cli-command@1`, `event-worker@1`, `library-api@1`) nella tua area con `--from` (rieseguire il comando non sovrascrive mai un profilo esistente), poi aggiungi eventuali predicati `then` specifici del dominio (ad esempio `name = { type = "string" }` sotto):
+`init` crea solo la configurazione. Per nuovi servizi, copia uno dei cinque profili starter MIT curati (`library-api@1`, `http-json@1`, `cli-command@1`, `ui-surface@1`, `event-worker@1`) nella tua area con `--from` (rieseguire il comando non sovrascrive mai un profilo esistente), poi aggiungi eventuali predicati `then` specifici del dominio (ad esempio `name = { type = "string" }` sotto). Condividi quella copia tra i contratti: quando più profili richiedono parole proprie, aggiungile in un profilo figlio con `extends = ["http-json@1"]` invece di ripetere i predicati comuni:
 
 ```bash
 drift new .drift/profiles/http-json@1.toml --from http-json@1
@@ -236,7 +236,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
   <dependency>
     <groupId>io.github.rad-ox</groupId>
     <artifactId>drift-junit</artifactId>
-    <version>0.19.0</version>
+    <version>0.20.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -246,7 +246,7 @@ Aggiungi la dipendenza di test e il plugin al `pom.xml`:
     <plugin>
       <groupId>io.github.rad-ox</groupId>
       <artifactId>drift-maven-plugin</artifactId>
-      <version>0.19.0</version>
+      <version>0.20.0</version>
       <executions>
         <execution>
           <goals>
@@ -273,7 +273,7 @@ void returnsAnExistingItem() throws Exception {
 }
 ```
 
-In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.19.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
+In **Scala 3 / sbt** (ad esempio **MUnit** `FunSuite`), risolvi `drift-junit` (`0.20.0`) dal repository Maven locale e chiama `Drift.expect(contract, caseId, level)` + `c.verify(...)`:
 
 ```scala
 import drift.Drift
@@ -291,7 +291,7 @@ class ItemSuite extends munit.FunSuite:
 
 ### Opzione B: JavaScript / TypeScript (`@rad-ox/drift-bridge` · `bridges/drift.mjs`)
 
-Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.19.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.19.0.tgz`):
+Installa il pacchetto locale in `vendor/` (`mkdir -p vendor && cp ~/.local/share/drift/bridges/drift-bridge-0.20.0.tgz vendor/ && npm install -D ./vendor/drift-bridge-0.20.0.tgz`):
 
 ```js
 import { test } from 'node:test';

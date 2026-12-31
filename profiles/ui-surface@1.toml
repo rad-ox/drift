@@ -1,0 +1,14 @@
+drift = "0.3"
+profile = "ui-surface@1"
+
+[schema.when]
+view = { type = "string" }
+action = { type = "string" }
+state = { type = "map" }
+
+[schema.then]
+visible = { type = "array", ptr = "/visible" }
+text = { type = "string", ptr = "/text" }
+focus = { type = "string", ptr = "/focus" }
+route = { type = "string", ptr = "/route" }
+error = { type = "string", ptr = "/error" }

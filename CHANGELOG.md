@@ -2,6 +2,18 @@
 
 User-visible changes and capabilities by release.
 
+## 0.20.0
+
+- Release `0.20.0`.
+- `drift review --base --delta` is faster on many changed contracts: it skips the overlap analysis it does not print, with the same output.
+- `drift review --base --delta --as text` prints a shift digest: contracts to read first, areas, advisory `wide`, `growing`, `label_only_when`.
+- `drift sweep` text and Markdown print one line per cause for unowned imports, import cycles and incomplete partitions; JSON unchanged.
+- Add `drift fmt --dedupe` (Free): drops case values that repeat an exact invariant; digests and approvals stay.
+- Add `drift migrate` (Free): preview, then all-or-nothing schema migration; `[approval]` is never rewritten, no step ships yet (DR-E002; conformance 282).
+- `check` warns on `at = ["deferred"]`; `gate` names cases `--at` skips; `status` explains retired 0.2 configs; `doctor` warns on a version pin mismatch; local `review` is logged (DR-E002).
+- `drift review --base`: a profile edit reaches only the contracts that use it; `--delta` JSON prints `impact` once and lists no `code` or `via` in wave groups.
+- Add the `ui-surface@1` starter profile; `drift sweep` suggests a base profile (`extends`) when 3+ profiles repeat predicates; skill examples now pass `drift check`.
+
 ## 0.19.0
 
 - Release `0.19.0`.
